@@ -115,167 +115,186 @@ class _WindowsCommandBarState extends State<WindowsCommandBar>
           ),
         ),
       ),
-      child: Row(
-        children: [
-          // 1. Interactive Repository & Branch Selector Pill
-          _RepoAndBranchPill(
-            repositoryName: widget.repositoryName.isNotEmpty ? widget.repositoryName : 'Otto',
-            branch: widget.currentBranch,
-            tooltip: 'Active Repository: ${widget.repositoryName} • Branch: ${widget.currentBranch} (Click to switch)',
-            onTap: widget.onOpenRepository,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            minWidth: math.max(0.0, constraints.maxWidth - 24),
           ),
-
-          const SizedBox(width: 8),
-
-          // 2. Figma Button/Default: Sync now
-          FluentButton(
-            onPressed: widget.isSyncing ? null : widget.onSyncNow,
-            style: FluentButtonStyle.standard,
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            tooltip: 'Push ${widget.pendingCommitCount} stacked commits to GitHub remote',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AnimatedBuilder(
-                  animation: _syncRotateController,
-                  builder: (_, child) {
-                    return Transform.rotate(
-                      angle: _syncRotateController.value * 2 * math.pi,
-                      child: child,
-                    );
-                  },
-                  child: const Icon(
-                    Icons.sync_rounded,
-                    size: 14,
-                    color: Colors.white,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 1. Interactive Repository & Branch Selector Pill
+                  _RepoAndBranchPill(
+                    repositoryName: widget.repositoryName.isNotEmpty ? widget.repositoryName : 'Otto',
+                    branch: widget.currentBranch,
+                    tooltip: 'Active Repository: ${widget.repositoryName} • Branch: ${widget.currentBranch} (Click to switch)',
+                    onTap: widget.onOpenRepository,
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  widget.isSyncing ? 'Syncing...' : 'Sync now',
-                  style: const TextStyle(
-                    fontFamily: FluentTypography.fontFamily,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w500,
-                    color: Colors.white,
+
+                  const SizedBox(width: 8),
+
+                  // 2. Figma Button/Default: Sync now
+                  FluentButton(
+                    onPressed: widget.isSyncing ? null : widget.onSyncNow,
+                    style: FluentButtonStyle.standard,
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    tooltip: 'Push ${widget.pendingCommitCount} stacked commits to GitHub remote',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        AnimatedBuilder(
+                          animation: _syncRotateController,
+                          builder: (_, child) {
+                            return Transform.rotate(
+                              angle: _syncRotateController.value * 2 * math.pi,
+                              child: child,
+                            );
+                          },
+                          child: const Icon(
+                            Icons.sync_rounded,
+                            size: 14,
+                            color: Colors.white,
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          widget.isSyncing ? 'Syncing...' : 'Sync now',
+                          style: const TextStyle(
+                            fontFamily: FluentTypography.fontFamily,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w500,
+                            color: Colors.white,
+                          ),
+                        ),
+                        if (widget.pendingCommitCount > 0) ...[
+                          const SizedBox(width: 6),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                            decoration: BoxDecoration(
+                              color: const Color(0xFF60CDFF).withOpacity(0.2),
+                              borderRadius: BorderRadius.circular(10),
+                            ),
+                            child: Text(
+                              '${widget.pendingCommitCount}',
+                              style: FluentTypography.captionStrong.copyWith(
+                                fontSize: 10,
+                                color: const Color(0xFF60CDFF),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ],
+                    ),
                   ),
-                ),
-                if (widget.pendingCommitCount > 0) ...[
-                  const SizedBox(width: 6),
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(
-                      color: const Color(0xFF60CDFF).withOpacity(0.2),
-                      borderRadius: BorderRadius.circular(10),
+
+                  const SizedBox(width: 8),
+
+                  // 3. Figma Button/Primary: Refine with AI
+                  FluentButton(
+                    onPressed: widget.isRefining ? null : widget.onRefineWithAi,
+                    style: FluentButtonStyle.accent,
+                    height: 32,
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    tooltip: 'AI-assisted atomic diff slicing and Conventional Commit generator',
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (widget.isRefining)
+                          const SizedBox(
+                            width: 12,
+                            height: 12,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              valueColor: AlwaysStoppedAnimation<Color>(Colors.black),
+                            ),
+                          )
+                        else
+                          const Icon(Icons.auto_awesome_rounded, size: 14, color: Colors.black),
+                        const SizedBox(width: 6),
+                        Text(
+                          widget.isRefining ? 'AI Refining...' : 'Refine with AI',
+                          style: const TextStyle(
+                            fontFamily: FluentTypography.fontFamily,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.black,
+                          ),
+                        ),
+                      ],
                     ),
-                    child: Text(
-                      '${widget.pendingCommitCount}',
-                      style: FluentTypography.captionStrong.copyWith(
-                        fontSize: 10,
-                        color: const Color(0xFF60CDFF),
-                      ),
+                  ),
+
+                  if (isWide) ...[
+                    const SizedBox(width: 8),
+                    _ActiveModelPill(
+                      modelName: widget.activeModelName ?? 'Google Antigravity (Pro)',
+                      availableModels: widget.availableModels.isNotEmpty
+                          ? widget.availableModels
+                          : const ['Google Antigravity (Pro Subscription)', 'Gemini 2.5 Flash', 'Claude 3.5 Sonnet', 'OpenAI GPT-4o', 'Local Ollama'],
+                      onSelectModel: widget.onSelectModel,
+                      onOpenSettings: widget.onOpenSettings,
                     ),
+                  ],
+                ],
+              ),
+
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const SizedBox(width: 12),
+
+                  // 4. Figma Auto-Pilot Label & Switch
+                  const Text(
+                    'Auto-Pilot',
+                    style: TextStyle(
+                      fontFamily: FluentTypography.fontFamily,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w400,
+                      color: Color(0xFFB3B3B3),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FluentToggleSwitch(
+                    value: widget.isAutoPilot,
+                    onChanged: (val) => widget.onAutoPilotChanged?.call(val),
+                    tooltip: 'Automatically slice diffs as IDE agents generate code',
+                  ),
+
+                  const SizedBox(width: 14),
+
+                  // 5. Overflow Commands ('...')
+                  _OverflowMenuButton(
+                    onOpenRebase: widget.onOpenRebase,
+                    onToggleHud: widget.onToggleHud,
+                    onOpenSettings: widget.onOpenSettings,
+                    onOpenShortcuts: widget.onOpenShortcuts,
+                    onOpenRepository: widget.onOpenRepository,
+                  ),
+
+                  const SizedBox(width: 8),
+
+                  // 6. User Profile / GitHub Pill
+                  _ClerkUserPill(
+                    userSession: widget.userSession,
+                    isGithubConnected: widget.isGithubConnected,
+                    githubUser: widget.githubUser,
+                    githubAvatarUrl: widget.githubAvatarUrl,
+                    onOpenSettings: widget.onOpenSettings,
+                    onConnectGithub: widget.onConnectGithub,
+                    onDisconnectGithub: widget.onDisconnectGithub,
+                    onSignOut: widget.onSignOut,
+                    onSignIn: widget.onSignIn,
                   ),
                 ],
-              ],
-            ),
+              ),
+            ],
           ),
-
-          const SizedBox(width: 8),
-
-          // 3. Figma Button/Primary: Refine with AI
-          FluentButton(
-            onPressed: widget.isRefining ? null : widget.onRefineWithAi,
-            style: FluentButtonStyle.accent,
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            tooltip: 'AI-assisted atomic diff slicing and Conventional Commit generator',
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.isRefining)
-                  const SizedBox(
-                    width: 12,
-                    height: 12,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      valueColor: AlwaysStoppedAnimation<Color>(Colors.black),
-                    ),
-                  )
-                else
-                  const Icon(Icons.auto_awesome_rounded, size: 14, color: Colors.black),
-                const SizedBox(width: 6),
-                Text(
-                  widget.isRefining ? 'AI Refining...' : 'Refine with AI',
-                  style: const TextStyle(
-                    fontFamily: FluentTypography.fontFamily,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.black,
-                  ),
-                ),
-              ],
-            ),
-          ),
-
-          if (isWide) ...[
-            const SizedBox(width: 8),
-            _ActiveModelPill(
-              modelName: widget.activeModelName ?? 'Google Antigravity (Pro)',
-              availableModels: widget.availableModels.isNotEmpty
-                  ? widget.availableModels
-                  : const ['Google Antigravity (Pro Subscription)', 'Gemini 2.5 Flash', 'Claude 3.5 Sonnet', 'OpenAI GPT-4o', 'Local Ollama'],
-              onSelectModel: widget.onSelectModel,
-              onOpenSettings: widget.onOpenSettings,
-            ),
-          ],
-
-          const Spacer(),
-
-          // 4. Figma Auto-Pilot Label & Switch
-          const Text(
-            'Auto-Pilot',
-            style: TextStyle(
-              fontFamily: FluentTypography.fontFamily,
-              fontSize: 12,
-              fontWeight: FontWeight.w400,
-              color: Color(0xFFB3B3B3),
-            ),
-          ),
-          const SizedBox(width: 8),
-          FluentToggleSwitch(
-            value: widget.isAutoPilot,
-            onChanged: (val) => widget.onAutoPilotChanged?.call(val),
-            tooltip: 'Automatically slice diffs as IDE agents generate code',
-          ),
-
-          const SizedBox(width: 14),
-
-          // 5. Overflow Commands ('...')
-          _OverflowMenuButton(
-            onOpenRebase: widget.onOpenRebase,
-            onToggleHud: widget.onToggleHud,
-            onOpenSettings: widget.onOpenSettings,
-            onOpenShortcuts: widget.onOpenShortcuts,
-            onOpenRepository: widget.onOpenRepository,
-          ),
-
-          const SizedBox(width: 8),
-
-          // 6. User Profile / GitHub Pill
-          _ClerkUserPill(
-            userSession: widget.userSession,
-            isGithubConnected: widget.isGithubConnected,
-            githubUser: widget.githubUser,
-            githubAvatarUrl: widget.githubAvatarUrl,
-            onOpenSettings: widget.onOpenSettings,
-            onConnectGithub: widget.onConnectGithub,
-            onDisconnectGithub: widget.onDisconnectGithub,
-            onSignOut: widget.onSignOut,
-            onSignIn: widget.onSignIn,
-          ),
-        ],
+        ),
       ),
     );
     });
