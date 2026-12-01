@@ -9,7 +9,12 @@ import {
   sliceHunksIntoAtomicCommits,
   splitAtomicCommit,
 } from './atomicEngine';
-import { DiffHunk, GuardrailPolicy } from '../types/git';
+import {
+  AtomicCommitUnit,
+  DiffHunk,
+  GitHubConnectionConfig,
+  GuardrailPolicy,
+} from '../types/git';
 
 const DEFAULT_POLICY: GuardrailPolicy = {
   maxLocPerCommit: 120,
@@ -320,16 +325,280 @@ test('centralized hotkeyManager serializes keyboard events, matches shortcuts, a
   assert.ok(cursorExport.includes('"hostIde": "cursor"'));
 });
 
+const TEST_CONNECTED_GITHUB_CONFIG: GitHubConnectionConfig = {
+  owner: 'olaniketema',
+  repo: 'antigravity-core-platform',
+  defaultBranch: 'main',
+  connected: true,
+  lastSyncedAt: '2026-11-30T10:00:00.000Z',
+  mode: 'github_rest_api',
+};
+
+const TEST_WORKING_TREE_HUNKS: DiffHunk[] = [
+  {
+    id: 'test-hunk-refactor-payment',
+    filePath: 'src/types/payment.ts',
+    moduleScope: 'payment',
+    intent: 'refactor',
+    summary: 'extract strict webhook signature and retry contracts',
+    additions: 24,
+    deletions: 8,
+    diffSnippet: `@@ -10,8 +10,16 @@ export type PaymentProvider = 'stripe' | 'adyen';
+-export interface LegacyWebhookPayload {
+-  rawBody: any;
+-}
++export interface WebhookEventPayload {
++  readonly id: string;
++  readonly signature: string;
++  readonly timestampSec: number;
++  readonly rawBody: string;
++}
++export interface RetryPolicyConfig {
++  readonly maxAttempts: number;
++  readonly baseDelayMs: number;
++}`,
+    isBrainstormOrPlan: false,
+  },
+  {
+    id: 'test-hunk-feat-crypto',
+    filePath: 'src/payment/signatureCrypto.ts',
+    moduleScope: 'payment',
+    intent: 'feat',
+    summary: 'enforce timing-safe HMAC webhook signature verification',
+    additions: 36,
+    deletions: 6,
+    diffSnippet: `@@ -14,6 +14,16 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
+ export function verifyWebhookHmac(payload: string, expectedHex: string, secret: string): boolean {
+-  return payload.length > 0 && expectedHex.length > 0;
++  const computed = createHmac('sha256', secret).update(payload).digest();
++  const provided = Buffer.from(expectedHex, 'hex');
++  if (computed.length !== provided.length) {
++    return false;
++  }
++  return timingSafeEqual(computed, provided);
+ }
++export function assertFreshTimestamp(timestampSec: number, nowSec: number): void {
++  if (Math.abs(nowSec - timestampSec) > 300) {
++    throw new Error('Expired webhook signature timestamp');
++  }
++}`,
+    isBrainstormOrPlan: false,
+  },
+  {
+    id: 'test-hunk-feat-handler',
+    filePath: 'src/payment/webhookHandler.ts',
+    moduleScope: 'payment',
+    intent: 'feat',
+    summary: 'wire verified signature checks into webhook ingress handler',
+    additions: 32,
+    deletions: 4,
+    diffSnippet: `@@ -18,4 +18,14 @@ import { verifyWebhookHmac } from './signatureCrypto';
+ export async function handlePaymentWebhook(rawBody: string, signature: string, secret: string) {
+-  return { accepted: Boolean(rawBody) };
++  if (!verifyWebhookHmac(rawBody, signature, secret)) {
++    return { accepted: false, status: 401 };
++  }
++  return { accepted: true, status: 202 };
+ }`,
+    isBrainstormOrPlan: false,
+  },
+  {
+    id: 'test-hunk-fix-payment-types',
+    filePath: 'src/types/payment.ts',
+    moduleScope: 'payment',
+    intent: 'fix',
+    summary: 'guard dead-letter retry queue against duplicate webhook replay',
+    additions: 22,
+    deletions: 6,
+    diffSnippet: `@@ -12,6 +12,14 @@ export interface WebhookEventPayload {
+   readonly id: string;
+   readonly signature: string;
++  readonly idempotencyKey: string;
++  readonly deliveryAttempt: number;
+ }
+ export interface RetryPolicyConfig {
+   readonly maxAttempts: number;
++  readonly deadLetterAfterMs: number;
+ }`,
+    isBrainstormOrPlan: false,
+  },
+  {
+    id: 'test-hunk-fix-retry-queue',
+    filePath: 'src/payment/retryQueue.ts',
+    moduleScope: 'payment',
+    intent: 'fix',
+    summary: 'prevent infinite dead-letter retry loop on malformed payloads',
+    additions: 30,
+    deletions: 8,
+    diffSnippet: `@@ -18,8 +18,18 @@ export async function enqueueWebhookRetry(eventId: string, attempt: number) {
+-  return { queued: true, attempt: attempt + 1 };
++  if (!eventId || attempt >= 5) {
++    return { queued: false, deadLettered: true, attempt };
++  }
++  return { queued: true, deadLettered: false, attempt: attempt + 1 };
+ }`,
+    isBrainstormOrPlan: false,
+  },
+  {
+    id: 'test-hunk-test-handler',
+    filePath: 'src/payment/webhookHandler.test.ts',
+    moduleScope: 'payment',
+    intent: 'test',
+    summary: 'verify timing-safe signature rejection and retry queue bounds',
+    additions: 44,
+    deletions: 4,
+    diffSnippet: `@@ -12,4 +12,16 @@ import assert from 'node:assert/strict';
+ import test from 'node:test';
++import { verifyWebhookHmac } from './signatureCrypto';
++import { enqueueWebhookRetry } from './retryQueue';
++
++test('rejects invalid HMAC signatures and caps retry queue', async () => {
++  assert.equal(verifyWebhookHmac('body', '00', 'secret'), false);
++  const dlq = await enqueueWebhookRetry('evt_1', 5);
++  assert.equal(dlq.deadLettered, true);
++  assert.equal(dlq.queued, false);
++});`,
+    isBrainstormOrPlan: false,
+    hasCoupledTest: true,
+  },
+  {
+    id: 'test-hunk-docs-plan',
+    filePath: 'docs/antigravity-brainstorm-ledger.md',
+    moduleScope: 'plans',
+    intent: 'docs',
+    summary: 'document payment webhook idempotency architecture notes',
+    additions: 32,
+    deletions: 4,
+    diffSnippet: `@@ -1,4 +1,14 @@
+-# Draft Webhook Notes
++# Payment Webhook Idempotency Plan
++
++## Goals
++- Enforce timing-safe HMAC verification before ingress dispatch
++- Bound dead-letter retry attempts to five deliveries
++- Isolate architecture planning notes from runtime code slices
++- Track idempotency keys across stacked PR deployments
++- Validate failover replay handling in staging`,
+    isBrainstormOrPlan: true,
+  },
+];
+
+const TEST_PUSHED_STACK: AtomicCommitUnit[] = [
+  {
+    id: 'commit-pushed-142',
+    type: 'feat',
+    scope: 'db',
+    title: 'add idempotency key unique index to ledger table',
+    conventionalHeader: 'feat(db): add idempotency key unique index to ledger table',
+    bodyBullets: [
+      'src/db/schema.ts: Add idempotency key unique index (+28 / -4 LOC)',
+      'src/db/migrations/004_ledger_idx.sql: Backfill composite lookup index (+18 / -2 LOC)',
+    ],
+    branchName: 'atomik/feat-db-1',
+    parentBranch: 'main',
+    hunks: [
+      {
+        id: 'pushed-142-h1',
+        filePath: 'src/db/schema.ts',
+        moduleScope: 'db',
+        intent: 'feat',
+        summary: 'add idempotency key column and unique index',
+        additions: 28,
+        deletions: 4,
+        diffSnippet: `@@ -22,4 +22,12 @@ export interface LedgerRecord {
+   readonly id: string;
++  readonly idempotencyKey: string;
++  readonly processedAtIso: string;
+ }
++export function assertUniqueIdempotencyKey(key: string): void {
++  if (!key.trim()) {
++    throw new Error('idempotencyKey is required');
++  }
++}`,
+      },
+      {
+        id: 'pushed-142-h2',
+        filePath: 'src/db/migrations/004_ledger_idx.sql',
+        moduleScope: 'db',
+        intent: 'feat',
+        summary: 'backfill composite lookup index on ledger records',
+        additions: 18,
+        deletions: 2,
+        diffSnippet: `@@ -1,2 +1,10 @@
+--- pending index
++-- Create unique idempotency index for webhook ledger
++CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS idx_ledger_idempotency_key
++  ON ledger_records (idempotency_key);
++CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_ledger_created_at
++  ON ledger_records (created_at DESC);`,
+      },
+    ],
+    totalAdditions: 46,
+    totalDeletions: 6,
+    totalLoc: 52,
+    reviewMinutes: 3,
+    complianceScore: 100,
+    violations: [],
+    status: 'pr_open',
+    sha: 'a1b2c3d',
+    prNumber: 142,
+    createdAt: '2026-11-29T18:00:00.000Z',
+    sourceAgent: 'antigravity',
+  },
+  {
+    id: 'commit-pushed-141',
+    type: 'refactor',
+    scope: 'auth',
+    title: 'extract strict session token validator contract',
+    conventionalHeader: 'refactor(auth): extract strict session token validator contract',
+    bodyBullets: [
+      'src/auth/sessionContract.ts: Define typed session validator interface (+24 / -6 LOC)',
+    ],
+    branchName: 'atomik/refactor-auth-0',
+    parentBranch: 'main',
+    hunks: [
+      {
+        id: 'pushed-141-h1',
+        filePath: 'src/auth/sessionContract.ts',
+        moduleScope: 'auth',
+        intent: 'refactor',
+        summary: 'define typed session validator interface',
+        additions: 24,
+        deletions: 6,
+        diffSnippet: `@@ -4,6 +4,16 @@ export interface SessionTokenPayload {
+   readonly sub: string;
++  readonly issuedAtSec: number;
++  readonly expiresAtSec: number;
++}
++export interface SessionValidator {
++  verify(token: string): Promise<SessionTokenPayload>;
++  revoke(sessionId: string): Promise<void>;
++}`,
+      },
+    ],
+    totalAdditions: 24,
+    totalDeletions: 6,
+    totalLoc: 30,
+    reviewMinutes: 2,
+    complianceScore: 100,
+    violations: [],
+    status: 'merged',
+    sha: 'e4f5a6b',
+    prNumber: 141,
+    createdAt: '2026-11-28T16:30:00.000Z',
+    sourceAgent: 'antigravity',
+  },
+];
+
 test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers and replace empty or placeholder hunks', async () => {
   const {
     isPlaceholderDiffSnippet,
     parseUnifiedDiffLines,
     resolveCommitRealHunks,
   } = await import('./atomicEngine');
-  const { INITIAL_PUSHED_STACK } = await import('./seedData');
 
-  // Every seeded pushed commit must have non-empty, non-placeholder diff hunks
-  for (const unit of INITIAL_PUSHED_STACK) {
+  // Every fixture pushed commit must have non-empty, non-placeholder diff hunks
+  for (const unit of TEST_PUSHED_STACK) {
     assert.ok(unit.hunks.length >= 1, `Expected hunks for ${unit.id}`);
     for (const h of unit.hunks) {
       assert.equal(isPlaceholderDiffSnippet(h.diffSnippet), false);
@@ -355,7 +624,7 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
 
   // Test fallback synthesis when a cached commit has empty hunks
   const legacyUnit = {
-    ...INITIAL_PUSHED_STACK[0],
+    ...TEST_PUSHED_STACK[0],
     hunks: [],
   };
   const resolved = resolveCommitRealHunks(legacyUnit);
@@ -367,9 +636,7 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
   const { detectSyntaxLanguage, extractNavigableHunks } = await import(
     './atomicEngine'
   );
-  const { INITIAL_WORKING_TREE_HUNKS, INITIAL_POLICY } = await import(
-    './seedData'
-  );
+  const { INITIAL_POLICY } = await import('./seedData');
 
   assert.equal(detectSyntaxLanguage('src/components/ReceiptSummary.tsx'), 'tsx');
   assert.equal(detectSyntaxLanguage('src/db/migrations/004_ledger_idx.sql'), 'sql');
@@ -377,10 +644,10 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
   assert.equal(detectSyntaxLanguage('src/payment/webhookHandler.ts'), 'typescript');
 
   const stagedSlices = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
+    TEST_WORKING_TREE_HUNKS,
     INITIAL_POLICY
   );
-  for (const unit of [...stagedSlices, ...INITIAL_PUSHED_STACK]) {
+  for (const unit of [...stagedSlices, ...TEST_PUSHED_STACK]) {
     const navHunks = extractNavigableHunks(resolveCommitRealHunks(unit));
     assert.ok(
       navHunks.length >= 2,
@@ -391,6 +658,12 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
   }
 });
 
+test('resolveCommitRealHunks safely returns [] when unit is undefined or null', async () => {
+  const { resolveCommitRealHunks } = await import('./atomicEngine');
+  assert.deepEqual(resolveCommitRealHunks(undefined as any), []);
+  assert.deepEqual(resolveCommitRealHunks(null as any), []);
+});
+
 test('formatHunkForClipboard and searchStackedCommitsAndHunks format diff patches and find commits or hunks across stacked PRs', async () => {
   const {
     extractNavigableHunks,
@@ -398,17 +671,13 @@ test('formatHunkForClipboard and searchStackedCommitsAndHunks format diff patche
     resolveCommitRealHunks,
     searchStackedCommitsAndHunks,
   } = await import('./atomicEngine');
-  const {
-    INITIAL_POLICY,
-    INITIAL_PUSHED_STACK,
-    INITIAL_WORKING_TREE_HUNKS,
-  } = await import('./seedData');
+  const { INITIAL_POLICY } = await import('./seedData');
 
   const stagedSlices = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
+    TEST_WORKING_TREE_HUNKS,
     INITIAL_POLICY
   );
-  const allUnits = [...stagedSlices, ...INITIAL_PUSHED_STACK];
+  const allUnits = [...stagedSlices, ...TEST_PUSHED_STACK];
 
   const firstUnit = allUnits[0];
   const firstNavHunk = extractNavigableHunks(resolveCommitRealHunks(firstUnit))[0];
@@ -447,22 +716,17 @@ test('resolveCommitCiCdStatus and scanStackForMergeConflicts compute CI/CD state
     resolveCommitCiCdStatus,
     scanStackForMergeConflicts,
   } = await import('./atomicEngine');
-  const {
-    INITIAL_GITHUB_CONFIG,
-    INITIAL_POLICY,
-    INITIAL_PUSHED_STACK,
-    INITIAL_WORKING_TREE_HUNKS,
-  } = await import('./seedData');
+  const { INITIAL_POLICY } = await import('./seedData');
 
   const stagedSlices = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
+    TEST_WORKING_TREE_HUNKS,
     INITIAL_POLICY
   );
-  const allUnits = [...stagedSlices, ...INITIAL_PUSHED_STACK];
+  const allUnits = [...stagedSlices, ...TEST_PUSHED_STACK];
 
   // Verify all 3 CI/CD statuses ('passing', 'pending', 'failing') are represented across the stack
   const statuses = new Set(
-    allUnits.map((u) => resolveCommitCiCdStatus(u, INITIAL_GITHUB_CONFIG).status)
+    allUnits.map((u) => resolveCommitCiCdStatus(u, TEST_CONNECTED_GITHUB_CONFIG).status)
   );
   assert.equal(statuses.has('passing'), true);
   assert.equal(statuses.has('pending'), true);
@@ -470,7 +734,7 @@ test('resolveCommitCiCdStatus and scanStackForMergeConflicts compute CI/CD state
 
   // Verify disconnected GitHub config returns pending
   const disconnectedReport = resolveCommitCiCdStatus(stagedSlices[0], {
-    ...INITIAL_GITHUB_CONFIG,
+    ...TEST_CONNECTED_GITHUB_CONFIG,
     connected: false,
   });
   assert.equal(disconnectedReport.status, 'pending');
@@ -501,12 +765,10 @@ test('rebaseAndReorderPendingStack, sortStackBySemanticOrder, and buildStackDepe
     rebaseAndReorderPendingStack,
     sortStackBySemanticOrder,
   } = await import('./atomicEngine');
-  const { INITIAL_POLICY, INITIAL_WORKING_TREE_HUNKS } = await import(
-    './seedData'
-  );
+  const { INITIAL_POLICY } = await import('./seedData');
 
   const initialStack = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
+    TEST_WORKING_TREE_HUNKS,
     INITIAL_POLICY
   );
   assert.ok(initialStack.length >= 4);
