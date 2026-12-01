@@ -8,8 +8,9 @@
     "build": "vite build",
     "start": "tsx server.ts",
     "preview": "vite preview",
-    "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "clean": "node -e \"for (const p of ['dist','server.js']) require('fs').rmSync(p,{recursive:true,force:true})\"",
+    "lint": "tsc --noEmit",
+    "test": "bun test src/utils/atomicEngine.test.ts"
   },
   "dependencies": {
     "@google/genai": "^3.0.0",
