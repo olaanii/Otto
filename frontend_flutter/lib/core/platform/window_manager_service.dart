@@ -1,13 +1,23 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:window_manager/window_manager.dart';
+import 'daemon_supervisor.dart';
+import 'hotkey_service.dart';
+import 'tray_service.dart';
 
 /// Platform desktop window manager controlling frameless window decoration,
-/// HUD popover geometry, and titlebar controls.
-class WindowManagerService {
+/// HUD popover geometry, hide-to-tray lifecycle, and titlebar controls.
+class WindowManagerService with WindowListener {
   WindowManagerService._();
   static final WindowManagerService instance = WindowManagerService._();
+
+  static const Color _windowBaseColor = Color(0xFF202020);
+
+  bool _listenerRegistered = false;
+  bool _isQuitting = false;
+  bool hideToTrayOnClose = true;
 
   bool get isDesktop =>
       !kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux);
@@ -17,22 +27,62 @@ class WindowManagerService {
 
     try {
       await windowManager.ensureInitialized();
+      if (!_listenerRegistered) {
+        windowManager.addListener(this);
+        _listenerRegistered = true;
+      }
 
       const windowOptions = WindowOptions(
         size: Size(1380, 880),
         minimumSize: Size(960, 600),
         center: true,
-        backgroundColor: Colors.transparent,
+        // Use solid Fluent Mica dark base instead of Colors.transparent so Win32
+        // frameless windows do not suffer DWM/layered transparency glitches.
+        backgroundColor: _windowBaseColor,
         skipTaskbar: false,
-        titleBarStyle: TitleBarStyle.hidden, // Frameless window for custom Moonjar titlebar
+        titleBarStyle: TitleBarStyle.hidden,
       );
 
       await windowManager.waitUntilReadyToShow(windowOptions, () async {
+        await windowManager.setPreventClose(true);
         await windowManager.show();
         await windowManager.focus();
       });
     } catch (e) {
       debugPrint('WindowManager initialization skipped or failed: $e');
+    }
+  }
+
+  @override
+  void onWindowClose() {
+    if (!_isQuitting && hideToTrayOnClose && TrayService.instance.isInitialized) {
+      unawaited(hide());
+      return;
+    }
+    unawaited(quitApplication());
+  }
+
+  /// Restores a minimized or hidden desktop window and focuses it in the foreground.
+  Future<void> showAndFocus() async {
+    if (!isDesktop) return;
+    try {
+      if (await windowManager.isMinimized()) {
+        await windowManager.restore();
+      }
+      await windowManager.show();
+      await windowManager.focus();
+    } catch (e) {
+      debugPrint('Failed to show and focus window: $e');
+    }
+  }
+
+  /// Hides the window (typically to the system tray).
+  Future<void> hide() async {
+    if (!isDesktop) return;
+    try {
+      await windowManager.hide();
+    } catch (e) {
+      debugPrint('Failed to hide window: $e');
     }
   }
 
@@ -42,6 +92,7 @@ class WindowManagerService {
 
     try {
       if (enabled) {
+        await showAndFocus();
         await windowManager.setSize(const Size(580, 480));
         await windowManager.setAlwaysOnTop(true);
         await windowManager.setAlignment(Alignment.topRight);
@@ -56,25 +107,66 @@ class WindowManagerService {
   }
 
   Future<void> minimize() async {
-    if (isDesktop) await windowManager.minimize();
+    if (!isDesktop) return;
+    try {
+      await windowManager.minimize();
+    } catch (e) {
+      debugPrint('Failed to minimize window: $e');
+    }
   }
 
   Future<void> maximizeOrRestore() async {
-    if (isDesktop) {
+    if (!isDesktop) return;
+    try {
       final isMax = await windowManager.isMaximized();
       if (isMax) {
         await windowManager.restore();
       } else {
         await windowManager.maximize();
       }
+    } catch (e) {
+      debugPrint('Failed to toggle maximize: $e');
     }
   }
 
+  /// Triggers window close (hides to tray when tray is active, otherwise quits).
   Future<void> close() async {
-    if (isDesktop) await windowManager.close();
+    if (!isDesktop) return;
+    try {
+      await windowManager.close();
+    } catch (e) {
+      debugPrint('Failed to close window: $e');
+    }
+  }
+
+  /// Performs clean shutdown of hotkeys, tray, managed daemon, and destroys the window.
+  Future<void> quitApplication() async {
+    if (_isQuitting) return;
+    _isQuitting = true;
+
+    await HotkeyService.instance.dispose();
+    await TrayService.instance.dispose();
+    await DaemonSupervisor.instance.stopManagedDaemon();
+
+    if (!isDesktop) return;
+    try {
+      if (_listenerRegistered) {
+        windowManager.removeListener(this);
+        _listenerRegistered = false;
+      }
+      await windowManager.setPreventClose(false);
+      await windowManager.destroy();
+    } catch (e) {
+      debugPrint('Failed destroying desktop window during quit: $e');
+    }
   }
 
   Future<void> startDragging() async {
-    if (isDesktop) await windowManager.startDragging();
+    if (!isDesktop) return;
+    try {
+      await windowManager.startDragging();
+    } catch (e) {
+      debugPrint('Failed starting window drag: $e');
+    }
   }
 }

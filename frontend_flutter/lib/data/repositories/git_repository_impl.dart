@@ -10,6 +10,14 @@ import '../datasources/daemon_rest_datasource.dart';
 import '../datasources/daemon_sse_datasource.dart';
 
 class GitRepositoryImpl implements IGitRepository {
+  static const List<String> _stackKeys = [
+    'commits',
+    'stagedAtomicStack',
+    'stagedSlices',
+    'stack',
+    'active_stack',
+  ];
+
   final IDaemonRestDataSource restDataSource;
   final IDaemonSseDataSource sseDataSource;
 
@@ -18,26 +26,103 @@ class GitRepositoryImpl implements IGitRepository {
     required this.sseDataSource,
   });
 
+  static String? _nonEmptyString(dynamic value) {
+    if (value is String) {
+      final trimmed = value.trim();
+      if (trimmed.isNotEmpty) return trimmed;
+    }
+    return null;
+  }
+
+  static Map<String, dynamic> _normalizeCommitJson(Map<String, dynamic> raw) {
+    final map = Map<String, dynamic>.from(raw);
+    if (map['id'] == null && map['sha'] == null) {
+      final branchFallback = _nonEmptyString(map['branchName']) ??
+          _nonEmptyString(map['branch_name']);
+      if (branchFallback != null) {
+        map['id'] = branchFallback;
+      } else if (map['index'] != null) {
+        map['id'] = 'unit-${map['index']}';
+      }
+    }
+    map['summary'] ??= map['title'] ?? map['header'];
+    map['branchName'] ??= map['branch_name'];
+    map['parentCommitId'] ??= map['parentBranch'] ?? map['base_branch'];
+    map['changedFiles'] ??= map['files'];
+    if (map['additions'] == null &&
+        map['totalAdditions'] == null &&
+        map['loc'] is num) {
+      map['additions'] = map['loc'];
+    }
+    if (map['description'] == null &&
+        map['bodyBullets'] == null &&
+        map['rationale'] is List) {
+      map['bodyBullets'] = map['rationale'];
+    }
+    return map;
+  }
+
+  static List<AtomicCommitUnit> _parseCommitStack(dynamic source) {
+    return DaemonRestDataSource.extractMapList(source, _stackKeys)
+        .map((item) => AtomicCommitUnit.fromJson(_normalizeCommitJson(item)))
+        .toList();
+  }
+
+  static List<String> _extractConflictFiles(dynamic data) {
+    if (data is! Map) return const <String>[];
+    final raw = data['conflicting_files'] ?? data['conflicts'];
+    if (raw is! List) return const <String>[];
+    return raw
+        .map((e) => e is Map ? (e['file'] ?? e['path'] ?? e).toString() : e.toString())
+        .where((s) => s.isNotEmpty)
+        .toList();
+  }
+
+  Failure _mapFailure(Object error, String fallbackPrefix) {
+    if (error is Failure) return error;
+    if (error is GitOperationException) {
+      return GitConflictFailure(
+        error.message,
+        conflictingFiles: error.conflictingFiles,
+        statusCode: 409,
+        cause: error,
+      );
+    }
+    if (error is ServerException) {
+      if (error.statusCode == 409) {
+        return GitConflictFailure(
+          error.message,
+          conflictingFiles: _extractConflictFiles(error.responseData),
+          statusCode: 409,
+          cause: error,
+        );
+      }
+      return ServerFailure(
+        error.message,
+        statusCode: error.statusCode,
+        cause: error,
+      );
+    }
+    if (error is NetworkException) {
+      return NetworkFailure(error.message, cause: error);
+    }
+    return ServerFailure('$fallbackPrefix: $error', cause: error);
+  }
+
   @override
   Future<({List<FileDiff> uncommittedDiffs, StackDependencyGraph stackGraph, String currentBranch})>
       fetchWorkspaceState() async {
     try {
       final stateData = await restDataSource.getWorkspaceState();
-      final branch = stateData['current_branch'] as String? ??
+      final branch = _nonEmptyString(stateData['current_branch']) ??
+          _nonEmptyString(stateData['currentBranch']) ??
           (stateData['githubConfig'] is Map
-              ? (stateData['githubConfig'] as Map)['defaultBranch'] as String?
+              ? _nonEmptyString((stateData['githubConfig'] as Map)['defaultBranch'])
               : null) ??
+          _nonEmptyString(stateData['base_branch']) ??
           'main';
 
-      // Parse stacked commits into AtomicCommitUnits (supports Go daemon, Express, and IDE extension formats)
-      final rawCommits = (stateData['commits'] ??
-              stateData['stagedAtomicStack'] ??
-              stateData['stack']) as List<dynamic>? ??
-          [];
-      final commits = rawCommits
-          .map((item) => AtomicCommitUnit.fromJson(item as Map<String, dynamic>))
-          .toList();
-
+      final commits = _parseCommitStack(stateData);
       final stackGraph = StackDependencyGraph(commits: commits);
 
       // Fetch uncommitted raw diff and parse in background isolate
@@ -54,12 +139,8 @@ class GitRepositoryImpl implements IGitRepository {
         stackGraph: stackGraph,
         currentBranch: branch,
       );
-    } on GitOperationException catch (e) {
-      throw GitConflictFailure(e.message, conflictingFiles: e.conflictingFiles, cause: e);
-    } on ServerException catch (e) {
-      throw ServerFailure(e.message, statusCode: e.statusCode, cause: e);
     } catch (e) {
-      throw ServerFailure('Failed to fetch workspace state: $e', cause: e);
+      throw _mapFailure(e, 'Failed to fetch workspace state');
     }
   }
 
@@ -68,7 +149,7 @@ class GitRepositoryImpl implements IGitRepository {
     try {
       return await restDataSource.getRawDiff();
     } catch (e) {
-      throw ServerFailure('Failed to retrieve raw diff: $e', cause: e);
+      throw _mapFailure(e, 'Failed to retrieve raw diff');
     }
   }
 
@@ -88,12 +169,29 @@ class GitRepositoryImpl implements IGitRepository {
         scope: scope,
         hunks: hunks,
       );
-      final commitMap = data['commit'] as Map<String, dynamic>? ?? data;
-      return AtomicCommitUnit.fromJson(commitMap);
-    } on GitOperationException catch (e) {
-      throw GitConflictFailure(e.message, conflictingFiles: e.conflictingFiles, cause: e);
+      if (data['ok'] == false) {
+        final msg = _nonEmptyString(data['error']) ??
+            _nonEmptyString(data['output']) ??
+            'Commit rejected by daemon';
+        throw ServerFailure(msg);
+      }
+
+      final commitMap = data['commit'] is Map
+          ? Map<String, dynamic>.from(data['commit'] as Map)
+          : Map<String, dynamic>.from(data);
+      final normalized = _normalizeCommitJson(commitMap);
+      normalized['summary'] ??= summary;
+      normalized['description'] ??= description;
+      normalized['type'] ??= type;
+      if (scope != null) normalized['scope'] ??= scope;
+      normalized['changedFiles'] ??= hunks.map((h) => h.filePath).toSet().toList();
+      normalized['additions'] ??=
+          hunks.fold<int>(0, (sum, h) => sum + h.additionsCount);
+      normalized['deletions'] ??=
+          hunks.fold<int>(0, (sum, h) => sum + h.deletionsCount);
+      return AtomicCommitUnit.fromJson(normalized);
     } catch (e) {
-      throw ServerFailure('Failed to create atomic commit: $e', cause: e);
+      throw _mapFailure(e, 'Failed to create atomic commit');
     }
   }
 
@@ -107,11 +205,11 @@ class GitRepositoryImpl implements IGitRepository {
         commitId: commitId,
         partitionedHunks: partitionedHunks,
       );
-      return list.map((m) => AtomicCommitUnit.fromJson(m)).toList();
-    } on GitOperationException catch (e) {
-      throw GitConflictFailure(e.message, conflictingFiles: e.conflictingFiles, cause: e);
+      return list
+          .map((m) => AtomicCommitUnit.fromJson(_normalizeCommitJson(m)))
+          .toList();
     } catch (e) {
-      throw ServerFailure('Failed to split commit: $e', cause: e);
+      throw _mapFailure(e, 'Failed to split commit');
     }
   }
 
@@ -119,18 +217,17 @@ class GitRepositoryImpl implements IGitRepository {
   Future<StackDependencyGraph> rebaseAndReorderStack(List<String> orderedCommitIds) async {
     try {
       final data = await restDataSource.rebaseStack(orderedCommitIds);
-      final rawCommits = (data['commits'] ??
-              data['stagedAtomicStack'] ??
-              data['stack']) as List<dynamic>? ??
-          [];
-      final commits = rawCommits
-          .map((item) => AtomicCommitUnit.fromJson(item as Map<String, dynamic>))
-          .toList();
+      final conflicts = _extractConflictFiles(data);
+      if (conflicts.isNotEmpty) {
+        final msg = _nonEmptyString(data['error']) ??
+            _nonEmptyString(data['message']) ??
+            'Rebase conflict detected';
+        throw GitConflictFailure(msg, conflictingFiles: conflicts, statusCode: 409);
+      }
+      final commits = _parseCommitStack(data);
       return StackDependencyGraph(commits: commits);
-    } on GitOperationException catch (e) {
-      throw GitConflictFailure(e.message, conflictingFiles: e.conflictingFiles, cause: e);
     } catch (e) {
-      throw ServerFailure('Rebase failed: $e', cause: e);
+      throw _mapFailure(e, 'Rebase failed');
     }
   }
 
@@ -144,10 +241,8 @@ class GitRepositoryImpl implements IGitRepository {
         commitIds: commitIds,
         openDraftPrs: openDraftPrs,
       );
-    } on GitOperationException catch (e) {
-      throw GitConflictFailure(e.message, conflictingFiles: e.conflictingFiles, cause: e);
     } catch (e) {
-      throw ServerFailure('Failed to push atomic stack: $e', cause: e);
+      throw _mapFailure(e, 'Failed to push atomic stack');
     }
   }
 

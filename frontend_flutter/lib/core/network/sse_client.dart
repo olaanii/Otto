@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:dio/dio.dart';
+import '../constants/api_endpoints.dart';
+import '../platform/daemon_supervisor.dart';
 import '../storage/secure_storage_service.dart';
 
 /// Represents a single event received from the SSE event stream.
@@ -53,9 +55,12 @@ class SseClient {
   final String url;
   final SecureStorageService secureStorage;
   final Dio _dio;
+  final bool _followRuntimeEndpoints;
+  final Future<void> Function()? _lockfileRefresher;
 
   StreamController<SseEvent>? _controller;
   CancelToken? _cancelToken;
+  Timer? _reconnectTimer;
   bool _isConnected = false;
   bool _isDisposed = false;
 
@@ -63,9 +68,19 @@ class SseClient {
     required this.url,
     required this.secureStorage,
     Dio? dio,
-  }) : _dio = dio ?? Dio();
+    bool? followRuntimeEndpoints,
+    Future<void> Function()? lockfileRefresher,
+  })  : _dio = dio ?? Dio(),
+        _followRuntimeEndpoints = followRuntimeEndpoints ??
+            (url == ApiEndpoints.defaultSseStreamUrl ||
+                url == ApiEndpoints.sseStreamUrl),
+        _lockfileRefresher = lockfileRefresher;
 
   bool get isConnected => _isConnected;
+
+  /// Active target URL resolved for the next SSE connection attempt.
+  String get activeUrl =>
+      _followRuntimeEndpoints ? ApiEndpoints.sseStreamUrl : url;
 
   /// Filtered stream that emits whenever a workspace or file change event arrives.
   Stream<SseEvent> get onWorkspaceChanged =>
@@ -75,18 +90,36 @@ class SseClient {
   Stream<SseEvent> subscribe() {
     if (_controller == null || _controller!.isClosed) {
       _controller = StreamController<SseEvent>.broadcast(
-        onListen: _startListening,
+        onListen: () => unawaited(_startListening()),
         onCancel: _stopListening,
       );
     }
     return _controller!.stream;
   }
 
+  Future<void> _refreshLockfile() async {
+    try {
+      final refresher = _lockfileRefresher;
+      if (refresher != null) {
+        await refresher();
+      } else {
+        await DaemonSupervisor.instance.refreshEndpointsFromLockfile();
+      }
+    } catch (_) {
+      // Proceed with current URL if lockfile refresh fails.
+    }
+  }
+
   Future<void> _startListening() async {
     if (_isConnected || _isDisposed) return;
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _cancelToken = CancelToken();
 
     try {
+      if (_followRuntimeEndpoints) {
+        await _refreshLockfile();
+      }
       final jwt = await secureStorage.read(SecureStorageService.keyClerkJwt);
       final headers = <String, String>{
         'Accept': 'text/event-stream',
@@ -95,9 +128,13 @@ class SseClient {
       if (jwt != null && jwt.isNotEmpty) {
         headers['Authorization'] = 'Bearer $jwt';
       }
+      final nonce = ApiEndpoints.daemonNonce;
+      if (nonce.isNotEmpty) {
+        headers['X-Otto-Nonce'] = nonce;
+      }
 
       final response = await _dio.get<ResponseBody>(
-        url,
+        activeUrl,
         options: Options(
           responseType: ResponseType.stream,
           headers: headers,
@@ -107,7 +144,7 @@ class SseClient {
 
       _isConnected = true;
 
-      String buffer = '';
+      var buffer = '';
       String? currentEvent;
       String? currentId;
       final currentDataLines = <String>[];
@@ -125,7 +162,7 @@ class SseClient {
           final line = rawLine.trimRight();
           if (line.isEmpty) {
             // Dispatch event on empty line delimiter
-            if (currentDataLines.isNotEmpty && !_controller!.isClosed) {
+            if (currentDataLines.isNotEmpty && !(_controller?.isClosed ?? true)) {
               final payload = currentDataLines.join('\n');
               _controller!.add(
                 SseEvent(
@@ -147,30 +184,41 @@ class SseClient {
           }
         }
       }
-    } catch (e) {
+
       _isConnected = false;
-      final isCancelled = _cancelToken?.isCancelled ?? false;
-      if (!isCancelled &&
-          !_isDisposed &&
-          _controller != null &&
-          !_controller!.isClosed &&
-          _controller!.hasListener) {
-        // Auto-reconnect after 3 seconds on disconnection if active subscribers remain
-        Future.delayed(const Duration(seconds: 3), () {
-          if (!_isDisposed &&
-              _controller != null &&
-              !_controller!.isClosed &&
-              _controller!.hasListener) {
-            _startListening();
-          }
-        });
-      }
+      _scheduleReconnectIfNeeded();
+    } catch (_) {
+      _isConnected = false;
+      _scheduleReconnectIfNeeded();
     } finally {
       _isConnected = false;
     }
   }
 
+  void _scheduleReconnectIfNeeded() {
+    final isCancelled = _cancelToken?.isCancelled ?? false;
+    if (isCancelled ||
+        _isDisposed ||
+        _controller == null ||
+        _controller!.isClosed ||
+        !_controller!.hasListener) {
+      return;
+    }
+
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer(const Duration(seconds: 3), () {
+      if (!_isDisposed &&
+          _controller != null &&
+          !_controller!.isClosed &&
+          _controller!.hasListener) {
+        unawaited(_refreshLockfile().then((_) => _startListening()));
+      }
+    });
+  }
+
   void _stopListening() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = null;
     _cancelToken?.cancel('Client unsubscribed');
     _isConnected = false;
   }
@@ -178,6 +226,9 @@ class SseClient {
   void dispose() {
     _isDisposed = true;
     _stopListening();
-    _controller?.close();
+    final ctrl = _controller;
+    if (ctrl != null && !ctrl.isClosed) {
+      unawaited(ctrl.close());
+    }
   }
 }
