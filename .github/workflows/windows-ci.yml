@@ -1,0 +1,62 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  windows-build-and-test:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+          check-latest: true
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: "3.x"
+          channel: "stable"
+          cache: true
+
+      - name: Root web UI lint, test, and build
+        run: npm ci && npm run lint && bun test src/utils/atomicEngine.test.ts && npm run build
+
+      - name: Stage web assets and verify Go daemon
+        run: |
+          if (Test-Path cmd/daemon/dist) { Remove-Item -Path cmd/daemon/dist -Recurse -Force }
+          Copy-Item -Path dist -Destination cmd/daemon/dist -Recurse -Force
+          go vet -tags embed_ui ./... && go test -tags embed_ui -count=1 ./... && go build -tags embed_ui -ldflags="-H=windowsgui -s -w" -o build/windows/Otto.exe ./cmd/daemon
+
+      - name: IDE extension compile and test
+        run: cd ide_extension && npm ci && npm run compile && node --test out/daemonClient.test.js
+
+      - name: Flutter analyze, test, and Windows release build
+        run: cd frontend_flutter && flutter pub get && flutter analyze --no-fatal-warnings --no-fatal-infos && flutter test && flutter build windows --release
