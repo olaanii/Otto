@@ -1,32 +1,55 @@
 package main
 
 import (
-	"embed"
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io/fs"
+	"io"
 	"log"
+	"math"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
+	"unicode/utf8"
+
+	"github.com/otto-git/otto/internal/auth"
+	"github.com/otto-git/otto/internal/git"
+	"github.com/otto-git/otto/internal/github"
+	"github.com/otto-git/otto/internal/slicer"
 )
 
-//go:embed dist/*
-var embeddedDist embed.FS
+const (
+	defaultPortStr    = "3000"
+	maxUntrackedBytes = 512 * 1024
+)
 
-func getDistFileSystem() http.FileSystem {
-	sub, err := fs.Sub(embeddedDist, "dist")
-	if err == nil {
-		return http.FS(sub)
+func findDiskDistFS() http.FileSystem {
+	candidates := []string{"dist"}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		candidates = append(candidates, filepath.Join(filepath.Dir(exe), "dist"))
 	}
-	return http.Dir("dist")
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return http.Dir(cand)
+		}
+	}
+	return nil
 }
 
 type CommitType string
@@ -51,20 +74,26 @@ type AtomicCommitUnit struct {
 	Type               CommitType `json:"type"`
 	Scope              string     `json:"scope"`
 	Title              string     `json:"title"`
+	Summary            string     `json:"summary,omitempty"`
 	ConventionalHeader string     `json:"conventionalHeader"`
+	Header             string     `json:"header,omitempty"`
+	FullMessage        string     `json:"full_message,omitempty"`
 	BodyBullets        []string   `json:"bodyBullets"`
 	BranchName         string     `json:"branchName"`
 	ParentBranch       string     `json:"parentBranch"`
+	Files              []string   `json:"files,omitempty"`
 	Hunks              []DiffHunk `json:"hunks"`
 	TotalAdditions     int        `json:"totalAdditions"`
 	TotalDeletions     int        `json:"totalDeletions"`
 	TotalLoc           int        `json:"totalLoc"`
+	LOC                int        `json:"loc,omitempty"`
 	ReviewMinutes      int        `json:"reviewMinutes"`
 	ComplianceScore    int        `json:"complianceScore"`
 	Violations         []string   `json:"violations"`
-	Status             string     `json:"status"` // staged, queued, pushed, pr_open, merged, draft
+	Status             string     `json:"status"` // staged, queued, pushed, pr_open, merged, closed, draft
 	Sha                string     `json:"sha,omitempty"`
 	PrNumber           int        `json:"prNumber,omitempty"`
+	PrURL              string     `json:"prUrl,omitempty"`
 	CreatedAt          string     `json:"createdAt"`
 	PromptOrigin       string     `json:"promptOrigin,omitempty"`
 	SourceAgent        string     `json:"sourceAgent,omitempty"`
@@ -139,13 +168,42 @@ type AppState struct {
 	LlmKeys           map[string]string   `json:"llmKeys,omitempty"`
 }
 
+type oauthChallenge struct {
+	CodeVerifier string
+	RedirectURI  string
+	Provider     string
+	ExpiresAt    time.Time
+}
+
+type localSession struct {
+	Token     string
+	JWT       string
+	UserID    string
+	Email     string
+	Name      string
+	Provider  string
+	AvatarURL string
+	CreatedAt time.Time
+	ExpiresAt time.Time
+}
+
 type DaemonServer struct {
-	mu          sync.RWMutex
-	state       AppState
-	stateFile   string
-	antigravity AntigravitySession
-	clientsMu   sync.Mutex
-	sseClients  map[chan string]struct{}
+	mu              sync.RWMutex
+	state           AppState
+	stateFile       string
+	vault           *SecretVault
+	rawLlmKeys      map[string]string
+	antigravity     AntigravitySession
+	clientsMu       sync.Mutex
+	sseClients      map[chan string]struct{}
+	nonce           string
+	uiSessionToken  string
+	sessions        map[string]localSession
+	activeSession   string
+	oauthPending    map[string]oauthChallenge
+	rateLimiter     *RateLimiter
+	httpClient      *http.Client
+	clerkMiddleware *auth.ClerkMiddleware
 }
 
 // GitRemoteInfo holds parsed remote repository information.
@@ -155,19 +213,26 @@ type GitRemoteInfo struct {
 	DefaultBranch string `json:"defaultBranch"`
 }
 
-// detectAntigravityEnv reads environment variables or defaults for Google Antigravity.
+// detectAntigravityEnv resolves runtime agent identifiers dynamically without hardcoded IDs.
 func detectAntigravityEnv() (agent, convID, projID, version string) {
-	agent = os.Getenv("ANTIGRAVITY_AGENT")
+	agent = strings.TrimSpace(os.Getenv("ANTIGRAVITY_AGENT"))
 	if agent == "" {
 		agent = "antigravity"
 	}
-	convID = os.Getenv("ANTIGRAVITY_CONVERSATION_ID")
+	convID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
 	if convID == "" {
-		convID = "c6929b5d-06c9-4b23-a7ed-1da5724c3c18"
+		if tok, err := generateRandomToken(16); err == nil {
+			convID = fmt.Sprintf("%s-%s-%s-%s-%s", tok[:8], tok[8:12], tok[12:16], tok[16:20], tok[20:32])
+		}
 	}
-	projID = os.Getenv("ANTIGRAVITY_PROJECT_ID")
+	projID = strings.TrimSpace(os.Getenv("ANTIGRAVITY_PROJECT_ID"))
 	if projID == "" {
-		projID = "otto-enterprise-daemon"
+		if cwd, err := os.Getwd(); err == nil && cwd != "" {
+			projID = strings.ToLower(strings.ReplaceAll(filepath.Base(cwd), " ", "-"))
+		}
+		if projID == "" || projID == "." || projID == "/" || projID == `\` {
+			projID = "local-workspace"
+		}
 	}
 	version = "2.0"
 	return
@@ -190,151 +255,304 @@ func detectModelFromSettings() string {
 	return "Gemini 3.8 Flash (High)"
 }
 
-// detectGitRemoteOrigin retrieves the origin URL, owner, and repo name from the local git working tree.
-func detectGitRemoteOrigin() (remoteURL, owner, repo string) {
-	out, err := exec.Command("git", "remote", "get-url", "origin").Output()
-	if err == nil && len(out) > 0 {
-		remoteURL = strings.TrimSpace(string(out))
-		o, r, _, parseErr := ParseGitRemote(remoteURL)
-		if parseErr == nil {
-			return remoteURL, o, r
-		}
-	}
-	return "", "", ""
-}
-
-// detectGitBranches returns default and active branches for the repo.
-func detectGitBranches() (defaultBranch, activeBranch string) {
-	defaultBranch = "main"
-	out, err := exec.Command("git", "rev-parse", "--abbrev-ref", "HEAD").Output()
-	if err == nil && len(out) > 0 {
-		activeBranch = strings.TrimSpace(string(out))
-	} else {
-		activeBranch = "main"
-	}
-	return
-}
-
-// runAntigravityAstSlicer slices diff hunks deterministically according to atomic commit guardrails.
+// runAntigravityAstSlicer decomposes diff hunks via internal/slicer and internal/git while enforcing atomic guardrails.
 func runAntigravityAstSlicer(hunks []DiffHunk, policy GuardrailPolicy) ([]AtomicCommitUnit, map[string]any) {
 	start := time.Now()
 
-	var docHunks []DiffHunk
-	var codeHunks []DiffHunk
-	var testHunks []DiffHunk
-
-	for _, h := range hunks {
-		isDoc := h.IsBrainstormOrPlan || h.ModuleScope == "docs" || strings.HasPrefix(h.FilePath, "docs/") || strings.HasSuffix(h.FilePath, ".md")
-		if isDoc && policy.IsolateBrainstormingDocs {
-			docHunks = append(docHunks, h)
-		} else if strings.Contains(h.FilePath, ".test.") || strings.Contains(h.FilePath, "_test.") || h.HasCoupledTest || h.Intent == "test" {
-			testHunks = append(testHunks, h)
-		} else {
-			codeHunks = append(codeHunks, h)
+	normalizedPolicy := normalizePolicy(policy)
+	if len(hunks) == 0 {
+		return []AtomicCommitUnit{}, map[string]any{
+			"executionTimeMs":    float64(time.Since(start).Microseconds()) / 1000.0,
+			"guardrailsVerified": true,
+			"engine":             "otto-ast-slicer-v2",
 		}
 	}
 
-	var slices []AtomicCommitUnit
+	report, hunksByFile := buildDiffReportFromHunks(hunks)
+	slicerUnits := slicer.NewASTSlicer(&slicer.SlicerGuardrails{
+		MaxLOCPerCommit:   normalizedPolicy.MaxLocPerCommit,
+		MaxFilesPerCommit: normalizedPolicy.MaxFilesPerCommit,
+		CoupleTests:       true,
+		IsolateDocs:       normalizedPolicy.IsolateBrainstormingDocs,
+	}).SliceDiffReport(report, normalizedPolicy.BaseBranch)
 
-	// 1. Functional code coupled with unit tests
-	if len(codeHunks) > 0 || len(testHunks) > 0 {
-		combinedHunks := append([]DiffHunk{}, codeHunks...)
-		combinedHunks = append(combinedHunks, testHunks...)
-
-		additions := 0
-		deletions := 0
-		for _, h := range combinedHunks {
-			additions += h.Additions
-			deletions += h.Deletions
+	slices := mapSlicerUnitsToDaemonUnits(slicerUnits, hunksByFile, normalizedPolicy)
+	guardrailsVerified := true
+	for _, u := range slices {
+		if len(u.Violations) > 0 || u.TotalLoc > normalizedPolicy.MaxLocPerCommit || len(u.Files) > normalizedPolicy.MaxFilesPerCommit {
+			guardrailsVerified = false
+			break
 		}
-		totalLoc := additions + deletions
-
-		scope := "core"
-		intent := CommitType("feat")
-		title := "update codebase"
-		if len(codeHunks) > 0 {
-			scope = codeHunks[0].ModuleScope
-			intent = codeHunks[0].Intent
-			title = codeHunks[0].Summary
-		} else if len(testHunks) > 0 {
-			scope = testHunks[0].ModuleScope
-			intent = testHunks[0].Intent
-			title = testHunks[0].Summary
-		}
-
-		slices = append(slices, AtomicCommitUnit{
-			ID:                 "slice-01",
-			Type:               intent,
-			Scope:              scope,
-			Title:              title,
-			ConventionalHeader: fmt.Sprintf("%s(%s): %s", intent, scope, title),
-			BodyBullets: []string{
-				fmt.Sprintf("Implement %s", title),
-				"Couple functional implementation directly with unit test assertions",
-			},
-			BranchName:      fmt.Sprintf("%s-%s", policy.BranchPrefix, scope),
-			ParentBranch:    policy.BaseBranch,
-			Hunks:           combinedHunks,
-			TotalAdditions:  additions,
-			TotalDeletions:  deletions,
-			TotalLoc:        totalLoc,
-			ReviewMinutes:   1,
-			ComplianceScore: 100,
-			Status:          "staged",
-			CreatedAt:       time.Now().Format(time.RFC3339),
-		})
-	}
-
-	// 2. Isolated documentation / planning commits
-	if len(docHunks) > 0 {
-		additions := 0
-		deletions := 0
-		for _, h := range docHunks {
-			additions += h.Additions
-			deletions += h.Deletions
-		}
-		totalLoc := additions + deletions
-
-		docTitle := "architectural planning document"
-		if docHunks[0].Summary != "" {
-			docTitle = docHunks[0].Summary
-		}
-		docScope := "plan"
-		if docHunks[0].ModuleScope != "" && docHunks[0].ModuleScope != "docs" {
-			docScope = docHunks[0].ModuleScope
-		}
-
-		slices = append(slices, AtomicCommitUnit{
-			ID:                 "slice-02",
-			Type:               "docs",
-			Scope:              docScope,
-			Title:              docTitle,
-			ConventionalHeader: fmt.Sprintf("docs(%s): %s", docScope, docTitle),
-			BodyBullets: []string{
-				fmt.Sprintf("Document %s", docTitle),
-				"Isolate planning documentation prior to code commit review",
-			},
-			BranchName:      fmt.Sprintf("%s-docs", policy.BranchPrefix),
-			ParentBranch:    policy.BaseBranch,
-			Hunks:           docHunks,
-			TotalAdditions:  additions,
-			TotalDeletions:  deletions,
-			TotalLoc:        totalLoc,
-			ReviewMinutes:   1,
-			ComplianceScore: 100,
-			Status:          "staged",
-			CreatedAt:       time.Now().Format(time.RFC3339),
-		})
 	}
 
 	elapsedMs := float64(time.Since(start).Microseconds()) / 1000.0
 	metrics := map[string]any{
 		"executionTimeMs":    elapsedMs,
-		"guardrailsVerified": true,
-		"engine":             "otto-ast-slicer-native-go",
+		"guardrailsVerified": guardrailsVerified,
+		"engine":             "otto-ast-slicer-v2",
+	}
+	return slices, metrics
+}
+
+func normalizePolicy(p GuardrailPolicy) GuardrailPolicy {
+	if p.MaxLocPerCommit <= 0 {
+		p.MaxLocPerCommit = 80
+	}
+	if p.MaxFilesPerCommit <= 0 {
+		p.MaxFilesPerCommit = 3
+	}
+	if strings.TrimSpace(p.BaseBranch) == "" {
+		p.BaseBranch = "main"
+	}
+	if strings.TrimSpace(p.BranchPrefix) == "" {
+		p.BranchPrefix = "otto/atomic"
+	}
+	return p
+}
+
+func isDocPlanPath(fp string) bool {
+	clean := strings.ReplaceAll(strings.ToLower(fp), "\\", "/")
+	return strings.HasPrefix(clean, "docs/") ||
+		strings.Contains(clean, "/docs/") ||
+		strings.HasSuffix(clean, ".md")
+}
+
+func isTestFilePath(fp string) bool {
+	clean := strings.ReplaceAll(strings.ToLower(fp), "\\", "/")
+	return strings.Contains(clean, "_test.") ||
+		strings.Contains(clean, ".test.") ||
+		strings.Contains(clean, ".spec.") ||
+		strings.HasPrefix(clean, "test/") ||
+		strings.HasPrefix(clean, "tests/") ||
+		strings.Contains(clean, "/test/") ||
+		strings.Contains(clean, "/tests/")
+}
+
+func buildDiffReportFromHunks(hunks []DiffHunk) (*git.DiffReport, map[string][]DiffHunk) {
+	fileOrder := make([]string, 0)
+	hunksByFile := make(map[string][]DiffHunk)
+
+	for _, h := range hunks {
+		fp := filepath.ToSlash(strings.TrimSpace(h.FilePath))
+		if fp == "" {
+			fp = "workspace/changes.txt"
+		}
+		h.FilePath = fp
+		if _, exists := hunksByFile[fp]; !exists {
+			fileOrder = append(fileOrder, fp)
+		}
+		hunksByFile[fp] = append(hunksByFile[fp], h)
 	}
 
-	return slices, metrics
+	report := &git.DiffReport{
+		Files: make([]*git.FileDiff, 0, len(fileOrder)),
+	}
+
+	for _, fp := range fileOrder {
+		fh := hunksByFile[fp]
+		fd := &git.FileDiff{
+			OldPath: fp,
+			NewPath: fp,
+			Status:  git.FileStatusModified,
+			Hunks:   make([]git.Hunk, 0, len(fh)),
+		}
+
+		for _, dh := range fh {
+			gh := git.Hunk{
+				Header:      fmt.Sprintf("@@ -1,%d +1,%d @@ %s", dh.Deletions, dh.Additions, dh.ID),
+				OldStart:    1,
+				OldLines:    dh.Deletions,
+				NewStart:    1,
+				NewLines:    dh.Additions,
+				SectionInfo: dh.Summary,
+				Additions:   dh.Additions,
+				Deletions:   dh.Deletions,
+			}
+			if dh.DiffSnippet != "" {
+				parsed := parseSingleFileDiffSnippet(fp, dh.DiffSnippet)
+				if parsed != nil && len(parsed.Hunks) > 0 {
+					gh = parsed.Hunks[0]
+					if gh.Additions == 0 && gh.Deletions == 0 {
+						gh.Additions = dh.Additions
+						gh.Deletions = dh.Deletions
+					}
+					if parsed.Status != "" {
+						fd.Status = parsed.Status
+					}
+				}
+			}
+			fd.Hunks = append(fd.Hunks, gh)
+			fd.Additions += dh.Additions
+			fd.Deletions += dh.Deletions
+			fd.LOC += dh.Additions + dh.Deletions
+
+			if fd.Scope == "" && dh.ModuleScope != "" {
+				fd.Scope = dh.ModuleScope
+			}
+			if fd.Intent == "" && dh.Intent != "" {
+				fd.Intent = git.Intent(dh.Intent)
+			}
+			if dh.IsBrainstormOrPlan {
+				fd.Intent = git.IntentDocs
+				fd.Scope = "plans"
+			}
+			if dh.HasCoupledTest {
+				fd.Intent = git.IntentTest
+			}
+		}
+
+		if fd.Scope == "" {
+			fd.Scope = git.ExtractModuleScope(fp)
+		}
+		if fd.Intent == "" {
+			fd.Intent = git.ClassifyFileIntent(fd)
+		}
+
+		report.Files = append(report.Files, fd)
+		report.TotalAdditions += fd.Additions
+		report.TotalDeletions += fd.Deletions
+		report.TotalLOC += fd.LOC
+	}
+
+	return report, hunksByFile
+}
+
+func parseSingleFileDiffSnippet(fp, snippet string) *git.FileDiff {
+	text := snippet
+	if !strings.Contains(text, "diff --git ") {
+		text = fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n%s\n", fp, fp, fp, fp, strings.TrimSpace(snippet))
+	}
+	r := git.ParseDiff(text)
+	if len(r.Files) > 0 {
+		return r.Files[0]
+	}
+	return nil
+}
+
+func mapSlicerUnitsToDaemonUnits(
+	slicerUnits []*slicer.AtomicCommitUnit,
+	hunksByFile map[string][]DiffHunk,
+	policy GuardrailPolicy,
+) []AtomicCommitUnit {
+	slices := make([]AtomicCommitUnit, 0, len(slicerUnits))
+	fileCursor := make(map[string]int)
+	branchMap := make(map[string]string, len(slicerUnits))
+
+	prefix := strings.TrimRight(policy.BranchPrefix, "/-")
+	nowStr := time.Now().UTC().Format(time.RFC3339)
+
+	for _, su := range slicerUnits {
+		branchName := su.BranchName
+		if prefix != "" && strings.HasPrefix(su.BranchName, "otto/") {
+			slug := strings.TrimPrefix(su.BranchName, "otto/")
+			branchName = fmt.Sprintf("%s-%s", prefix, slug)
+		}
+		branchMap[su.BranchName] = branchName
+
+		parentBranch := su.BaseBranch
+		if mappedParent, ok := branchMap[su.BaseBranch]; ok {
+			parentBranch = mappedParent
+		} else if parentBranch == "" {
+			parentBranch = policy.BaseBranch
+		}
+
+		mappedHunks := make([]DiffHunk, 0, len(su.Hunks))
+		fileSet := make(map[string]bool)
+		uniqueFiles := make([]string, 0, len(su.Files))
+		for _, fp := range su.Files {
+			norm := filepath.ToSlash(fp)
+			if !fileSet[norm] {
+				fileSet[norm] = true
+				uniqueFiles = append(uniqueFiles, norm)
+			}
+		}
+
+		// Re-associate git.Hunks back to original DiffHunks cleanly per file.
+		if len(su.Files) == 1 {
+			fp := filepath.ToSlash(su.Files[0])
+			allFileHunks := hunksByFile[fp]
+			startIdx := fileCursor[fp]
+			count := len(su.Hunks)
+			if count == 0 && startIdx < len(allFileHunks) {
+				count = len(allFileHunks) - startIdx
+			}
+			endIdx := startIdx + count
+			if endIdx > len(allFileHunks) {
+				endIdx = len(allFileHunks)
+			}
+			if startIdx < endIdx {
+				mappedHunks = append(mappedHunks, allFileHunks[startIdx:endIdx]...)
+				fileCursor[fp] = endIdx
+			}
+		} else {
+			for _, fp := range uniqueFiles {
+				allFileHunks := hunksByFile[fp]
+				startIdx := fileCursor[fp]
+				if startIdx < len(allFileHunks) {
+					mappedHunks = append(mappedHunks, allFileHunks[startIdx:]...)
+					fileCursor[fp] = len(allFileHunks)
+				}
+			}
+		}
+
+		totalAdd := 0
+		totalDel := 0
+		for _, h := range mappedHunks {
+			totalAdd += h.Additions
+			totalDel += h.Deletions
+		}
+		totalLoc := totalAdd + totalDel
+		if totalLoc == 0 && su.LOC > 0 {
+			totalLoc = su.LOC
+			totalAdd = su.LOC
+		}
+
+		violations := make([]string, 0)
+		score := 100
+		if policy.MaxLocPerCommit > 0 && totalLoc > policy.MaxLocPerCommit {
+			violations = append(violations, fmt.Sprintf("Exceeds max %d LOC guardrail (%d LOC)", policy.MaxLocPerCommit, totalLoc))
+			score -= 30
+		}
+		if policy.MaxFilesPerCommit > 0 && len(uniqueFiles) > policy.MaxFilesPerCommit {
+			violations = append(violations, fmt.Sprintf("Exceeds max %d files guardrail (%d files)", policy.MaxFilesPerCommit, len(uniqueFiles)))
+			score -= 25
+		}
+		if score < 0 {
+			score = 0
+		}
+
+		reviewMins := (totalLoc + 39) / 40
+		if reviewMins < 1 {
+			reviewMins = 1
+		}
+
+		slices = append(slices, AtomicCommitUnit{
+			ID:                 fmt.Sprintf("slice-%02d", su.Index),
+			Type:               CommitType(su.Type),
+			Scope:              su.Scope,
+			Title:              su.Summary,
+			Summary:            su.Summary,
+			ConventionalHeader: su.Header,
+			Header:             su.Header,
+			FullMessage:        su.FullMessage,
+			BodyBullets:        su.Rationale,
+			BranchName:         branchName,
+			ParentBranch:       parentBranch,
+			Files:              uniqueFiles,
+			Hunks:              mappedHunks,
+			TotalAdditions:     totalAdd,
+			TotalDeletions:     totalDel,
+			TotalLoc:           totalLoc,
+			LOC:                totalLoc,
+			ReviewMinutes:      reviewMins,
+			ComplianceScore:    score,
+			Violations:         violations,
+			Status:             "staged",
+			CreatedAt:          nowStr,
+		})
+	}
+
+	return slices
 }
 
 // ParseGitRemote parses a git remote URL into owner, repo, and default branch (defaulting to "main").
@@ -413,10 +631,15 @@ func (s *DaemonServer) DetectGitRemote(remoteURL string) (GitRemoteInfo, error) 
 func NewDaemonServer() *DaemonServer {
 	dataDir := ".data"
 	_ = os.MkdirAll(dataDir, 0755)
-	return NewDaemonServerWithPath(filepath.Join(dataDir, "atomik-state.json"))
+	return NewDaemonServerWithPaths(filepath.Join(dataDir, "atomik-state.json"), DefaultSecretsPath())
 }
 
 func NewDaemonServerWithPath(stateFile string) *DaemonServer {
+	secretsFile := filepath.Join(filepath.Dir(stateFile), "secrets.bin")
+	return NewDaemonServerWithPaths(stateFile, secretsFile)
+}
+
+func NewDaemonServerWithPaths(stateFile, secretsFile string) *DaemonServer {
 	dir := filepath.Dir(stateFile)
 	if dir != "" && dir != "." {
 		_ = os.MkdirAll(dir, 0755)
@@ -426,9 +649,26 @@ func NewDaemonServerWithPath(stateFile string) *DaemonServer {
 	model := detectModelFromSettings()
 	worktree, _ := os.Getwd()
 
+	uiTok, err := generateRandomToken(24)
+	if err != nil {
+		uiTok = ""
+	}
+
+	vault, vErr := NewSecretVault(secretsFile)
+	if vErr != nil {
+		log.Printf("Warning: could not initialize secret vault at %s: %v", secretsFile, vErr)
+	}
+
 	s := &DaemonServer{
-		stateFile:  stateFile,
-		sseClients: make(map[chan string]struct{}),
+		stateFile:      stateFile,
+		vault:          vault,
+		rawLlmKeys:     make(map[string]string),
+		sseClients:     make(map[chan string]struct{}),
+		uiSessionToken: uiTok,
+		sessions:       make(map[string]localSession),
+		oauthPending:   make(map[string]oauthChallenge),
+		rateLimiter:    NewRateLimiter(20, 30),
+		httpClient:     &http.Client{Timeout: 10 * time.Second},
 		antigravity: AntigravitySession{
 			Connected:      false,
 			ActiveAgent:    agent,
@@ -449,95 +689,320 @@ func NewDaemonServerWithPath(stateFile string) *DaemonServer {
 	return s
 }
 
+// SetNonce configures the daemon's IPC lockfile nonce and activates mutating-route auth enforcement.
+func (s *DaemonServer) SetNonce(nonce string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nonce = strings.TrimSpace(nonce)
+}
+
+// SetRateLimiter overrides the server rate limiter (primarily for deterministic testing).
+func (s *DaemonServer) SetRateLimiter(rl *RateLimiter) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rateLimiter = rl
+}
+
 func (s *DaemonServer) loadOrInitState() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	loaded := false
+	migratedSecrets := false
 	data, err := os.ReadFile(s.stateFile)
 	if err == nil {
 		if err := json.Unmarshal(data, &s.state); err == nil && s.state.Policy.MaxLocPerCommit > 0 {
-			if s.state.GitHubConfig.Connected || s.state.GitHubConfig.Token != "" {
-				s.state.GitHubConfig.HasToken = true
-			}
+			loaded = true
 			if s.state.Antigravity != nil {
 				s.antigravity = *s.state.Antigravity
 			}
-			return
+			// Migrate any legacy plaintext LLM keys out of state.json into DPAPI SecretVault.
+			for k, v := range s.state.LlmKeys {
+				if isNonSecretLlmConfigKey(k) || strings.TrimSpace(v) == "" {
+					continue
+				}
+				if !strings.Contains(v, "...") {
+					s.rawLlmKeys[k] = v
+					if s.vault != nil {
+						_ = s.vault.Set("llm_key_"+k, v)
+					}
+					migratedSecrets = true
+				}
+				delete(s.state.LlmKeys, k)
+			}
 		}
 	}
 
-	// Default fallback state (clean production defaults)
-	s.state = AppState{
-		Policy: GuardrailPolicy{
-			MaxLocPerCommit:            80,
-			MaxFilesPerCommit:          3,
-			EnforceConventionalCommits: true,
-			IsolateBrainstormingDocs:   true,
-			RequireTestsForFeatFix:     true,
-			AutoCommitCadenceMinutes:   15,
-			AutoPushToGitHub:           true,
-			BranchPrefix:               "otto/atomic",
-			BaseBranch:                 "main",
-		},
-		GitHubConfig: GitHubConfig{
-			Owner:         "",
-			Repo:          "",
-			DefaultBranch: "main",
-			Connected:     false,
-			LastSyncedAt:  "",
-			Mode:          "realtime_antigravity_bridge",
-		},
-		IdeProfiles: []IdeAgentProfile{
-			{
-				ID:        "antigravity",
-				Name:      "Google Antigravity",
-				Status:    "idle",
-				Connected: false,
-				Model:     "Gemini 3.8 Flash (High)",
+	if !loaded {
+		s.state = AppState{
+			Policy: GuardrailPolicy{
+				MaxLocPerCommit:            80,
+				MaxFilesPerCommit:          3,
+				EnforceConventionalCommits: true,
+				IsolateBrainstormingDocs:   true,
+				RequireTestsForFeatFix:     true,
+				AutoCommitCadenceMinutes:   15,
+				AutoPushToGitHub:           true,
+				BranchPrefix:               "otto/atomic",
+				BaseBranch:                 "main",
 			},
-			{
-				ID:        "cursor",
-				Name:      "Cursor IDE",
-				Status:    "idle",
-				Connected: false,
+			GitHubConfig: GitHubConfig{
+				Owner:         "",
+				Repo:          "",
+				DefaultBranch: "main",
+				Connected:     false,
+				LastSyncedAt:  "",
+				Mode:          "realtime_antigravity_bridge",
 			},
-			{
-				ID:        "vscode",
-				Name:      "VS Code Copilot",
-				Status:    "idle",
-				Connected: false,
+			IdeProfiles: []IdeAgentProfile{
+				{
+					ID:        "antigravity",
+					Name:      "Google Antigravity",
+					Status:    "idle",
+					Connected: false,
+					Model:     "Gemini 3.8 Flash (High)",
+				},
+				{
+					ID:        "cursor",
+					Name:      "Cursor IDE",
+					Status:    "idle",
+					Connected: false,
+				},
+				{
+					ID:        "vscode",
+					Name:      "VS Code Copilot",
+					Status:    "idle",
+					Connected: false,
+				},
 			},
-		},
-		WorkingTreeHunks:  []DiffHunk{},
-		StagedAtomicStack: []AtomicCommitUnit{},
-		PushedStack:       []AtomicCommitUnit{},
-		DaemonActive:      true,
-		RecentWorkspaces:  []string{},
-		LlmKeys:           make(map[string]string),
+			WorkingTreeHunks:  []DiffHunk{},
+			StagedAtomicStack: []AtomicCommitUnit{},
+			PushedStack:       []AtomicCommitUnit{},
+			DaemonActive:      true,
+			RecentWorkspaces:  []string{},
+			LlmKeys:           make(map[string]string),
+		}
 	}
-	s.saveStateLocked()
+
+	if s.state.LlmKeys == nil {
+		s.state.LlmKeys = make(map[string]string)
+	}
+
+	// Hydrate decrypted secrets from SecretVault into memory only.
+	if s.vault != nil {
+		if tok, ok := s.vault.Get("github_token"); ok && strings.TrimSpace(tok) != "" {
+			s.state.GitHubConfig.Token = tok
+			s.state.GitHubConfig.HasToken = true
+		}
+		for _, vk := range s.vault.Keys() {
+			if strings.HasPrefix(vk, "llm_key_") {
+				provider := strings.TrimPrefix(vk, "llm_key_")
+				if val, ok := s.vault.Get(vk); ok && strings.TrimSpace(val) != "" {
+					s.rawLlmKeys[provider] = val
+				}
+			}
+		}
+	}
+	if s.state.GitHubConfig.Connected || s.state.GitHubConfig.Token != "" {
+		s.state.GitHubConfig.HasToken = s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected
+	}
+
+	if !loaded || migratedSecrets {
+		s.saveStateLocked()
+	}
+}
+
+func isNonSecretLlmConfigKey(key string) bool {
+	return strings.HasSuffix(key, "_url") || strings.HasSuffix(key, "_model")
+}
+
+func nonSecretLlmConfig(src map[string]string) map[string]string {
+	if len(src) == 0 {
+		return map[string]string{}
+	}
+	out := make(map[string]string)
+	for k, v := range src {
+		if isNonSecretLlmConfigKey(k) {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+func (s *DaemonServer) setGitHubTokenLocked(token string) error {
+	trimmed := strings.TrimSpace(token)
+	s.state.GitHubConfig.Token = trimmed
+	s.state.GitHubConfig.HasToken = trimmed != ""
+	if s.vault == nil {
+		return nil
+	}
+	if trimmed == "" {
+		return s.vault.Delete("github_token")
+	}
+	return s.vault.Set("github_token", trimmed)
+}
+
+func (s *DaemonServer) getGitHubTokenLocked() string {
+	if tok := strings.TrimSpace(s.state.GitHubConfig.Token); tok != "" {
+		return tok
+	}
+	if s.vault != nil {
+		if tok, ok := s.vault.Get("github_token"); ok && strings.TrimSpace(tok) != "" {
+			return strings.TrimSpace(tok)
+		}
+	}
+	return strings.TrimSpace(os.Getenv("GITHUB_TOKEN"))
+}
+
+func (s *DaemonServer) setLlmKeyLocked(providerID, apiKey string) error {
+	if s.rawLlmKeys == nil {
+		s.rawLlmKeys = make(map[string]string)
+	}
+	trimmed := strings.TrimSpace(apiKey)
+	if trimmed == "" {
+		delete(s.rawLlmKeys, providerID)
+		delete(s.state.LlmKeys, providerID)
+		if s.vault != nil {
+			return s.vault.Delete("llm_key_" + providerID)
+		}
+		return nil
+	}
+	s.rawLlmKeys[providerID] = trimmed
+	delete(s.state.LlmKeys, providerID)
+	if s.vault != nil {
+		return s.vault.Set("llm_key_"+providerID, trimmed)
+	}
+	return nil
+}
+
+func (s *DaemonServer) getLlmKeyLocked(providerID string) string {
+	if s.rawLlmKeys != nil {
+		if val := strings.TrimSpace(s.rawLlmKeys[providerID]); val != "" {
+			return val
+		}
+	}
+	if s.state.LlmKeys != nil {
+		if val := strings.TrimSpace(s.state.LlmKeys[providerID]); val != "" {
+			return val
+		}
+	}
+	if s.vault != nil {
+		if val, ok := s.vault.Get("llm_key_" + providerID); ok && strings.TrimSpace(val) != "" {
+			return strings.TrimSpace(val)
+		}
+	}
+	switch providerID {
+	case "gemini":
+		return strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	case "anthropic", "claude":
+		return strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
+	case "openai":
+		return strings.TrimSpace(os.Getenv("OPENAI_API_KEY"))
+	case "openrouter":
+		return strings.TrimSpace(os.Getenv("OPENROUTER_API_KEY"))
+	default:
+		return ""
+	}
+}
+
+func (s *DaemonServer) getLlmConfigValueLocked(key, envVar, defaultVal string) string {
+	if s.state.LlmKeys != nil {
+		if v := strings.TrimSpace(s.state.LlmKeys[key]); v != "" {
+			return v
+		}
+	}
+	if envVar != "" {
+		if v := strings.TrimSpace(os.Getenv(envVar)); v != "" {
+			return v
+		}
+	}
+	return defaultVal
 }
 
 func (s *DaemonServer) saveStateLocked() {
-	s.state.Antigravity = &s.antigravity
-	bytes, err := json.MarshalIndent(s.state, "", "  ")
-	if err == nil {
-		_ = os.WriteFile(s.stateFile, bytes, 0644)
+	agCopy := s.antigravity
+	s.state.Antigravity = &agCopy
+
+	diskState := s.state
+	diskState.Antigravity = &agCopy
+	diskState.GitHubConfig.Token = ""
+	diskState.LlmKeys = nonSecretLlmConfig(s.state.LlmKeys)
+
+	data, err := json.MarshalIndent(diskState, "", "  ")
+	if err != nil {
+		return
 	}
+
+	dir := filepath.Dir(s.stateFile)
+	if dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0755)
+	}
+	tmp, err := os.CreateTemp(dir, ".state-*.tmp")
+	if err != nil {
+		_ = os.WriteFile(s.stateFile, data, 0600)
+		return
+	}
+	tmpName := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+		return
+	}
+	_ = tmp.Sync()
+	_ = tmp.Close()
+	_ = os.Chmod(tmpName, 0600)
+	if err := os.Rename(tmpName, s.stateFile); err != nil {
+		_ = os.Remove(tmpName)
+		_ = os.WriteFile(s.stateFile, data, 0600)
+	}
+}
+
+func (s *DaemonServer) maskedStateLocked() AppState {
+	safe := s.state
+	agCopy := s.antigravity
+	safe.Antigravity = &agCopy
+	safe.GitHubConfig.Token = ""
+	if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.HasToken || s.state.GitHubConfig.Connected {
+		safe.GitHubConfig.HasToken = true
+	}
+
+	mergedKeys := make(map[string]string, len(s.state.LlmKeys)+len(s.rawLlmKeys))
+	for k, v := range s.state.LlmKeys {
+		mergedKeys[k] = v
+	}
+	for k, v := range s.rawLlmKeys {
+		mergedKeys[k] = v
+	}
+	safe.LlmKeys = maskLlmKeys(mergedKeys)
+	return safe
+}
+
+func maskAppState(st AppState) AppState {
+	st.GitHubConfig.Token = ""
+	st.LlmKeys = maskLlmKeys(st.LlmKeys)
+	return st
 }
 
 func (s *DaemonServer) broadcastEvent(eventType string, payload any) {
 	s.clientsMu.Lock()
 	defer s.clientsMu.Unlock()
 
-	if cfg, ok := payload.(GitHubConfig); ok {
-		cfg.Token = ""
-		payload = cfg
+	switch v := payload.(type) {
+	case GitHubConfig:
+		v.Token = ""
+		payload = v
+	case AppState:
+		payload = maskAppState(v)
+	case *AppState:
+		if v != nil {
+			masked := maskAppState(*v)
+			payload = &masked
+		}
 	}
 
 	msgData, _ := json.Marshal(map[string]any{
 		"type":      eventType,
-		"timestamp": time.Now().Format(time.RFC3339),
+		"timestamp": time.Now().UTC().Format(time.RFC3339),
 		"payload":   payload,
 	})
 	msg := fmt.Sprintf("data: %s\n\n", string(msgData))
@@ -557,13 +1022,11 @@ func maskSecretKey(key string) string {
 	if len(key) <= 8 {
 		return "sk-...****"
 	}
-	prefix := ""
+	prefix := "..."
 	if strings.HasPrefix(key, "sk-") {
 		prefix = "sk-..."
 	} else if len(key) > 6 {
 		prefix = key[:3] + "..."
-	} else {
-		prefix = "..."
 	}
 	return prefix + key[len(key)-4:]
 }
@@ -574,7 +1037,7 @@ func maskLlmKeys(keys map[string]string) map[string]string {
 	}
 	masked := make(map[string]string, len(keys))
 	for k, v := range keys {
-		if strings.HasSuffix(k, "_url") || strings.HasSuffix(k, "_model") {
+		if isNonSecretLlmConfigKey(k) {
 			masked[k] = v
 		} else {
 			masked[k] = maskSecretKey(v)
@@ -588,7 +1051,7 @@ func isLoopbackOrigin(origin string) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || u.User != nil {
 		return false
 	}
 	if u.Scheme == "tauri" && (u.Host == "localhost" || u.Hostname() == "localhost") {
@@ -602,6 +1065,7 @@ func isLoopbackOrigin(origin string) bool {
 }
 
 func (s *DaemonServer) enableCORS(w http.ResponseWriter, r *http.Request) bool {
+	w.Header().Add("Vary", "Origin")
 	origin := r.Header.Get("Origin")
 	if origin != "" {
 		if !isLoopbackOrigin(origin) {
@@ -611,7 +1075,7 @@ func (s *DaemonServer) enableCORS(w http.ResponseWriter, r *http.Request) bool {
 		w.Header().Set("Access-Control-Allow-Origin", origin)
 	}
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS, PUT, DELETE")
-	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+	w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With, X-Otto-Nonce, X-Skip-Auth")
 	if r.Method == http.MethodOptions {
 		w.WriteHeader(http.StatusOK)
 		return true
@@ -619,26 +1083,916 @@ func (s *DaemonServer) enableCORS(w http.ResponseWriter, r *http.Request) bool {
 	return false
 }
 
+func isMutatingMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	default:
+		return false
+	}
+}
+
+func extractBearerFromRequest(r *http.Request) string {
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	if authHeader == "" {
+		return ""
+	}
+	parts := strings.SplitN(authHeader, " ", 2)
+	if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+		return strings.TrimSpace(parts[1])
+	}
+	return ""
+}
+
+func (s *DaemonServer) isAuthorizedMutation(r *http.Request) bool {
+	s.mu.RLock()
+	nonce := s.nonce
+	uiToken := s.uiSessionToken
+	agConnected := s.antigravity.Connected
+	agConvID := s.antigravity.ConversationID
+	s.mu.RUnlock()
+
+	// If daemon was initialized without a lockfile nonce (legacy embedded unit tests), allow local test calls.
+	if nonce == "" {
+		return true
+	}
+
+	if reqNonce := strings.TrimSpace(r.Header.Get("X-Otto-Nonce")); reqNonce != "" {
+		if subtle.ConstantTimeCompare([]byte(reqNonce), []byte(nonce)) == 1 {
+			return true
+		}
+	}
+
+	if bearer := extractBearerFromRequest(r); bearer != "" {
+		s.mu.RLock()
+		sess, ok := s.sessions[bearer]
+		s.mu.RUnlock()
+		if ok && time.Now().Before(sess.ExpiresAt) {
+			return true
+		}
+		if agConnected && agConvID != "" && subtle.ConstantTimeCompare([]byte(bearer), []byte(agConvID)) == 1 {
+			return true
+		}
+		if strings.Count(bearer, ".") == 2 && s.verifyClerkJWT(r.Context(), bearer) != nil {
+			return true
+		}
+	}
+
+	// Browser UI served directly by the daemon itself carries an HttpOnly SameSite=Strict cookie.
+	if cookie, err := r.Cookie("otto_ui_session"); err == nil && uiToken != "" {
+		if subtle.ConstantTimeCompare([]byte(cookie.Value), []byte(uiToken)) == 1 {
+			secFetch := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site")))
+			if secFetch == "" || secFetch == "same-origin" {
+				return true
+			}
+		}
+	}
+
+	return false
+}
+
+func (s *DaemonServer) wrapHandler(sensitive, requireAuth bool, fn http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if s.enableCORS(w, r) {
+			return
+		}
+		if sensitive && r.Method != http.MethodOptions {
+			s.mu.RLock()
+			rl := s.rateLimiter
+			s.mu.RUnlock()
+			if rl != nil {
+				if allowed, retryAfter := rl.Allow(extractClientIP(r)); !allowed {
+					retrySecs := int(math.Ceil(retryAfter.Seconds()))
+					if retrySecs < 1 {
+						retrySecs = 1
+					}
+					w.Header().Set("Retry-After", strconv.Itoa(retrySecs))
+					writeJSONError(w, http.StatusTooManyRequests, "Rate limit exceeded; please retry shortly")
+					return
+				}
+			}
+		}
+		if requireAuth && isMutatingMethod(r.Method) && !s.isAuthorizedMutation(r) {
+			writeJSONError(w, http.StatusUnauthorized, "Unauthorized: valid X-Otto-Nonce or authenticated session required")
+			return
+		}
+		fn(w, r)
+	}
+}
+
+func writeJSONResponse(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func writeJSONError(w http.ResponseWriter, status int, message string) {
+	writeJSONResponse(w, status, map[string]any{
+		"ok":     false,
+		"error":  message,
+		"status": status,
+	})
+}
+
+func (s *DaemonServer) resolveTargetDir() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.resolveTargetDirLocked()
+}
+
+func (s *DaemonServer) resolveTargetDirLocked() string {
+	dir := strings.TrimSpace(s.antigravity.WorktreePath)
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	return dir
+}
+
+func (s *DaemonServer) issueLocalSessionLocked(email, name, provider, avatar, externalJWT string) localSession {
+	tok, err := generateRandomToken(32)
+	if err != nil {
+		tok = fmt.Sprintf("%d", time.Now().UnixNano())
+	}
+	jwtTok := strings.TrimSpace(externalJWT)
+	if jwtTok == "" {
+		jwtTok, err = generateRandomToken(32)
+		if err != nil {
+			jwtTok = tok
+		}
+	}
+	now := time.Now().UTC()
+	sess := localSession{
+		Token:     tok,
+		JWT:       jwtTok,
+		UserID:    email,
+		Email:     email,
+		Name:      name,
+		Provider:  provider,
+		AvatarURL: avatar,
+		CreatedAt: now,
+		ExpiresAt: now.Add(7 * 24 * time.Hour),
+	}
+	if s.sessions == nil {
+		s.sessions = make(map[string]localSession)
+	}
+	s.sessions[tok] = sess
+	s.activeSession = tok
+	return sess
+}
+
+func (s *DaemonServer) clearSessionsLocked() {
+	s.sessions = make(map[string]localSession)
+	s.activeSession = ""
+}
+
+func (s *DaemonServer) applyConnectedUserLocked(email, name, provider, avatar string) {
+	s.antigravity.Connected = true
+	s.antigravity.User = GoogleUserProfile{
+		Email:        email,
+		Name:         name,
+		AuthProvider: provider,
+		AvatarURL:    avatar,
+	}
+	s.antigravity.ConnectedAt = time.Now().UTC().Format(time.RFC3339)
+	found := false
+	for i := range s.state.IdeProfiles {
+		if s.state.IdeProfiles[i].ID == "antigravity" {
+			s.state.IdeProfiles[i].Connected = true
+			s.state.IdeProfiles[i].Status = "watching_realtime"
+			if s.antigravity.Model != "" {
+				s.state.IdeProfiles[i].Model = s.antigravity.Model
+			}
+			found = true
+		}
+	}
+	if !found {
+		s.state.IdeProfiles = append(s.state.IdeProfiles, IdeAgentProfile{
+			ID:        "antigravity",
+			Name:      "Google Antigravity",
+			Status:    "watching_realtime",
+			Connected: true,
+			Model:     s.antigravity.Model,
+		})
+	}
+}
+
+// --- Clerk & RFC 8252 PKCE OAuth helpers ---
+
+func resolveClerkAuthorizeURL() string {
+	if explicit := strings.TrimSpace(os.Getenv("CLERK_OAUTH_AUTHORIZE_URL")); explicit != "" {
+		return explicit
+	}
+	if fapi := strings.TrimSpace(os.Getenv("CLERK_FRONTEND_API")); fapi != "" {
+		host := strings.TrimPrefix(strings.TrimPrefix(fapi, "https://"), "http://")
+		host = strings.TrimRight(host, "/")
+		if host != "" {
+			return "https://" + host + "/oauth/authorize"
+		}
+	}
+	if pk := strings.TrimSpace(os.Getenv("CLERK_PUBLISHABLE_KEY")); pk != "" {
+		encoded := ""
+		switch {
+		case strings.HasPrefix(pk, "pk_test_"):
+			encoded = strings.TrimPrefix(pk, "pk_test_")
+		case strings.HasPrefix(pk, "pk_live_"):
+			encoded = strings.TrimPrefix(pk, "pk_live_")
+		}
+		if encoded != "" {
+			decoded, err := base64.RawStdEncoding.DecodeString(encoded)
+			if err != nil {
+				decoded, err = base64.StdEncoding.DecodeString(encoded)
+			}
+			if err == nil {
+				host := strings.TrimRight(strings.TrimSpace(string(decoded)), "$/")
+				if host != "" && strings.Contains(host, ".") && !strings.ContainsAny(host, " \t\r\n") {
+					return "https://" + host + "/oauth/authorize"
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func resolveClerkAPIBaseURL() string {
+	if base := strings.TrimSpace(os.Getenv("CLERK_API_URL")); base != "" {
+		return strings.TrimRight(base, "/")
+	}
+	return "https://api.clerk.com"
+}
+
+func resolveClerkTokenURL() string {
+	if tokURL := strings.TrimSpace(os.Getenv("CLERK_OAUTH_TOKEN_URL")); tokURL != "" {
+		return tokURL
+	}
+	return resolveClerkAPIBaseURL() + "/v1/oauth/token"
+}
+
+func resolveClerkUserInfoURL() string {
+	return strings.TrimSpace(os.Getenv("CLERK_OAUTH_USERINFO_URL"))
+}
+
+func generatePKCEVerifier() (string, error) {
+	buf := make([]byte, 32)
+	if _, err := io.ReadFull(rand.Reader, buf); err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(buf), nil
+}
+
+func computePKCEChallenge(verifier string) string {
+	sum := sha256.Sum256([]byte(verifier))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+func (s *DaemonServer) consumeOAuthState(state string) (oauthChallenge, bool) {
+	if state == "" {
+		return oauthChallenge{}, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	now := time.Now()
+	for k, v := range s.oauthPending {
+		if now.After(v.ExpiresAt) {
+			delete(s.oauthPending, k)
+		}
+	}
+	ch, ok := s.oauthPending[state]
+	if !ok {
+		return oauthChallenge{}, false
+	}
+	delete(s.oauthPending, state)
+	if now.After(ch.ExpiresAt) {
+		return oauthChallenge{}, false
+	}
+	return ch, true
+}
+
+func (s *DaemonServer) verifyClerkJWT(ctx context.Context, rawToken string) *auth.UserClaims {
+	secretKey := strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY"))
+	if secretKey == "" {
+		return nil
+	}
+	jwksURL := strings.TrimSpace(os.Getenv("CLERK_JWKS_URL"))
+	if jwksURL == "" {
+		jwksURL = resolveClerkAPIBaseURL() + "/v1/jwks"
+	}
+	s.mu.Lock()
+	if s.clerkMiddleware == nil {
+		s.clerkMiddleware = auth.NewClerkMiddleware(auth.ClerkConfig{
+			SecretKey: secretKey,
+			JWKSURL:   jwksURL,
+		})
+	}
+	mw := s.clerkMiddleware
+	s.mu.Unlock()
+
+	// Verify via ClerkMiddleware wrapper using a synthetic Authorization header.
+	var verified *auth.UserClaims
+	probe := mw.Middleware(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if claims, ok := auth.UserFromContext(r.Context()); ok {
+			verified = claims
+		}
+	}))
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "/api/state", nil)
+	req.Header.Set("Authorization", "Bearer "+rawToken)
+	rec := newDiscardRecorder()
+	probe.ServeHTTP(rec, req)
+	return verified
+}
+
+type discardRecorder struct {
+	header http.Header
+	status int
+}
+
+func newDiscardRecorder() *discardRecorder {
+	return &discardRecorder{header: make(http.Header)}
+}
+func (d *discardRecorder) Header() http.Header         { return d.header }
+func (d *discardRecorder) Write(p []byte) (int, error) { return len(p), nil }
+func (d *discardRecorder) WriteHeader(code int)        { d.status = code }
+
+type clerkUserResponse struct {
+	ID             string `json:"id"`
+	FirstName      string `json:"first_name"`
+	LastName       string `json:"last_name"`
+	ImageURL       string `json:"image_url"`
+	Email          string `json:"email"`
+	Name           string `json:"name"`
+	EmailAddresses []struct {
+		EmailAddress string `json:"email_address"`
+	} `json:"email_addresses"`
+}
+
+func extractClerkUserProfile(u clerkUserResponse) (email, name, avatar string) {
+	email = strings.TrimSpace(u.Email)
+	if email == "" && len(u.EmailAddresses) > 0 {
+		email = strings.TrimSpace(u.EmailAddresses[0].EmailAddress)
+	}
+	name = strings.TrimSpace(u.Name)
+	if name == "" {
+		name = strings.TrimSpace(u.FirstName + " " + u.LastName)
+	}
+	if name == "" && email != "" {
+		name = strings.Split(email, "@")[0]
+	}
+	avatar = strings.TrimSpace(u.ImageURL)
+	return
+}
+
+func (s *DaemonServer) fetchClerkUserByID(ctx context.Context, secretKey, userID string) (email, name, avatar string, err error) {
+	endpoint := fmt.Sprintf("%s/v1/users/%s", resolveClerkAPIBaseURL(), url.PathEscape(userID))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return "", "", "", err
+	}
+	req.Header.Set("Authorization", "Bearer "+secretKey)
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", "", "", err
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", fmt.Errorf("Clerk user lookup returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var u clerkUserResponse
+	if err := json.Unmarshal(body, &u); err != nil {
+		return "", "", "", fmt.Errorf("decode Clerk user: %w", err)
+	}
+	email, name, avatar = extractClerkUserProfile(u)
+	if email == "" {
+		return "", "", "", errors.New("Clerk user record missing email address")
+	}
+	return email, name, avatar, nil
+}
+
+func (s *DaemonServer) exchangeOAuthCode(
+	ctx context.Context,
+	secretKey, code string,
+	ch oauthChallenge,
+) (email, name, avatar, idToken string, err error) {
+	form := url.Values{}
+	form.Set("grant_type", "authorization_code")
+	form.Set("code", code)
+	form.Set("code_verifier", ch.CodeVerifier)
+	if ch.RedirectURI != "" {
+		form.Set("redirect_uri", ch.RedirectURI)
+	}
+	if clientID := strings.TrimSpace(os.Getenv("CLERK_OAUTH_CLIENT_ID")); clientID != "" {
+		form.Set("client_id", clientID)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, resolveClerkTokenURL(), strings.NewReader(form.Encode()))
+	if err != nil {
+		return "", "", "", "", err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Authorization", "Bearer "+secretKey)
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return "", "", "", "", fmt.Errorf("OAuth token exchange failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", "", "", fmt.Errorf("OAuth token exchange status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var tokResp struct {
+		AccessToken string `json:"access_token"`
+		IDToken     string `json:"id_token"`
+		UserID      string `json:"user_id"`
+		Sub         string `json:"sub"`
+		Email       string `json:"email"`
+		Name        string `json:"name"`
+		AvatarURL   string `json:"avatar_url"`
+	}
+	if err := json.Unmarshal(body, &tokResp); err != nil {
+		return "", "", "", "", fmt.Errorf("decode OAuth token response: %w", err)
+	}
+
+	email = strings.TrimSpace(tokResp.Email)
+	name = strings.TrimSpace(tokResp.Name)
+	avatar = strings.TrimSpace(tokResp.AvatarURL)
+	idToken = strings.TrimSpace(tokResp.IDToken)
+
+	if email == "" && tokResp.AccessToken != "" {
+		if uiURL := resolveClerkUserInfoURL(); uiURL != "" {
+			uiReq, uiErr := http.NewRequestWithContext(ctx, http.MethodGet, uiURL, nil)
+			if uiErr == nil {
+				uiReq.Header.Set("Authorization", "Bearer "+tokResp.AccessToken)
+				if uiResp, doErr := s.httpClient.Do(uiReq); doErr == nil {
+					defer uiResp.Body.Close()
+					if uiResp.StatusCode == http.StatusOK {
+						var ui struct {
+							Sub     string `json:"sub"`
+							Email   string `json:"email"`
+							Name    string `json:"name"`
+							Picture string `json:"picture"`
+						}
+						if json.NewDecoder(uiResp.Body).Decode(&ui) == nil {
+							email = strings.TrimSpace(ui.Email)
+							if name == "" {
+								name = strings.TrimSpace(ui.Name)
+							}
+							if avatar == "" {
+								avatar = strings.TrimSpace(ui.Picture)
+							}
+							if tokResp.UserID == "" {
+								tokResp.UserID = ui.Sub
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	uid := strings.TrimSpace(tokResp.UserID)
+	if uid == "" {
+		uid = strings.TrimSpace(tokResp.Sub)
+	}
+	if email == "" && idToken != "" {
+		if claims := s.verifyClerkJWT(ctx, idToken); claims != nil {
+			email = strings.TrimSpace(claims.Email)
+			if uid == "" {
+				uid = strings.TrimSpace(claims.UserID)
+			}
+		}
+	}
+	if email == "" && uid != "" {
+		e, n, a, uErr := s.fetchClerkUserByID(ctx, secretKey, uid)
+		if uErr != nil {
+			return "", "", "", "", uErr
+		}
+		email, name, avatar = e, n, a
+	}
+
+	if email == "" {
+		return "", "", "", "", errors.New("OAuth provider did not return a verified user email")
+	}
+	if name == "" {
+		name = strings.Split(email, "@")[0]
+	}
+	return email, name, avatar, idToken, nil
+}
+
+func (s *DaemonServer) verifyClerkCredential(ctx context.Context, secretKey, ticket, sessionID, token string) (email, name, avatar, verifiedJWT string, err error) {
+	apiBase := resolveClerkAPIBaseURL()
+
+	// 1. Direct Clerk JWT verification via JWKS.
+	if token != "" && strings.Count(token, ".") == 2 {
+		claims := s.verifyClerkJWT(ctx, token)
+		if claims == nil {
+			return "", "", "", "", errors.New("invalid or expired Clerk JWT")
+		}
+		verifiedJWT = token
+		email = strings.TrimSpace(claims.Email)
+		name = strings.TrimSpace(claims.Username)
+		if email == "" && claims.UserID != "" {
+			e, n, a, uErr := s.fetchClerkUserByID(ctx, secretKey, claims.UserID)
+			if uErr != nil {
+				return "", "", "", "", uErr
+			}
+			email, name, avatar = e, n, a
+		}
+		if email == "" {
+			return "", "", "", "", errors.New("verified JWT missing user email")
+		}
+		return email, name, avatar, verifiedJWT, nil
+	}
+
+	// 2. Clerk Session ID verification against /v1/sessions/{id}.
+	sessID := strings.TrimSpace(sessionID)
+	if sessID == "" && strings.HasPrefix(ticket, "sess_") {
+		sessID = ticket
+	}
+	if sessID != "" {
+		endpoint := fmt.Sprintf("%s/v1/sessions/%s", apiBase, url.PathEscape(sessID))
+		req, reqErr := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+		if reqErr != nil {
+			return "", "", "", "", reqErr
+		}
+		req.Header.Set("Authorization", "Bearer "+secretKey)
+		resp, doErr := s.httpClient.Do(req)
+		if doErr != nil {
+			return "", "", "", "", doErr
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode != http.StatusOK {
+			return "", "", "", "", fmt.Errorf("Clerk session verify returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
+		var sessObj struct {
+			ID     string `json:"id"`
+			Status string `json:"status"`
+			UserID string `json:"user_id"`
+		}
+		if uErr := json.Unmarshal(body, &sessObj); uErr != nil {
+			return "", "", "", "", uErr
+		}
+		if sessObj.Status != "" && sessObj.Status != "active" {
+			return "", "", "", "", fmt.Errorf("Clerk session status is %q", sessObj.Status)
+		}
+		if sessObj.UserID == "" {
+			return "", "", "", "", errors.New("Clerk session missing user_id")
+		}
+		e, n, a, uErr := s.fetchClerkUserByID(ctx, secretKey, sessObj.UserID)
+		return e, n, a, "", uErr
+	}
+
+	// 3. Sign-in / verification ticket exchange via /v1/tokens/verify.
+	payloadBytes, _ := json.Marshal(map[string]string{"token": ticket})
+	req, reqErr := http.NewRequestWithContext(ctx, http.MethodPost, apiBase+"/v1/tokens/verify", bytes.NewReader(payloadBytes))
+	if reqErr != nil {
+		return "", "", "", "", reqErr
+	}
+	req.Header.Set("Authorization", "Bearer "+secretKey)
+	req.Header.Set("Content-Type", "application/json")
+	resp, doErr := s.httpClient.Do(req)
+	if doErr != nil {
+		return "", "", "", "", doErr
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", "", "", "", fmt.Errorf("Clerk ticket verification failed (%d): %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+
+	var verObj struct {
+		UserID    string `json:"user_id"`
+		Email     string `json:"email"`
+		Name      string `json:"name"`
+		AvatarURL string `json:"avatar_url"`
+	}
+	if err := json.Unmarshal(body, &verObj); err != nil {
+		return "", "", "", "", err
+	}
+	if verObj.Email == "" && verObj.UserID != "" {
+		e, n, a, uErr := s.fetchClerkUserByID(ctx, secretKey, verObj.UserID)
+		return e, n, a, "", uErr
+	}
+	if verObj.Email == "" {
+		return "", "", "", "", errors.New("Clerk verification response missing email")
+	}
+	name = strings.TrimSpace(verObj.Name)
+	if name == "" {
+		name = strings.Split(verObj.Email, "@")[0]
+	}
+	return verObj.Email, name, verObj.AvatarURL, "", nil
+}
+
+// --- Real Git Diff & Analysis Helpers ---
+
+func gitHeadExists(ctx context.Context, targetDir string) bool {
+	cmd := exec.CommandContext(ctx, "git", "-C", targetDir, "rev-parse", "--verify", "HEAD")
+	return cmd.Run() == nil
+}
+
+func buildUntrackedFileDiff(targetDir, relPath string) string {
+	slashPath := filepath.ToSlash(relPath)
+	absPath := filepath.Join(targetDir, filepath.FromSlash(slashPath))
+	info, err := os.Stat(absPath)
+	if err != nil || info.IsDir() || info.Size() > maxUntrackedBytes {
+		return ""
+	}
+	data, err := os.ReadFile(absPath)
+	if err != nil {
+		return ""
+	}
+	if bytes.IndexByte(data, 0) != -1 || !utf8.Valid(data) {
+		return ""
+	}
+	if len(data) == 0 {
+		return fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n", slashPath, slashPath, slashPath)
+	}
+
+	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
+	hasTrailingNewline := strings.HasSuffix(normalized, "\n")
+	trimmed := strings.TrimSuffix(normalized, "\n")
+	lines := strings.Split(trimmed, "\n")
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("diff --git a/%s b/%s\n", slashPath, slashPath))
+	sb.WriteString("new file mode 100644\n")
+	sb.WriteString("--- /dev/null\n")
+	sb.WriteString(fmt.Sprintf("+++ b/%s\n", slashPath))
+	sb.WriteString(fmt.Sprintf("@@ -0,0 +1,%d @@\n", len(lines)))
+	for _, l := range lines {
+		sb.WriteByte('+')
+		sb.WriteString(l)
+		sb.WriteByte('\n')
+	}
+	if !hasTrailingNewline {
+		sb.WriteString("\\ No newline at end of file\n")
+	}
+	return sb.String()
+}
+
+func extractRawHunkPatches(diffText string) map[string][]string {
+	result := make(map[string][]string)
+	if strings.TrimSpace(diffText) == "" {
+		return result
+	}
+	lines := strings.SplitAfter(diffText, "\n")
+	var currentPath string
+	var fileHeader strings.Builder
+	var currentHunk strings.Builder
+	inHunk := false
+
+	flushHunk := func() {
+		if inHunk && currentPath != "" {
+			result[currentPath] = append(result[currentPath], fileHeader.String()+currentHunk.String())
+			currentHunk.Reset()
+			inHunk = false
+		}
+	}
+
+	for _, line := range lines {
+		trimmed := strings.TrimRight(line, "\r\n")
+		if strings.HasPrefix(trimmed, "diff --git ") {
+			flushHunk()
+			fileHeader.Reset()
+			currentPath = ""
+			parts := strings.SplitN(trimmed, " b/", 2)
+			if len(parts) == 2 {
+				currentPath = filepath.ToSlash(strings.TrimSpace(parts[1]))
+			}
+			fileHeader.WriteString(line)
+			continue
+		}
+		if strings.HasPrefix(trimmed, "@@ ") {
+			flushHunk()
+			inHunk = true
+			currentHunk.WriteString(line)
+			continue
+		}
+		if inHunk {
+			currentHunk.WriteString(line)
+		} else {
+			fileHeader.WriteString(line)
+			if currentPath == "" && strings.HasPrefix(trimmed, "+++ b/") {
+				currentPath = filepath.ToSlash(strings.TrimPrefix(trimmed, "+++ b/"))
+			}
+		}
+	}
+	flushHunk()
+	return result
+}
+
+func buildPatchForHunk(fd *git.FileDiff, h git.Hunk) string {
+	oldPath := filepath.ToSlash(fd.OldPath)
+	newPath := filepath.ToSlash(fd.NewPath)
+	if newPath == "" {
+		newPath = oldPath
+	}
+	if oldPath == "" {
+		oldPath = newPath
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("diff --git a/%s b/%s\n", oldPath, newPath))
+	switch fd.Status {
+	case git.FileStatusAdded:
+		sb.WriteString("new file mode 100644\n--- /dev/null\n")
+		sb.WriteString(fmt.Sprintf("+++ b/%s\n", newPath))
+	case git.FileStatusDeleted:
+		sb.WriteString("deleted file mode 100644\n")
+		sb.WriteString(fmt.Sprintf("--- a/%s\n+++ /dev/null\n", oldPath))
+	default:
+		sb.WriteString(fmt.Sprintf("--- a/%s\n+++ b/%s\n", oldPath, newPath))
+	}
+	sb.WriteString(h.Header)
+	sb.WriteByte('\n')
+	for _, l := range h.Lines {
+		sb.WriteString(string(l.Type))
+		sb.WriteString(l.Content)
+		sb.WriteByte('\n')
+	}
+	return sb.String()
+}
+
+func collectWorkingTreeDiff(ctx context.Context, targetDir string, staged bool, baseRef string) (string, error) {
+	gitExec := git.NewExecutor(targetDir)
+	if !gitExec.IsGitRepo(ctx) {
+		return "", errors.New("target directory is not a git repository")
+	}
+
+	var combined strings.Builder
+	if staged {
+		out, err := exec.CommandContext(ctx, "git", "-C", targetDir, "diff", "--no-color", "--unified=3", "--cached").Output()
+		if err != nil {
+			return "", fmt.Errorf("git diff --cached failed: %w", err)
+		}
+		combined.Write(out)
+		return combined.String(), nil
+	}
+
+	var diffArgs []string
+	if baseRef != "" {
+		diffArgs = []string{"-C", targetDir, "diff", "--no-color", "--unified=3", baseRef}
+	} else if gitHeadExists(ctx, targetDir) {
+		diffArgs = []string{"-C", targetDir, "diff", "--no-color", "--unified=3", "HEAD"}
+	} else {
+		// Repository has no commits yet; combine staged + unstaged tracked diffs.
+		cachedOut, _ := exec.CommandContext(ctx, "git", "-C", targetDir, "diff", "--no-color", "--unified=3", "--cached").Output()
+		if len(cachedOut) > 0 {
+			combined.Write(cachedOut)
+			if !strings.HasSuffix(string(cachedOut), "\n") {
+				combined.WriteByte('\n')
+			}
+		}
+		diffArgs = []string{"-C", targetDir, "diff", "--no-color", "--unified=3"}
+	}
+
+	trackedOut, err := exec.CommandContext(ctx, "git", diffArgs...).Output()
+	if err != nil {
+		return "", fmt.Errorf("git diff failed: %w", err)
+	}
+	combined.Write(trackedOut)
+
+	untrackedOut, uErr := exec.CommandContext(ctx, "git", "-C", targetDir, "ls-files", "--others", "--exclude-standard", "-z").Output()
+	if uErr == nil && len(untrackedOut) > 0 {
+		for _, entry := range strings.Split(string(untrackedOut), "\x00") {
+			if strings.TrimSpace(entry) == "" {
+				continue
+			}
+			if patch := buildUntrackedFileDiff(targetDir, entry); patch != "" {
+				if combined.Len() > 0 && !strings.HasSuffix(combined.String(), "\n") {
+					combined.WriteByte('\n')
+				}
+				combined.WriteString(patch)
+			}
+		}
+	}
+
+	return combined.String(), nil
+}
+
+func convertDiffReportToHunks(diffText string, report *git.DiffReport) []DiffHunk {
+	if report == nil || len(report.Files) == 0 {
+		return []DiffHunk{}
+	}
+	rawPatches := extractRawHunkPatches(diffText)
+	hunks := make([]DiffHunk, 0)
+	hunkNum := 0
+
+	for _, fd := range report.Files {
+		fp := filepath.ToSlash(fd.NewPath)
+		if fp == "" {
+			fp = filepath.ToSlash(fd.OldPath)
+		}
+		filePatches := rawPatches[fp]
+
+		if len(fd.Hunks) == 0 {
+			hunkNum++
+			snippet := ""
+			if len(filePatches) > 0 {
+				snippet = filePatches[0]
+			}
+			hunks = append(hunks, DiffHunk{
+				ID:                 fmt.Sprintf("hunk-%03d", hunkNum),
+				FilePath:           fp,
+				ModuleScope:        fd.Scope,
+				Intent:             CommitType(fd.Intent),
+				Summary:            fmt.Sprintf("%s %s", fd.Intent, filepath.Base(fp)),
+				Additions:          fd.Additions,
+				Deletions:          fd.Deletions,
+				DiffSnippet:        snippet,
+				IsBrainstormOrPlan: fd.Intent == git.IntentDocs && isDocPlanPath(fp),
+				HasCoupledTest:     fd.Intent == git.IntentTest || isTestFilePath(fp),
+			})
+			continue
+		}
+
+		for idx, h := range fd.Hunks {
+			hunkNum++
+			snippet := ""
+			if idx < len(filePatches) {
+				snippet = filePatches[idx]
+			} else {
+				snippet = buildPatchForHunk(fd, h)
+			}
+			summary := strings.TrimSpace(h.SectionInfo)
+			if summary == "" {
+				summary = fmt.Sprintf("update %s", filepath.Base(fp))
+			}
+			hunks = append(hunks, DiffHunk{
+				ID:                 fmt.Sprintf("hunk-%03d", hunkNum),
+				FilePath:           fp,
+				ModuleScope:        fd.Scope,
+				Intent:             CommitType(fd.Intent),
+				Summary:            summary,
+				Additions:          h.Additions,
+				Deletions:          h.Deletions,
+				DiffSnippet:        snippet,
+				IsBrainstormOrPlan: fd.Intent == git.IntentDocs && isDocPlanPath(fp),
+				HasCoupledTest:     fd.Intent == git.IntentTest || isTestFilePath(fp),
+			})
+		}
+	}
+
+	return hunks
+}
+
+func (s *DaemonServer) analyzeWorkspace(ctx context.Context, targetDir string, staged bool, baseRef string, fallbackHunks []DiffHunk) (
+	diffText string,
+	report *git.DiffReport,
+	hunks []DiffHunk,
+	slices []AtomicCommitUnit,
+	metrics map[string]any,
+	err error,
+) {
+	s.mu.RLock()
+	policy := normalizePolicy(s.state.Policy)
+	s.mu.RUnlock()
+
+	diffText, err = collectWorkingTreeDiff(ctx, targetDir, staged, baseRef)
+	if err != nil {
+		return "", nil, nil, nil, nil, err
+	}
+
+	report = git.ParseDiff(diffText)
+	hunks = convertDiffReportToHunks(diffText, report)
+
+	if len(hunks) == 0 && len(fallbackHunks) > 0 {
+		hunks = fallbackHunks
+		report, _ = buildDiffReportFromHunks(hunks)
+	}
+
+	slices, metrics = runAntigravityAstSlicer(hunks, policy)
+	return diffText, report, hunks, slices, metrics, nil
+}
+
 // SetupRouter registers all HTTP handlers on a new ServeMux.
 func (s *DaemonServer) SetupRouter() *http.ServeMux {
 	mux := http.NewServeMux()
 
+	// Health checks
+	healthHandler := s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":        true,
+			"status":    "healthy",
+			"service":   "otto-daemon",
+			"timestamp": time.Now().UTC().Format(time.RFC3339),
+		})
+	})
+	mux.HandleFunc("/api/health", healthHandler)
+	mux.HandleFunc("/healthz", healthHandler)
+
 	// GET /api/state & POST /api/state
-	mux.HandleFunc("/api/state", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/state", s.wrapHandler(false, true, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		if r.Method == http.MethodGet {
 			s.mu.RLock()
-			defer s.mu.RUnlock()
-			safeState := s.state
-			safeState.GitHubConfig.Token = ""
-			if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected {
-				safeState.GitHubConfig.HasToken = true
-			}
-			safeState.LlmKeys = maskLlmKeys(s.state.LlmKeys)
+			safeState := s.maskedStateLocked()
+			s.mu.RUnlock()
 			_ = json.NewEncoder(w).Encode(safeState)
 			return
 		}
@@ -646,29 +2000,34 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		if r.Method == http.MethodPost {
 			var patch map[string]any
 			if err := json.NewDecoder(r.Body).Decode(&patch); err != nil {
-				http.Error(w, err.Error(), http.StatusBadRequest)
+				writeJSONError(w, http.StatusBadRequest, err.Error())
 				return
 			}
 			s.mu.Lock()
 			if d, ok := patch["daemonActive"].(bool); ok {
 				s.state.DaemonActive = d
 			}
+			if rawPolicy, ok := patch["policy"]; ok {
+				if b, err := json.Marshal(rawPolicy); err == nil {
+					var p GuardrailPolicy
+					if json.Unmarshal(b, &p) == nil && p.MaxLocPerCommit > 0 {
+						s.state.Policy = normalizePolicy(p)
+					}
+				}
+			}
 			s.saveStateLocked()
-			currentState := s.state
+			safeState := s.maskedStateLocked()
 			s.mu.Unlock()
 
-			s.broadcastEvent("state_updated", currentState)
-			_ = json.NewEncoder(w).Encode(currentState)
+			s.broadcastEvent("state_updated", safeState)
+			_ = json.NewEncoder(w).Encode(safeState)
 			return
 		}
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-	})
+	}))
 
-	// POST /api/antigravity/connect
-	mux.HandleFunc("/api/antigravity/connect", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	// POST /api/antigravity/connect (local-first session & Antigravity bridge login)
+	mux.HandleFunc("/api/antigravity/connect", s.wrapHandler(true, false, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -686,11 +2045,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		}
 
 		if strings.TrimSpace(reqBody.Email) == "" {
-			w.WriteHeader(http.StatusBadRequest)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":    false,
-				"error": "Email is required to connect account",
-			})
+			writeJSONError(w, http.StatusBadRequest, "Email is required to connect account")
 			return
 		}
 		if strings.TrimSpace(reqBody.Name) == "" {
@@ -702,7 +2057,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 
 		agent, convID, projID, version := detectAntigravityEnv()
 		model := detectModelFromSettings()
-		worktree, _ := os.Getwd()
+		worktree := s.resolveTargetDir()
 
 		s.mu.Lock()
 		s.antigravity = AntigravitySession{
@@ -719,47 +2074,28 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 				AuthProvider: reqBody.AuthProvider,
 				AvatarURL:    reqBody.AvatarURL,
 			},
-			ConnectedAt: time.Now().Format(time.RFC3339),
+			ConnectedAt: time.Now().UTC().Format(time.RFC3339),
 		}
-
-		found := false
-		for i := range s.state.IdeProfiles {
-			if s.state.IdeProfiles[i].ID == "antigravity" {
-				s.state.IdeProfiles[i].Status = "watching_realtime"
-				s.state.IdeProfiles[i].Connected = true
-				s.state.IdeProfiles[i].Model = model
-				found = true
-			}
-		}
-		if !found {
-			s.state.IdeProfiles = append(s.state.IdeProfiles, IdeAgentProfile{
-				ID:        "antigravity",
-				Name:      "Google Antigravity",
-				Status:    "watching_realtime",
-				Connected: true,
-				Model:     model,
-			})
-		}
+		s.applyConnectedUserLocked(reqBody.Email, reqBody.Name, reqBody.AuthProvider, reqBody.AvatarURL)
+		sess := s.issueLocalSessionLocked(reqBody.Email, reqBody.Name, reqBody.AuthProvider, reqBody.AvatarURL, "")
 		s.saveStateLocked()
-		currentState := s.state
+		currentState := s.maskedStateLocked()
 		agSession := s.antigravity
 		s.mu.Unlock()
 
 		s.broadcastEvent("antigravity_connected", agSession)
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":          true,
-			"connected":   true,
-			"antigravity": agSession,
-			"ideProfiles": currentState.IdeProfiles,
+			"ok":           true,
+			"connected":    true,
+			"sessionToken": sess.Token,
+			"antigravity":  agSession,
+			"ideProfiles":  currentState.IdeProfiles,
 		})
-	})
+	}))
 
 	// POST /api/antigravity/signout, /api/antigravity/disconnect & /auth/signout
-	signoutHandler := func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	signoutHandler := s.wrapHandler(true, false, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -770,6 +2106,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		s.antigravity.Connected = false
 		s.antigravity.User = GoogleUserProfile{}
 		s.antigravity.ConnectedAt = ""
+		s.clearSessionsLocked()
 		for i := range s.state.IdeProfiles {
 			if s.state.IdeProfiles[i].ID == "antigravity" {
 				s.state.IdeProfiles[i].Connected = false
@@ -781,121 +2118,174 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 
 		s.broadcastEvent("antigravity_disconnected", map[string]any{"ok": true})
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
-	}
+	})
 	mux.HandleFunc("/api/antigravity/signout", signoutHandler)
 	mux.HandleFunc("/api/antigravity/disconnect", signoutHandler)
 	mux.HandleFunc("/auth/signout", signoutHandler)
 
-	// GET /auth/login, /auth/login/google & /auth/google (RFC 8252 Loopback OAuth initiation)
-	authLoginHandler := func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
+	// GET /auth/login, /auth/login/google & /auth/google (RFC 8252 Loopback PKCE OAuth initiation)
+	authLoginHandler := s.wrapHandler(true, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		clerkURL := "https://tough-escargot-7465.accounts.dev/sign-in?redirect_url=http://localhost:3000/auth/callback"
-		if r.Header.Get("Accept") == "application/json" || r.URL.Query().Get("format") == "json" {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":  true,
-				"url": clerkURL,
-			})
-			return
-		}
-		http.Redirect(w, r, clerkURL, http.StatusTemporaryRedirect)
-	}
-	mux.HandleFunc("/auth/login", authLoginHandler)
-	mux.HandleFunc("/auth/login/google", authLoginHandler)
-	mux.HandleFunc("/auth/google", authLoginHandler)
+		wantsJSON := strings.Contains(r.Header.Get("Accept"), "application/json") || r.URL.Query().Get("format") == "json"
 
-	// GET /auth/callback (RFC 8252 Loopback browser redirect receiver)
-	mux.HandleFunc("/auth/callback", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
+		authBase := resolveClerkAuthorizeURL()
+		if authBase == "" {
+			msg := "Clerk OAuth is not configured (set CLERK_OAUTH_AUTHORIZE_URL or CLERK_PUBLISHABLE_KEY). Local-first mode remains available via /api/antigravity/connect."
+			if wantsJSON {
+				writeJSONResponse(w, http.StatusServiceUnavailable, map[string]any{
+					"ok":         false,
+					"localFirst": true,
+					"error":      msg,
+				})
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte("<!DOCTYPE html><html><body><h2>Clerk OAuth Not Configured</h2><p>" + msg + "</p></body></html>"))
 			return
 		}
 
-		q := r.URL.Query()
-		email := strings.TrimSpace(q.Get("email"))
-		name := strings.TrimSpace(q.Get("name"))
-		provider := strings.TrimSpace(q.Get("provider"))
+		state, err := generateRandomToken(24)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to generate OAuth state")
+			return
+		}
+		verifier, err := generatePKCEVerifier()
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Failed to generate PKCE code verifier")
+			return
+		}
+		challenge := computePKCEChallenge(verifier)
+
+		host := strings.TrimSpace(r.Host)
+		if host == "" {
+			host = "127.0.0.1:" + defaultPortStr
+		}
+		redirectURI := "http://" + host + "/auth/callback"
+		provider := strings.TrimSpace(r.URL.Query().Get("provider"))
 		if provider == "" {
 			provider = "google"
 		}
 
-		if email == "" && q.Get("user_id") != "" {
-			email = q.Get("user_id")
+		parsedAuth, pErr := url.Parse(authBase)
+		if pErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Invalid CLERK_OAUTH_AUTHORIZE_URL configuration")
+			return
+		}
+		q := parsedAuth.Query()
+		q.Set("response_type", "code")
+		q.Set("state", state)
+		q.Set("code_challenge", challenge)
+		q.Set("code_challenge_method", "S256")
+		q.Set("redirect_uri", redirectURI)
+		if clientID := strings.TrimSpace(os.Getenv("CLERK_OAUTH_CLIENT_ID")); clientID != "" {
+			q.Set("client_id", clientID)
+		}
+		parsedAuth.RawQuery = q.Encode()
+		fullURL := parsedAuth.String()
+
+		s.mu.Lock()
+		if s.oauthPending == nil {
+			s.oauthPending = make(map[string]oauthChallenge)
+		}
+		s.oauthPending[state] = oauthChallenge{
+			CodeVerifier: verifier,
+			RedirectURI:  redirectURI,
+			Provider:     provider,
+			ExpiresAt:    time.Now().Add(10 * time.Minute),
+		}
+		s.mu.Unlock()
+
+		if wantsJSON {
+			writeJSONResponse(w, http.StatusOK, map[string]any{
+				"ok":                  true,
+				"url":                 fullURL,
+				"state":               state,
+				"codeChallenge":       challenge,
+				"codeChallengeMethod": "S256",
+				"redirectUri":         redirectURI,
+			})
+			return
+		}
+		http.Redirect(w, r, fullURL, http.StatusTemporaryRedirect)
+	})
+	mux.HandleFunc("/auth/login", authLoginHandler)
+	mux.HandleFunc("/auth/login/google", authLoginHandler)
+	mux.HandleFunc("/auth/google", authLoginHandler)
+
+	// GET /auth/callback (RFC 8252 PKCE OAuth callback — validates state & exchanges code via Clerk Backend API)
+	mux.HandleFunc("/auth/callback", s.wrapHandler(true, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
 		}
 
-		avatar := strings.TrimSpace(q.Get("avatar"))
-
-		// If no email was in query, query Clerk Backend API using CLERK_SECRET_KEY
-		if email == "" {
-			secretKey := os.Getenv("CLERK_SECRET_KEY")
-			if secretKey == "" {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusInternalServerError)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"ok":    false,
-					"error": "CLERK_SECRET_KEY environment variable is not configured",
-				})
-				return
-			}
-			client := &http.Client{Timeout: 5 * time.Second}
-			req, err := http.NewRequest("GET", "https://api.clerk.com/v1/users?order_by=-last_sign_in_at&limit=1", nil)
-			if err == nil {
-				req.Header.Set("Authorization", "Bearer "+secretKey)
-				resp, err := client.Do(req)
-				if err == nil && resp.StatusCode == http.StatusOK {
-					defer resp.Body.Close()
-					var users []struct {
-						FirstName      string `json:"first_name"`
-						LastName       string `json:"last_name"`
-						ImageURL       string `json:"image_url"`
-						EmailAddresses []struct {
-							EmailAddress string `json:"email_address"`
-						} `json:"email_addresses"`
-					}
-					if json.NewDecoder(resp.Body).Decode(&users) == nil && len(users) > 0 {
-						u := users[0]
-						if len(u.EmailAddresses) > 0 {
-							email = u.EmailAddresses[0].EmailAddress
-						}
-						fullName := strings.TrimSpace(u.FirstName + " " + u.LastName)
-						if fullName != "" {
-							name = fullName
-						}
-						avatar = u.ImageURL
-						log.Printf("Successfully verified Clerk user: %s (%s)", email, name)
-					}
-				}
-			}
+		q := r.URL.Query()
+		if oauthErr := strings.TrimSpace(q.Get("error")); oauthErr != "" {
+			writeJSONError(w, http.StatusBadRequest, "OAuth authorization failed: "+oauthErr)
+			return
 		}
 
-		if email != "" {
-			if name == "" {
-				name = strings.Split(email, "@")[0]
-			}
-			s.mu.Lock()
-			s.antigravity.Connected = true
-			s.antigravity.User = GoogleUserProfile{
-				Email:        email,
-				Name:         name,
-				AuthProvider: provider,
-				AvatarURL:    avatar,
-			}
-			s.antigravity.ConnectedAt = time.Now().Format(time.RFC3339)
-			for i := range s.state.IdeProfiles {
-				if s.state.IdeProfiles[i].ID == "antigravity" {
-					s.state.IdeProfiles[i].Connected = true
-					s.state.IdeProfiles[i].Status = "watching_realtime"
-				}
-			}
-			s.saveStateLocked()
-			s.mu.Unlock()
+		state := strings.TrimSpace(q.Get("state"))
+		code := strings.TrimSpace(q.Get("code"))
+		challenge, ok := s.consumeOAuthState(state)
+		if !ok {
+			writeJSONError(w, http.StatusBadRequest, "Invalid or expired OAuth PKCE state")
+			return
+		}
+		if code == "" {
+			writeJSONError(w, http.StatusBadRequest, "Missing authorization code")
+			return
+		}
 
-			s.broadcastEvent("auth_success", s.antigravity.User)
+		secretKey := strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY"))
+		if secretKey == "" {
+			writeJSONError(w, http.StatusInternalServerError, "CLERK_SECRET_KEY environment variable is not configured")
+			return
+		}
+
+		email, name, avatar, idToken, err := s.exchangeOAuthCode(r.Context(), secretKey, code, challenge)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, err.Error())
+			return
+		}
+
+		provider := challenge.Provider
+		if provider == "" {
+			provider = "clerk"
+		}
+
+		s.mu.Lock()
+		s.applyConnectedUserLocked(email, name, provider, avatar)
+		sess := s.issueLocalSessionLocked(email, name, provider, avatar, idToken)
+		s.saveStateLocked()
+		userCopy := s.antigravity.User
+		s.mu.Unlock()
+
+		s.broadcastEvent("auth_success", userCopy)
+
+		if strings.Contains(r.Header.Get("Accept"), "application/json") || q.Get("format") == "json" {
+			writeJSONResponse(w, http.StatusOK, map[string]any{
+				"ok": true,
+				"session": map[string]any{
+					"userId":       sess.UserID,
+					"email":        sess.Email,
+					"fullName":     sess.Name,
+					"avatarUrl":    sess.AvatarURL,
+					"provider":     sess.Provider,
+					"sessionToken": sess.Token,
+					"jwt":          sess.JWT,
+					"expiresAt":    sess.ExpiresAt.Format(time.RFC3339),
+				},
+			})
+			return
 		}
 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		html := `<!DOCTYPE html>
+		htmlBody := `<!DOCTYPE html>
 <html>
 <head>
   <meta charset="utf-8">
@@ -918,108 +2308,83 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
   <script>setTimeout(function(){ window.close(); }, 2500);</script>
 </body>
 </html>`
-		_, _ = w.Write([]byte(html))
-	})
+		_, _ = w.Write([]byte(htmlBody))
+	}))
 
 	// POST /auth/clerk-verify
-	mux.HandleFunc("/auth/clerk-verify", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
+	mux.HandleFunc("/auth/clerk-verify", s.wrapHandler(true, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 		var body struct {
-			Ticket string `json:"ticket"`
+			Ticket    string `json:"ticket"`
+			SessionID string `json:"sessionId"`
+			Token     string `json:"token"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&body)
+		if r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&body)
+		}
 
-		secretKey := os.Getenv("CLERK_SECRET_KEY")
+		secretKey := strings.TrimSpace(os.Getenv("CLERK_SECRET_KEY"))
 		if secretKey == "" {
-			w.WriteHeader(http.StatusInternalServerError)
-			_ = json.NewEncoder(w).Encode(map[string]any{
-				"ok":    false,
-				"error": "CLERK_SECRET_KEY environment variable is not configured",
-			})
+			writeJSONError(w, http.StatusInternalServerError, "CLERK_SECRET_KEY environment variable is not configured")
 			return
 		}
-		email := "developer@otto.local"
-		name := "Developer"
-		avatar := ""
 
-		client := &http.Client{Timeout: 5 * time.Second}
-		req, err := http.NewRequest("GET", "https://api.clerk.com/v1/users?order_by=-last_sign_in_at&limit=1", nil)
-		if err == nil {
-			req.Header.Set("Authorization", "Bearer "+secretKey)
-			resp, err := client.Do(req)
-			if err == nil && resp.StatusCode == http.StatusOK {
-				defer resp.Body.Close()
-				var users []struct {
-					FirstName      string `json:"first_name"`
-					LastName       string `json:"last_name"`
-					ImageURL       string `json:"image_url"`
-					EmailAddresses []struct {
-						EmailAddress string `json:"email_address"`
-					} `json:"email_addresses"`
-				}
-				if json.NewDecoder(resp.Body).Decode(&users) == nil && len(users) > 0 {
-					if len(users[0].EmailAddresses) > 0 {
-						email = users[0].EmailAddresses[0].EmailAddress
-					}
-					fullName := strings.TrimSpace(users[0].FirstName + " " + users[0].LastName)
-					if fullName != "" {
-						name = fullName
-					}
-					avatar = users[0].ImageURL
-				}
-			}
+		if strings.TrimSpace(body.Ticket) == "" && strings.TrimSpace(body.SessionID) == "" && strings.TrimSpace(body.Token) == "" {
+			writeJSONError(w, http.StatusBadRequest, "ticket, sessionId, or token is required")
+			return
+		}
+
+		email, name, avatar, verifiedJWT, err := s.verifyClerkCredential(r.Context(), secretKey, body.Ticket, body.SessionID, body.Token)
+		if err != nil {
+			writeJSONError(w, http.StatusUnauthorized, err.Error())
+			return
 		}
 
 		s.mu.Lock()
-		s.antigravity.Connected = true
-		s.antigravity.User = GoogleUserProfile{
-			Email:        email,
-			Name:         name,
-			AuthProvider: "clerk",
-			AvatarURL:    avatar,
-		}
-		s.antigravity.ConnectedAt = time.Now().Format(time.RFC3339)
-		for i := range s.state.IdeProfiles {
-			if s.state.IdeProfiles[i].ID == "antigravity" {
-				s.state.IdeProfiles[i].Connected = true
-				s.state.IdeProfiles[i].Status = "watching_realtime"
-			}
-		}
+		s.applyConnectedUserLocked(email, name, "clerk", avatar)
+		sess := s.issueLocalSessionLocked(email, name, "clerk", avatar, verifiedJWT)
 		s.saveStateLocked()
+		ghConnected := s.state.GitHubConfig.Connected
+		userCopy := s.antigravity.User
 		s.mu.Unlock()
 
-		s.broadcastEvent("auth_success", s.antigravity.User)
+		s.broadcastEvent("auth_success", userCopy)
 
-		_ = json.NewEncoder(w).Encode(map[string]any{
+		writeJSONResponse(w, http.StatusOK, map[string]any{
 			"ok": true,
 			"session": map[string]any{
-				"userId":            email,
-				"email":             email,
-				"fullName":          name,
-				"avatarUrl":         avatar,
-				"provider":          "clerk",
-				"sessionToken":      "sess_" + email,
-				"jwt":               "jwt_" + email,
-				"expiresAt":         time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339),
-				"isGithubConnected": s.state.GitHubConfig.Connected,
+				"userId":            sess.UserID,
+				"email":             sess.Email,
+				"fullName":          sess.Name,
+				"avatarUrl":         sess.AvatarURL,
+				"provider":          sess.Provider,
+				"sessionToken":      sess.Token,
+				"jwt":               sess.JWT,
+				"expiresAt":         sess.ExpiresAt.Format(time.RFC3339),
+				"isGithubConnected": ghConnected,
 			},
 		})
-	})
+	}))
 
 	// GET /auth/session
-	mux.HandleFunc("/auth/session", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/auth/session", s.wrapHandler(true, false, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		s.mu.RLock()
+		s.mu.Lock()
 		ag := s.antigravity
-		s.mu.RUnlock()
+		ghConnected := s.state.GitHubConfig.Connected
+		ghOwner := s.state.GitHubConfig.Owner
+		activeTok := s.activeSession
+		sess, hasSess := s.sessions[activeTok]
+		if (!hasSess || time.Now().After(sess.ExpiresAt)) && ag.Connected && ag.User.Email != "" {
+			sess = s.issueLocalSessionLocked(ag.User.Email, ag.User.Name, ag.User.AuthProvider, ag.User.AvatarURL, "")
+			hasSess = true
+		}
+		s.mu.Unlock()
 
-		if !ag.Connected || ag.User.Email == "" {
+		if !ag.Connected || ag.User.Email == "" || !hasSess {
 			w.WriteHeader(http.StatusUnauthorized)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"ok":            false,
@@ -1038,20 +2403,17 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 				"fullName":          ag.User.Name,
 				"avatarUrl":         ag.User.AvatarURL,
 				"provider":          ag.User.AuthProvider,
-				"sessionToken":      "sess_" + ag.User.Email,
-				"jwt":               "jwt_" + ag.User.Email,
-				"expiresAt":         time.Now().Add(7 * 24 * time.Hour).Format(time.RFC3339),
-				"isGithubConnected": s.state.GitHubConfig.Connected,
-				"githubUsername":    s.state.GitHubConfig.Owner,
+				"sessionToken":      sess.Token,
+				"jwt":               sess.JWT,
+				"expiresAt":         sess.ExpiresAt.Format(time.RFC3339),
+				"isGithubConnected": ghConnected,
+				"githubUsername":    ghOwner,
 			},
 		})
-	})
+	}))
 
 	// GET /api/antigravity/status
-	mux.HandleFunc("/api/antigravity/status", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/antigravity/status", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		s.mu.RLock()
@@ -1080,13 +2442,10 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			"user":        userObj,
 			"ideProfiles": profiles,
 		})
-	})
+	}))
 
 	// POST /api/antigravity/test-connection
-	mux.HandleFunc("/api/antigravity/test-connection", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/antigravity/test-connection", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		s.mu.RLock()
@@ -1134,13 +2493,10 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			"guardrailsVerified": metrics["guardrailsVerified"],
 			"engine":             metrics["engine"],
 		})
-	})
+	}))
 
 	// POST /api/antigravity/events
-	mux.HandleFunc("/api/antigravity/events", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/antigravity/events", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -1170,16 +2526,13 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":         true,
-			"receivedAt": time.Now().Format(time.RFC3339),
+			"receivedAt": time.Now().UTC().Format(time.RFC3339),
 			"event":      evt,
 		})
-	})
+	}))
 
 	// GET /api/github/sync-status
-	mux.HandleFunc("/api/github/sync-status", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/github/sync-status", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		s.mu.RLock()
@@ -1226,15 +2579,12 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			"daemonActive":       daemonActive,
 			"syncState":          syncState,
 			"lastSyncedAt":       cfg.LastSyncedAt,
-			"checkedAt":          time.Now().Format(time.RFC3339),
+			"checkedAt":          time.Now().UTC().Format(time.RFC3339),
 		})
-	})
+	}))
 
 	// POST /api/github/verify
-	mux.HandleFunc("/api/github/verify", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/github/verify", s.wrapHandler(false, true, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 
 		if r.Method != http.MethodPost {
@@ -1284,20 +2634,29 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			s.state.GitHubConfig.DefaultBranch = req.DefaultBranch
 		}
 
-		// If still empty or old mock, auto-detect from local git remote
-		if s.state.GitHubConfig.Owner == "" || s.state.GitHubConfig.Owner == "acme-corp" {
+		if s.state.GitHubConfig.Owner == "" {
 			if owner, repo, branch, err := ParseGitRemote(""); err == nil {
 				s.state.GitHubConfig.Owner = owner
 				s.state.GitHubConfig.Repo = repo
-				s.state.GitHubConfig.DefaultBranch = branch
+				if s.state.GitHubConfig.DefaultBranch == "" {
+					s.state.GitHubConfig.DefaultBranch = branch
+				}
 			}
 		}
 
+		if s.state.GitHubConfig.Owner == "" || s.state.GitHubConfig.Repo == "" {
+			writeJSONError(w, http.StatusBadRequest, "Unable to determine GitHub owner and repository")
+			return
+		}
+
+		if s.state.GitHubConfig.DefaultBranch == "" {
+			s.state.GitHubConfig.DefaultBranch = "main"
+		}
 		s.state.GitHubConfig.Connected = true
-		s.state.GitHubConfig.LastSyncedAt = "Just now"
+		s.state.GitHubConfig.LastSyncedAt = time.Now().UTC().Format(time.RFC3339)
 		s.saveStateLocked()
 
-		resp := map[string]any{
+		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":            true,
 			"connected":     s.state.GitHubConfig.Connected,
 			"status":        "connected",
@@ -1306,130 +2665,151 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			"defaultBranch": s.state.GitHubConfig.DefaultBranch,
 			"branch":        s.state.GitHubConfig.DefaultBranch,
 			"activeBranch":  s.state.GitHubConfig.DefaultBranch,
-			"verifiedAt":    time.Now().Format(time.RFC3339),
-		}
-
-		_ = json.NewEncoder(w).Encode(resp)
-	})
-
-	// POST /api/github/sync-now
-	mux.HandleFunc("/api/github/sync-now", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-
-		s.mu.Lock()
-		s.state.GitHubConfig.LastSyncedAt = "Just now"
-		s.saveStateLocked()
-		currentState := s.state
-		s.mu.Unlock()
-
-		s.broadcastEvent("stack_pushed", currentState)
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":       true,
-			"state":    currentState,
-			"syncedAt": time.Now().Format(time.RFC3339),
+			"verifiedAt":    s.state.GitHubConfig.LastSyncedAt,
 		})
-	})
+	}))
 
-	// POST /api/git/analyze
-	mux.HandleFunc("/api/git/analyze", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
+	// POST /api/github/sync-now (queries real GitHub PR states via internal/github.SyncClient)
+	mux.HandleFunc("/api/github/sync-now", s.wrapHandler(false, true, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
 
 		s.mu.RLock()
-		targetDir := s.antigravity.WorktreePath
-		if targetDir == "" {
-			targetDir, _ = os.Getwd()
+		cfg := s.state.GitHubConfig
+		ghToken := s.getGitHubTokenLocked()
+		pushedSnapshot := append([]AtomicCommitUnit{}, s.state.PushedStack...)
+		s.mu.RUnlock()
+
+		if !cfg.Connected || ghToken == "" || cfg.Owner == "" || cfg.Repo == "" {
+			writeJSONError(w, http.StatusBadRequest, "GitHub authentication token and repository owner/repo are required to sync PR states")
+			return
 		}
+
+		ghClient := github.NewSyncClient(ghToken, cfg.Owner, cfg.Repo)
+		updatedPRs := make([]map[string]any, 0)
+		for i := range pushedSnapshot {
+			u := &pushedSnapshot[i]
+			if u.PrNumber <= 0 {
+				continue
+			}
+			pr, err := ghClient.GetPRStatus(r.Context(), u.PrNumber)
+			if err != nil {
+				writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to sync PR #%d from GitHub: %v", u.PrNumber, err))
+				return
+			}
+			if pr.HTMLURL != "" {
+				u.PrURL = pr.HTMLURL
+			}
+			switch {
+			case pr.Merged:
+				u.Status = "merged"
+			case pr.State == "closed":
+				u.Status = "closed"
+			case pr.IsDraft:
+				u.Status = "draft"
+			default:
+				u.Status = "pr_open"
+			}
+			updatedPRs = append(updatedPRs, map[string]any{
+				"prNumber": u.PrNumber,
+				"status":   u.Status,
+				"merged":   pr.Merged,
+				"state":    pr.State,
+				"prUrl":    u.PrURL,
+			})
+		}
+
+		nowStr := time.Now().UTC().Format(time.RFC3339)
+		s.mu.Lock()
+		s.state.PushedStack = pushedSnapshot
+		s.state.GitHubConfig.LastSyncedAt = nowStr
+		s.saveStateLocked()
+		safeState := s.maskedStateLocked()
+		s.mu.Unlock()
+
+		s.broadcastEvent("state_updated", safeState)
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":         true,
+			"syncedAt":   nowStr,
+			"updatedPrs": updatedPRs,
+			"state":      safeState,
+		})
+	}))
+
+	// GET & POST /api/git/analyze
+	mux.HandleFunc("/api/git/analyze", s.wrapHandler(true, true, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodPost {
+			http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+
+		var req struct {
+			BaseRef      string     `json:"base_ref"`
+			Staged       bool       `json:"staged"`
+			Hunks        []DiffHunk `json:"hunks"`
+			WorktreePath string     `json:"worktreePath"`
+		}
+		if r.Method == http.MethodPost && r.Body != nil {
+			_ = json.NewDecoder(r.Body).Decode(&req)
+		}
+
+		targetDir := strings.TrimSpace(req.WorktreePath)
+		if targetDir == "" {
+			targetDir = s.resolveTargetDir()
+		}
+
+		diffText, report, hunks, slices, metrics, err := s.analyzeWorkspace(r.Context(), targetDir, req.Staged, req.BaseRef, req.Hunks)
+		if err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
 		totalLoc := 0
-		for _, h := range s.state.WorkingTreeHunks {
+		for _, h := range hunks {
 			totalLoc += h.Additions + h.Deletions
 		}
-		staged := s.state.StagedAtomicStack
-		s.mu.RUnlock()
-
-		diffOut, _ := exec.Command("git", "-C", targetDir, "diff", "HEAD").Output()
-		if len(diffOut) == 0 {
-			diffOut, _ = exec.Command("git", "-C", targetDir, "diff").Output()
-		}
-
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"diff":                string(diffOut),
-			"stagedSlices":        staged,
-			"totalUncommittedLoc": totalLoc,
-			"workingTreeClean":    len(staged) == 0 && len(diffOut) == 0,
-			"engine":              "otto-ast-slicer-native-go",
-			"worktree":            targetDir,
-		})
-	})
-
-	// POST /api/git/push-stack
-	mux.HandleFunc("/api/git/push-stack", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
+		workingClean := len(hunks) == 0 && len(slices) == 0 && strings.TrimSpace(diffText) == ""
 
 		s.mu.Lock()
-		highestPr := 0
-		for _, p := range s.state.PushedStack {
-			if p.PrNumber > highestPr {
-				highestPr = p.PrNumber
-			}
-		}
-
-		pushedCount := len(s.state.StagedAtomicStack)
-		for _, unit := range s.state.StagedAtomicStack {
-			highestPr++
-			unit.Status = "pr_open"
-			unit.PrNumber = highestPr
-			s.state.PushedStack = append([]AtomicCommitUnit{unit}, s.state.PushedStack...)
-		}
-		s.state.WorkingTreeHunks = nil
-		s.state.StagedAtomicStack = nil
+		s.state.WorkingTreeHunks = hunks
+		s.state.StagedAtomicStack = slices
 		s.saveStateLocked()
-		currentStack := s.state.PushedStack
 		s.mu.Unlock()
 
-		s.broadcastEvent("stack_pushed", map[string]any{
-			"pushedCount":    pushedCount,
-			"latestPrNumber": highestPr,
+		s.broadcastEvent("stack_updated", map[string]any{
+			"stagedSlices":        slices,
+			"totalUncommittedLoc": totalLoc,
+			"workingTreeClean":    workingClean,
 		})
 
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":             true,
-			"pushedCount":    pushedCount,
-			"latestPrNumber": highestPr,
-			"stack":          currentStack,
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":                  true,
+			"diff":                diffText,
+			"report":              report,
+			"workingTreeHunks":    hunks,
+			"stagedSlices":        slices,
+			"commits":             slices,
+			"stagedAtomicStack":   slices,
+			"stack":               slices,
+			"active_stack":        slices,
+			"totalUncommittedLoc": totalLoc,
+			"workingTreeClean":    workingClean,
+			"engine":              metrics["engine"],
+			"guardrailsVerified":  metrics["guardrailsVerified"],
+			"worktree":            targetDir,
 		})
-	})
+	}))
+
+	// POST /api/git/push-stack
+	mux.HandleFunc("/api/git/push-stack", s.wrapHandler(true, true, s.handleGitPushStack))
 
 	// POST /api/ai/refine-stack
-	mux.HandleFunc("/api/ai/refine-stack", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-
-		s.mu.RLock()
-		staged := s.state.StagedAtomicStack
-		s.mu.RUnlock()
-
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"stack":  staged,
-			"engine": "otto-native-go-refiner",
-		})
-	})
+	mux.HandleFunc("/api/ai/refine-stack", s.wrapHandler(true, true, s.handleAIRefineStack))
 
 	// SSE /api/events
-	mux.HandleFunc("/api/events", func(w http.ResponseWriter, r *http.Request) {
-		if s.enableCORS(w, r) {
-			return
-		}
+	mux.HandleFunc("/api/events", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
 		if !ok {
 			http.Error(w, "Streaming unsupported!", http.StatusInternalServerError)
@@ -1452,8 +2832,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			close(ch)
 		}()
 
-		// Send initial heartbeat
-		fmt.Fprintf(w, "data: {\"type\":\"connected\",\"timestamp\":\"%s\"}\n\n", time.Now().Format(time.RFC3339))
+		fmt.Fprintf(w, "data: {\"type\":\"connected\",\"timestamp\":\"%s\"}\n\n", time.Now().UTC().Format(time.RFC3339))
 		flusher.Flush()
 
 		for {
@@ -1465,18 +2844,39 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 				flusher.Flush()
 			}
 		}
-	})
+	}))
 
-	// Static file handler for Otto desktop app frontend (embedded in binary)
-	distHttpFS := getDistFileSystem()
-	fileServer := http.FileServer(distHttpFS)
+	// Static file handler for Otto desktop app frontend (or JSON headless status when UI assets aren't bundled)
+	mux.HandleFunc("/", s.handleRootWithFS(getDistFileSystem()))
 
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	s.RegisterIntegrationEndpoints(mux)
+
+	return mux
+}
+
+func (s *DaemonServer) handleRootWithFS(distHttpFS http.FileSystem) http.HandlerFunc {
+	var fileServer http.Handler
+	if distHttpFS != nil {
+		fileServer = http.FileServer(distHttpFS)
+	}
+
+	return func(w http.ResponseWriter, r *http.Request) {
 		if s.enableCORS(w, r) {
 			return
 		}
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/auth/") {
 			http.NotFound(w, r)
+			return
+		}
+
+		if distHttpFS == nil || fileServer == nil {
+			writeJSONResponse(w, http.StatusOK, map[string]any{
+				"ok":      true,
+				"service": "otto-daemon",
+				"status":  "running",
+				"ui":      "not_bundled",
+				"message": "Otto daemon is running in headless mode; UI assets not found.",
+			})
 			return
 		}
 
@@ -1485,7 +2885,16 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			cleanPath = "index.html"
 		}
 
-		// Try opening the requested file
+		if cleanPath == "index.html" && s.uiSessionToken != "" {
+			http.SetCookie(w, &http.Cookie{
+				Name:     "otto_ui_session",
+				Value:    s.uiSessionToken,
+				Path:     "/",
+				HttpOnly: true,
+				SameSite: http.SameSiteStrictMode,
+			})
+		}
+
 		f, err := distHttpFS.Open(cleanPath)
 		if err == nil {
 			_ = f.Close()
@@ -1493,14 +2902,29 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			return
 		}
 
-		// Fallback to index.html for SPA routes
-		r.URL.Path = "/"
-		fileServer.ServeHTTP(w, r)
-	})
+		if idxFile, idxErr := distHttpFS.Open("index.html"); idxErr == nil {
+			_ = idxFile.Close()
+			if s.uiSessionToken != "" {
+				http.SetCookie(w, &http.Cookie{
+					Name:     "otto_ui_session",
+					Value:    s.uiSessionToken,
+					Path:     "/",
+					HttpOnly: true,
+					SameSite: http.SameSiteStrictMode,
+				})
+			}
+			r.URL.Path = "/"
+			fileServer.ServeHTTP(w, r)
+			return
+		}
 
-	s.RegisterIntegrationEndpoints(mux)
-
-	return mux
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"ok":      true,
+			"service": "otto-daemon",
+			"status":  "running",
+			"ui":      "not_bundled",
+		})
+	}
 }
 
 func findAvailablePort(preferredPort string) string {
@@ -1519,16 +2943,65 @@ func findAvailablePort(preferredPort string) string {
 }
 
 func main() {
-	port := os.Getenv("PORT")
+	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
-		port = findAvailablePort("3000")
+		port = findAvailablePort(defaultPortStr)
+	}
+	portNum, err := strconv.Atoi(port)
+	if err != nil || portNum <= 0 || portNum > 65535 {
+		portNum = 3000
+		port = defaultPortStr
 	}
 
 	server := NewDaemonServer()
-	mux := server.SetupRouter()
+	nonce, err := generateRandomToken(32)
+	if err != nil {
+		log.Fatalf("Failed to generate daemon nonce: %v", err)
+	}
+	server.SetNonce(nonce)
 
-	log.Printf("🐙 Otto Native Go Daemon listening on http://127.0.0.1:%s\n", port)
-	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
-		log.Fatalf("Server stopped: %v", err)
+	lockPath := DefaultLockfilePath()
+	if _, lErr := WriteLockfile(lockPath, portNum, nonce); lErr != nil {
+		log.Printf("Warning: failed to write daemon lockfile %s: %v", lockPath, lErr)
+	}
+	defer func() {
+		_ = RemoveLockfile(lockPath)
+	}()
+
+	mux := server.SetupRouter()
+	listenAddr := net.JoinHostPort("127.0.0.1", port)
+	httpServer := &http.Server{
+		Addr:              listenAddr,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		log.Printf("Otto Native Go Daemon listening on http://%s\n", listenAddr)
+		if srvErr := httpServer.ListenAndServe(); srvErr != nil && !errors.Is(srvErr, http.ErrServerClosed) {
+			errCh <- srvErr
+		}
+		close(errCh)
+	}()
+
+	quit := make(chan os.Signal, 1)
+	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
+
+	select {
+	case srvErr := <-errCh:
+		if srvErr != nil {
+			_ = RemoveLockfile(lockPath)
+			log.Fatalf("Server stopped: %v", srvErr)
+		}
+	case sig := <-quit:
+		log.Printf("Received signal (%s), shutting down Otto daemon...", sig)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if sErr := httpServer.Shutdown(ctx); sErr != nil {
+			log.Printf("HTTP shutdown warning: %v", sErr)
+		}
+		_ = RemoveLockfile(lockPath)
 	}
 }

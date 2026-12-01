@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -36,7 +39,7 @@ func TestIntegrationsWorkspaceEndpoints(t *testing.T) {
 		t.Errorf("Expected ok: true and isNewRepo: true for auto-initialized directory, got %v", respInit)
 	}
 
-	// 2. GET /api/workspace/recent
+	// 3. GET /api/workspace/recent
 	reqRecent := httptest.NewRequest(http.MethodGet, "/api/workspace/recent", nil)
 	recRecent := httptest.NewRecorder()
 	mux.ServeHTTP(recRecent, reqRecent)
@@ -74,7 +77,7 @@ func TestIntegrationsGitHubEndpoints(t *testing.T) {
 }
 
 func TestIntegrationsLlmEndpoints(t *testing.T) {
-	_, mux := setupTestServer(t)
+	server, mux := setupTestServer(t)
 
 	// 1. GET /api/llm/providers
 	reqProviders := httptest.NewRequest(http.MethodGet, "/api/llm/providers", nil)
@@ -100,7 +103,7 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 		t.Errorf("Expected antigravity provider in /api/llm/providers, got %v", provResp["providers"])
 	}
 
-	// 2. POST /api/llm/configure
+	// 2. POST /api/llm/configure stores key in vault, NOT plaintext in state.json
 	configBody := []byte(`{"providerId": "gemini", "apiKey": "test-key-12345"}`)
 	reqConfig := httptest.NewRequest(http.MethodPost, "/api/llm/configure", bytes.NewReader(configBody))
 	recConfig := httptest.NewRecorder()
@@ -108,8 +111,12 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 	if recConfig.Code != http.StatusOK {
 		t.Errorf("Expected 200 OK for /api/llm/configure, got %d", recConfig.Code)
 	}
+	stateRaw, err := os.ReadFile(server.stateFile)
+	if err == nil && strings.Contains(string(stateRaw), "test-key-12345") {
+		t.Fatalf("Configured LLM API key must not be persisted plaintext in %s", server.stateFile)
+	}
 
-	// 2b. POST /api/llm/test-connection
+	// 2b. POST /api/llm/test-connection (CLI mode)
 	testConnBody := []byte(`{"mode": "cli", "providerId": "antigravity"}`)
 	reqTestConn := httptest.NewRequest(http.MethodPost, "/api/llm/test-connection", bytes.NewReader(testConnBody))
 	recTestConn := httptest.NewRecorder()
@@ -118,7 +125,103 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 		t.Errorf("Expected 200 OK for /api/llm/test-connection, got %d", recTestConn.Code)
 	}
 
-	// 3. POST /llm/commit-message
+	// 2c. Real /api/llm/test-connection probes against mock Ollama / OpenAI / Gemini / Anthropic servers
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/tags" {
+			_ = json.NewEncoder(w).Encode(map[string]any{"models": []map[string]string{{"name": "qwen2.5-coder"}}})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer ollamaSrv.Close()
+
+	ollamaReq, _ := json.Marshal(map[string]any{"providerId": "ollama", "baseUrl": ollamaSrv.URL})
+	recOllama := httptest.NewRecorder()
+	mux.ServeHTTP(recOllama, httptest.NewRequest(http.MethodPost, "/api/llm/test-connection", bytes.NewReader(ollamaReq)))
+	var ollamaResp map[string]any
+	_ = json.Unmarshal(recOllama.Body.Bytes(), &ollamaResp)
+	if ollamaResp["ok"] != true {
+		t.Errorf("Expected Ollama /api/tags probe to succeed, got %v", ollamaResp)
+	}
+
+	// Unreachable Ollama must fail with ok=false (no fake true!)
+	badOllamaReq := []byte(`{"providerId": "ollama", "baseUrl": "http://127.0.0.1:1"}`)
+	recBadOllama := httptest.NewRecorder()
+	mux.ServeHTTP(recBadOllama, httptest.NewRequest(http.MethodPost, "/api/llm/test-connection", bytes.NewReader(badOllamaReq)))
+	var badOllamaResp map[string]any
+	_ = json.Unmarshal(recBadOllama.Body.Bytes(), &badOllamaResp)
+	if badOllamaResp["ok"] != false {
+		t.Errorf("Expected unreachable Ollama probe to fail with ok=false, got %v", badOllamaResp)
+	}
+
+	// Real OpenAI-compatible mock server for test-connection, commit-message, refine-stack, and generate-stream
+	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			if r.Header.Get("Authorization") != "Bearer sk-valid-test-9999" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"data": []map[string]string{{"id": "gpt-4o"}}})
+		case "/chat/completions":
+			if r.Header.Get("Authorization") != "Bearer sk-valid-test-9999" {
+				w.WriteHeader(http.StatusUnauthorized)
+				return
+			}
+			var reqBody struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&reqBody)
+			content := "Atomic commit verified via OpenAI stream"
+			if len(reqBody.Messages) > 0 && strings.Contains(reqBody.Messages[0].Content, "Conventional Commit") {
+				content = `{"type":"feat","scope":"auth","summary":"harden jwt pkce verifier","bullets":["Validate SHA-256 verifier entropy","Couple unit tests"]}`
+			} else if len(reqBody.Messages) > 0 && strings.Contains(reqBody.Messages[0].Content, "Principal Systems Architect") {
+				content = `[{"type":"feat","scope":"auth","summary":"add jwt verifier","files":["src/auth/jwt.ts"],"rationale":["Enforce token signature verification"]}]`
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "chatcmpl-1",
+				"choices": []map[string]any{
+					{
+						"index":   0,
+						"message": map[string]string{"role": "assistant", "content": content},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer openAISrv.Close()
+
+	// Invalid key fails test-connection
+	badOpenAI, _ := json.Marshal(map[string]any{"providerId": "openai", "apiKey": "bad-key", "baseUrl": openAISrv.URL})
+	recBadOAI := httptest.NewRecorder()
+	mux.ServeHTTP(recBadOAI, httptest.NewRequest(http.MethodPost, "/api/llm/test-connection", bytes.NewReader(badOpenAI)))
+	var badOAIResp map[string]any
+	_ = json.Unmarshal(recBadOAI.Body.Bytes(), &badOAIResp)
+	if badOAIResp["ok"] != false {
+		t.Errorf("Expected invalid OpenAI key test-connection to fail, got %v", badOAIResp)
+	}
+
+	// Valid key passes test-connection
+	goodOpenAI, _ := json.Marshal(map[string]any{"providerId": "openai", "apiKey": "sk-valid-test-9999", "baseUrl": openAISrv.URL})
+	recGoodOAI := httptest.NewRecorder()
+	mux.ServeHTTP(recGoodOAI, httptest.NewRequest(http.MethodPost, "/api/llm/test-connection", bytes.NewReader(goodOpenAI)))
+	var goodOAIResp map[string]any
+	_ = json.Unmarshal(recGoodOAI.Body.Bytes(), &goodOAIResp)
+	if goodOAIResp["ok"] != true {
+		t.Errorf("Expected valid OpenAI key test-connection to pass, got %v", goodOAIResp)
+	}
+
+	// Configure OpenAI with mock baseUrl, then clear invalid Gemini key to test deterministic fallback first
+	server.mu.Lock()
+	_ = server.setLlmKeyLocked("gemini", "")
+	server.mu.Unlock()
+
+	// 3. POST /llm/commit-message (offline/unconfigured AST fallback)
 	hunksBody := []byte(`{"provider_id": "gemini", "hunks": [{"filePath": "src/auth/jwt.ts", "moduleScope": "auth", "intent": "feat", "summary": "enforce PKCE entropy", "additions": 20, "deletions": 2}]}`)
 	reqMsg := httptest.NewRequest(http.MethodPost, "/llm/commit-message", bytes.NewReader(hunksBody))
 	recMsg := httptest.NewRecorder()
@@ -132,10 +235,57 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 		t.Errorf("Expected conventional title, got %v", title)
 	}
 	if prov, _ := msgResp["provider"].(string); prov != "google_antigravity" {
-		t.Errorf("Expected provider google_antigravity, got %v", prov)
+		t.Errorf("Expected fallback provider google_antigravity, got %v", prov)
 	}
 	if sub, _ := msgResp["subscription"].(string); sub == "" {
 		t.Errorf("Expected non-empty subscription, got %v", sub)
+	}
+
+	// 4. Configure active OpenAI mock and verify /api/llm/commit-message, /api/ai/refine-stack, and /api/llm/generate-stream
+	cfgOAI, _ := json.Marshal(map[string]any{"providerId": "openai", "apiKey": "sk-valid-test-9999", "baseUrl": openAISrv.URL, "model": "gpt-4o"})
+	mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/llm/configure", bytes.NewReader(cfgOAI)))
+
+	reqMsgLive := httptest.NewRequest(http.MethodPost, "/api/llm/commit-message", bytes.NewReader([]byte(`{"provider_id":"openai","hunks":[{"filePath":"src/auth/jwt.ts","moduleScope":"auth","intent":"feat","additions":20,"deletions":2}]}`)))
+	recMsgLive := httptest.NewRecorder()
+	mux.ServeHTTP(recMsgLive, reqMsgLive)
+	var liveResp map[string]any
+	_ = json.Unmarshal(recMsgLive.Body.Bytes(), &liveResp)
+	if liveResp["provider"] != "openai" || liveResp["fallbackUsed"] != false {
+		t.Errorf("Expected real openai completion, got %v", liveResp)
+	}
+	if title, _ := liveResp["title"].(string); title != "feat(auth): harden jwt pkce verifier" {
+		t.Errorf("Unexpected AI commit title: %q", title)
+	}
+
+	// 5. POST /api/ai/refine-stack returns BOTH "stack" and "refined_commits"
+	reqRefine := httptest.NewRequest(http.MethodPost, "/api/ai/refine-stack", bytes.NewReader([]byte(`{"provider_id":"openai","hunks":[{"id":"h1","filePath":"src/auth/jwt.ts","moduleScope":"auth","intent":"feat","additions":20,"deletions":2}]}`)))
+	recRefine := httptest.NewRecorder()
+	mux.ServeHTTP(recRefine, reqRefine)
+	if recRefine.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK for /api/ai/refine-stack, got %d", recRefine.Code)
+	}
+	var refResp map[string]any
+	_ = json.Unmarshal(recRefine.Body.Bytes(), &refResp)
+	if _, ok := refResp["stack"].([]any); !ok {
+		t.Errorf("Expected 'stack' array in /api/ai/refine-stack response, got %v", refResp)
+	}
+	if _, ok := refResp["refined_commits"].([]any); !ok {
+		t.Errorf("Expected 'refined_commits' array in /api/ai/refine-stack response, got %v", refResp)
+	}
+
+	// 6. POST /api/llm/generate-stream emits SSE tokens & done event
+	reqStream := httptest.NewRequest(http.MethodPost, "/api/llm/generate-stream", bytes.NewReader([]byte(`{"provider_id":"openai","prompt":"Summarize JWT change"}`)))
+	recStream := httptest.NewRecorder()
+	mux.ServeHTTP(recStream, reqStream)
+	if recStream.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK for /api/llm/generate-stream, got %d", recStream.Code)
+	}
+	if ct := recStream.Header().Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Errorf("Expected text/event-stream Content-Type, got %q", ct)
+	}
+	streamOut := recStream.Body.String()
+	if !strings.Contains(streamOut, `"type":"token"`) || !strings.Contains(streamOut, `"type":"done"`) || !strings.Contains(streamOut, "OpenAI") {
+		t.Errorf("Unexpected SSE stream payload: %s", streamOut)
 	}
 }
 
@@ -178,5 +328,189 @@ func TestIntegrationsAgentRedirectionEndpoints(t *testing.T) {
 	mux.ServeHTTP(recDisc, reqDisc)
 	if recDisc.Code != http.StatusOK {
 		t.Fatalf("Expected 200 OK for /api/agents/disconnect, got %d", recDisc.Code)
+	}
+}
+
+func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
+	server, mux := setupTestServer(t)
+	repoDir := initTestGitRepo(t, true)
+
+	// Create 2 tracked files, commit them, then modify both
+	fileA := filepath.Join(repoDir, "a.go")
+	fileB := filepath.Join(repoDir, "b.go")
+	if err := os.WriteFile(fileA, []byte("package main\nfunc a() int { return 1 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("package main\nfunc b() int { return 2 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "a.go", "b.go")
+	runGitTestCmd(t, repoDir, "commit", "-m", "chore: add a and b")
+
+	if err := os.WriteFile(fileA, []byte("package main\nfunc a() int { return 10 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("package main\nfunc b() int { return 20 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	server.mu.Lock()
+	server.antigravity.WorktreePath = repoDir
+	server.mu.Unlock()
+
+	// 1. Analyze to populate WorkingTreeHunks and StagedAtomicStack
+	recAnalyze := httptest.NewRecorder()
+	mux.ServeHTTP(recAnalyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+	if recAnalyze.Code != http.StatusOK {
+		t.Fatalf("analyze failed: %d %s", recAnalyze.Code, recAnalyze.Body.String())
+	}
+
+	server.mu.RLock()
+	var hunkA string
+	for _, h := range server.state.WorkingTreeHunks {
+		if h.FilePath == "a.go" {
+			hunkA = h.ID
+		}
+	}
+	server.mu.RUnlock()
+	if hunkA == "" {
+		t.Fatal("expected hunk for a.go")
+	}
+
+	// 2. Commit ONLY hunkA; verify b.go stays uncommitted!
+	commitPayload, _ := json.Marshal(map[string]any{
+		"message": "feat(core): update a",
+		"hunkIds": []string{hunkA},
+	})
+	recCommit := httptest.NewRecorder()
+	mux.ServeHTTP(recCommit, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(commitPayload)))
+	if recCommit.Code != http.StatusOK {
+		t.Fatalf("POST /api/git/commit failed (%d): %s", recCommit.Code, recCommit.Body.String())
+	}
+	var commitResp map[string]any
+	_ = json.Unmarshal(recCommit.Body.Bytes(), &commitResp)
+	if commitResp["ok"] != true || commitResp["sha"] == "" {
+		t.Fatalf("unexpected commit response: %v", commitResp)
+	}
+	statusOut := runGitTestCmd(t, repoDir, "status", "--porcelain")
+	if !strings.Contains(statusOut, "b.go") || strings.Contains(statusOut, "a.go") {
+		t.Fatalf("expected only b.go dirty after scoped hunk commit, got status: %q", statusOut)
+	}
+
+	// 3. Rebase with dirty working tree MUST return 409 Conflict
+	recDirtyRebase := httptest.NewRecorder()
+	mux.ServeHTTP(recDirtyRebase, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader([]byte(`{}`))))
+	if recDirtyRebase.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for rebase on dirty tree, got %d: %s", recDirtyRebase.Code, recDirtyRebase.Body.String())
+	}
+
+	// Commit b.go cleanly so tree is clean
+	runGitTestCmd(t, repoDir, "add", "b.go")
+	runGitTestCmd(t, repoDir, "commit", "-m", "feat(core): update b")
+
+	// 4. Test /api/git/split with commit_id + partitions
+	server.mu.Lock()
+	server.state.StagedAtomicStack = []AtomicCommitUnit{
+		{
+			ID:                 "slice-01",
+			Type:               "feat",
+			Scope:              "core",
+			Title:              "combined module",
+			ConventionalHeader: "feat(core): combined module",
+			BranchName:         "otto/atomic-01-feat-core",
+			ParentBranch:       "main",
+			Hunks: []DiffHunk{
+				{ID: "h1", FilePath: "x.go", Additions: 20, Deletions: 5},
+				{ID: "h2", FilePath: "y.go", Additions: 15, Deletions: 2},
+			},
+		},
+	}
+	server.mu.Unlock()
+
+	splitBody, _ := json.Marshal(map[string]any{
+		"commit_id": "slice-01",
+		"partitions": [][]map[string]any{
+			{{"id": "h1", "filePath": "x.go", "additions": 20, "deletions": 5}},
+			{{"id": "h2", "filePath": "y.go", "additions": 15, "deletions": 2}},
+		},
+	})
+	recSplit := httptest.NewRecorder()
+	mux.ServeHTTP(recSplit, httptest.NewRequest(http.MethodPost, "/api/git/split", bytes.NewReader(splitBody)))
+	if recSplit.Code != http.StatusOK {
+		t.Fatalf("POST /api/git/split failed (%d): %s", recSplit.Code, recSplit.Body.String())
+	}
+	server.mu.RLock()
+	if len(server.state.StagedAtomicStack) != 2 {
+		t.Fatalf("expected 2 staged slices after split, got %d", len(server.state.StagedAtomicStack))
+	}
+	p1ID := server.state.StagedAtomicStack[0].ID
+	p2ID := server.state.StagedAtomicStack[1].ID
+	server.mu.RUnlock()
+
+	// 5. Rebase dry_run + ordered_commit_ids reorder
+	rebaseDry, _ := json.Marshal(map[string]any{
+		"ordered_commit_ids": []string{p2ID, p1ID},
+		"dry_run":            true,
+	})
+	recDry := httptest.NewRecorder()
+	mux.ServeHTTP(recDry, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(rebaseDry)))
+	if recDry.Code != http.StatusOK {
+		t.Fatalf("dry_run rebase failed (%d): %s", recDry.Code, recDry.Body.String())
+	}
+	var dryResp map[string]any
+	_ = json.Unmarshal(recDry.Body.Bytes(), &dryResp)
+	if dryResp["status"] != "planned" {
+		t.Errorf("expected planned status on dry_run rebase, got %v", dryResp)
+	}
+
+	// Execute clean reorder rebase
+	rebaseExec, _ := json.Marshal(map[string]any{
+		"ordered_commit_ids": []string{p2ID, p1ID},
+	})
+	recRebase := httptest.NewRecorder()
+	mux.ServeHTTP(recRebase, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(rebaseExec)))
+	if recRebase.Code != http.StatusOK {
+		t.Fatalf("clean rebase failed (%d): %s", recRebase.Code, recRebase.Body.String())
+	}
+	server.mu.RLock()
+	if server.state.StagedAtomicStack[0].ID != p2ID || server.state.StagedAtomicStack[1].ID != p1ID {
+		t.Errorf("expected reordered stack [%s, %s], got [%s, %s]", p2ID, p1ID, server.state.StagedAtomicStack[0].ID, server.state.StagedAtomicStack[1].ID)
+	}
+	server.mu.RUnlock()
+
+	// 6. Test real git branch rebase conflict returns 409 and aborts cleanly
+	runGitTestCmd(t, repoDir, "checkout", "-b", "feat-conflict")
+	if err := os.WriteFile(fileA, []byte("package main\nfunc a() int { return 999 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "a.go")
+	runGitTestCmd(t, repoDir, "commit", "-m", "feat: conflict branch edit")
+
+	runGitTestCmd(t, repoDir, "checkout", "main")
+	if err := os.WriteFile(fileA, []byte("package main\nfunc a() int { return 555 }\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "a.go")
+	runGitTestCmd(t, repoDir, "commit", "-m", "feat: main conflicting edit")
+
+	server.mu.Lock()
+	server.state.StagedAtomicStack = []AtomicCommitUnit{
+		{
+			ID:           "c1",
+			BranchName:   "feat-conflict",
+			ParentBranch: "main",
+			Status:       "staged",
+		},
+	}
+	server.mu.Unlock()
+
+	recConflict := httptest.NewRecorder()
+	mux.ServeHTTP(recConflict, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader([]byte(`{}`))))
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict on real rebase conflict, got %d: %s", recConflict.Code, recConflict.Body.String())
+	}
+	// Ensure git rebase was aborted cleanly (no lingering REBASE_HEAD)
+	if _, statErr := os.Stat(filepath.Join(repoDir, ".git", "REBASE_HEAD")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected REBASE_HEAD to be cleaned up by RebaseAbort")
 	}
 }
