@@ -204,6 +204,35 @@ type DaemonServer struct {
 	rateLimiter     *RateLimiter
 	httpClient      *http.Client
 	clerkMiddleware *auth.ClerkMiddleware
+	listenPort      int
+}
+
+func hiddenCmd(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	git.HideWindow(cmd)
+	return cmd
+}
+
+func hiddenCmdContext(ctx context.Context, name string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, name, args...)
+	git.HideWindow(cmd)
+	return cmd
+}
+
+func (s *DaemonServer) SetPort(port int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.listenPort = port
+}
+
+func (s *DaemonServer) activeBaseURL() string {
+	s.mu.RLock()
+	port := s.listenPort
+	s.mu.RUnlock()
+	if port <= 0 {
+		port = 3000
+	}
+	return fmt.Sprintf("http://127.0.0.1:%d", port)
 }
 
 // GitRemoteInfo holds parsed remote repository information.
@@ -559,7 +588,7 @@ func mapSlicerUnitsToDaemonUnits(
 func ParseGitRemote(remoteURL string) (owner string, repo string, defaultBranch string, err error) {
 	trimmed := strings.TrimSpace(remoteURL)
 	if trimmed == "" {
-		out, execErr := exec.Command("git", "remote", "get-url", "origin").Output()
+		out, execErr := hiddenCmd("git", "remote", "get-url", "origin").Output()
 		if execErr == nil && len(out) > 0 {
 			trimmed = strings.TrimSpace(string(out))
 		} else {
@@ -1690,7 +1719,7 @@ func (s *DaemonServer) verifyClerkCredential(ctx context.Context, secretKey, tic
 // --- Real Git Diff & Analysis Helpers ---
 
 func gitHeadExists(ctx context.Context, targetDir string) bool {
-	cmd := exec.CommandContext(ctx, "git", "-C", targetDir, "rev-parse", "--verify", "HEAD")
+	cmd := hiddenCmdContext(ctx, "git", "-C", targetDir, "rev-parse", "--verify", "HEAD")
 	return cmd.Run() == nil
 }
 
@@ -1825,7 +1854,7 @@ func collectWorkingTreeDiff(ctx context.Context, targetDir string, staged bool, 
 
 	var combined strings.Builder
 	if staged {
-		out, err := exec.CommandContext(ctx, "git", "-C", targetDir, "diff", "--no-color", "--unified=3", "--cached").Output()
+		out, err := hiddenCmdContext(ctx, "git", "-C", targetDir, "diff", "--no-color", "--unified=3", "--cached").Output()
 		if err != nil {
 			return "", fmt.Errorf("git diff --cached failed: %w", err)
 		}
@@ -1840,7 +1869,7 @@ func collectWorkingTreeDiff(ctx context.Context, targetDir string, staged bool, 
 		diffArgs = []string{"-C", targetDir, "diff", "--no-color", "--unified=3", "HEAD"}
 	} else {
 		// Repository has no commits yet; combine staged + unstaged tracked diffs.
-		cachedOut, _ := exec.CommandContext(ctx, "git", "-C", targetDir, "diff", "--no-color", "--unified=3", "--cached").Output()
+		cachedOut, _ := hiddenCmdContext(ctx, "git", "-C", targetDir, "diff", "--no-color", "--unified=3", "--cached").Output()
 		if len(cachedOut) > 0 {
 			combined.Write(cachedOut)
 			if !strings.HasSuffix(string(cachedOut), "\n") {
@@ -1850,13 +1879,13 @@ func collectWorkingTreeDiff(ctx context.Context, targetDir string, staged bool, 
 		diffArgs = []string{"-C", targetDir, "diff", "--no-color", "--unified=3"}
 	}
 
-	trackedOut, err := exec.CommandContext(ctx, "git", diffArgs...).Output()
+	trackedOut, err := hiddenCmdContext(ctx, "git", diffArgs...).Output()
 	if err != nil {
 		return "", fmt.Errorf("git diff failed: %w", err)
 	}
 	combined.Write(trackedOut)
 
-	untrackedOut, uErr := exec.CommandContext(ctx, "git", "-C", targetDir, "ls-files", "--others", "--exclude-standard", "-z").Output()
+	untrackedOut, uErr := hiddenCmdContext(ctx, "git", "-C", targetDir, "ls-files", "--others", "--exclude-standard", "-z").Output()
 	if uErr == nil && len(untrackedOut) > 0 {
 		for _, entry := range strings.Split(string(untrackedOut), "\x00") {
 			if strings.TrimSpace(entry) == "" {
@@ -2954,6 +2983,7 @@ func main() {
 	}
 
 	server := NewDaemonServer()
+	server.SetPort(portNum)
 	nonce, err := generateRandomToken(32)
 	if err != nil {
 		log.Fatalf("Failed to generate daemon nonce: %v", err)

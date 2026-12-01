@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -390,8 +389,8 @@ func buildGitAuthorArgs(targetDir string, user GoogleUserProfile, connected bool
 		return name, email, true, nil
 	}
 
-	nameOut, _ := exec.Command("git", "-C", targetDir, "config", "user.name").Output()
-	emailOut, _ := exec.Command("git", "-C", targetDir, "config", "user.email").Output()
+	nameOut, _ := hiddenCmd("git", "-C", targetDir, "config", "user.name").Output()
+	emailOut, _ := hiddenCmd("git", "-C", targetDir, "config", "user.email").Output()
 	name = strings.TrimSpace(string(nameOut))
 	email = strings.TrimSpace(string(emailOut))
 	if name != "" && email != "" {
@@ -402,12 +401,12 @@ func buildGitAuthorArgs(targetDir string, user GoogleUserProfile, connected bool
 }
 
 func isGitUntracked(ctx context.Context, targetDir, relPath string) bool {
-	cmd := exec.CommandContext(ctx, "git", "-C", targetDir, "ls-files", "--error-unmatch", "--", filepath.FromSlash(relPath))
+	cmd := hiddenCmdContext(ctx, "git", "-C", targetDir, "ls-files", "--error-unmatch", "--", filepath.FromSlash(relPath))
 	return cmd.Run() != nil
 }
 
 func applyPatchToIndex(ctx context.Context, targetDir, patch string) error {
-	cmd := exec.CommandContext(ctx, "git", "-C", targetDir, "apply", "--cached", "--whitespace=nowarn", "-")
+	cmd := hiddenCmdContext(ctx, "git", "-C", targetDir, "apply", "--cached", "--whitespace=nowarn", "-")
 	cmd.Stdin = strings.NewReader(patch)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -464,7 +463,7 @@ func stageHunksInRepo(ctx context.Context, targetDir string, hunks []DiffHunk, e
 
 	if len(filesToAdd) > 0 {
 		args := append([]string{"-C", targetDir, "add", "--"}, filesToAdd...)
-		out, err := exec.CommandContext(ctx, "git", args...).CombinedOutput()
+		out, err := hiddenCmdContext(ctx, "git", args...).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("git add failed: %s: %w", strings.TrimSpace(string(out)), err)
 		}
@@ -490,7 +489,7 @@ func commitStagedInRepo(
 		args = append(args, "commit", "-m", message)
 	}
 
-	outBytes, cmdErr := exec.CommandContext(ctx, "git", args...).CombinedOutput()
+	outBytes, cmdErr := hiddenCmdContext(ctx, "git", args...).CombinedOutput()
 	output = string(outBytes)
 	if cmdErr != nil {
 		lower := strings.ToLower(output)
@@ -504,12 +503,12 @@ func commitStagedInRepo(
 		}
 	}
 
-	fullOut, fErr := exec.CommandContext(ctx, "git", "-C", targetDir, "rev-parse", "HEAD").Output()
+	fullOut, fErr := hiddenCmdContext(ctx, "git", "-C", targetDir, "rev-parse", "HEAD").Output()
 	if fErr != nil {
 		return "", "", output, http.StatusInternalServerError, fmt.Errorf("failed to resolve HEAD SHA: %w", fErr)
 	}
 	fullSHA = strings.TrimSpace(string(fullOut))
-	shortOut, sErr := exec.CommandContext(ctx, "git", "-C", targetDir, "rev-parse", "--short", "HEAD").Output()
+	shortOut, sErr := hiddenCmdContext(ctx, "git", "-C", targetDir, "rev-parse", "--short", "HEAD").Output()
 	if sErr == nil && len(shortOut) > 0 {
 		shortSHA = strings.TrimSpace(string(shortOut))
 	} else if len(fullSHA) >= 7 {
@@ -524,12 +523,12 @@ func gitBranchExists(ctx context.Context, targetDir, branch string) bool {
 	if strings.TrimSpace(branch) == "" {
 		return false
 	}
-	return exec.CommandContext(ctx, "git", "-C", targetDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil
+	return hiddenCmdContext(ctx, "git", "-C", targetDir, "show-ref", "--verify", "--quiet", "refs/heads/"+branch).Run() == nil
 }
 
 func gitCheckoutOrCreateBranch(ctx context.Context, targetDir, branch, startPoint string) error {
 	if gitBranchExists(ctx, targetDir, branch) {
-		out, err := exec.CommandContext(ctx, "git", "-C", targetDir, "checkout", branch).CombinedOutput()
+		out, err := hiddenCmdContext(ctx, "git", "-C", targetDir, "checkout", branch).CombinedOutput()
 		if err != nil {
 			return fmt.Errorf("git checkout %s failed: %s: %w", branch, strings.TrimSpace(string(out)), err)
 		}
@@ -539,7 +538,7 @@ func gitCheckoutOrCreateBranch(ctx context.Context, targetDir, branch, startPoin
 	if startPoint != "" && gitBranchExists(ctx, targetDir, startPoint) {
 		args = append(args, startPoint)
 	}
-	out, err := exec.CommandContext(ctx, "git", args...).CombinedOutput()
+	out, err := hiddenCmdContext(ctx, "git", args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("git checkout -b %s failed: %s: %w", branch, strings.TrimSpace(string(out)), err)
 	}
@@ -636,7 +635,7 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	if remote == "" {
 		remote = "origin"
 	}
-	remoteURLOut, remoteErr := exec.CommandContext(ctx, "git", "-C", targetDir, "remote", "get-url", remote).Output()
+	remoteURLOut, remoteErr := hiddenCmdContext(ctx, "git", "-C", targetDir, "remote", "get-url", remote).Output()
 	if remoteErr != nil || strings.TrimSpace(string(remoteURLOut)) == "" {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Git remote %q is not configured", remote))
 		return
@@ -768,7 +767,7 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 		if req.ForceWithLease {
 			pushArgs = append(pushArgs, "--force-with-lease")
 		}
-		pushOut, pushErr := exec.CommandContext(ctx, "git", pushArgs...).CombinedOutput()
+		pushOut, pushErr := hiddenCmdContext(ctx, "git", pushArgs...).CombinedOutput()
 		if pushErr != nil {
 			code := http.StatusBadGateway
 			if strings.Contains(strings.ToLower(string(pushOut)), "rejected") || strings.Contains(strings.ToLower(string(pushOut)), "non-fast-forward") {
@@ -1132,14 +1131,14 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			return
 		}
 
-		cmd := exec.Command("git", "-C", cleanPath, "rev-parse", "--show-toplevel")
+		cmd := hiddenCmd("git", "-C", cleanPath, "rev-parse", "--show-toplevel")
 		out, err := cmd.Output()
 		topLevel := ""
 		isNewRepo := false
 		if err != nil {
-			initCmd := exec.Command("git", "-C", cleanPath, "init", "-b", "main")
+			initCmd := hiddenCmd("git", "-C", cleanPath, "init", "-b", "main")
 			if initErr := initCmd.Run(); initErr != nil {
-				_ = exec.Command("git", "-C", cleanPath, "init").Run()
+				_ = hiddenCmd("git", "-C", cleanPath, "init").Run()
 			}
 			topLevel = cleanPath
 			isNewRepo = true
@@ -1158,14 +1157,14 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 		s.state.RecentWorkspaces = filtered
 
-		branchOut, _ := exec.Command("git", "-C", topLevel, "rev-parse", "--abbrev-ref", "HEAD").Output()
+		branchOut, _ := hiddenCmd("git", "-C", topLevel, "rev-parse", "--abbrev-ref", "HEAD").Output()
 		activeBranch := strings.TrimSpace(string(branchOut))
 		if activeBranch == "" {
 			activeBranch = "main"
 		}
 		s.state.GitHubConfig.DefaultBranch = activeBranch
 
-		remoteOut, _ := exec.Command("git", "-C", topLevel, "remote", "get-url", "origin").Output()
+		remoteOut, _ := hiddenCmd("git", "-C", topLevel, "remote", "get-url", "origin").Output()
 		remoteURL := strings.TrimSpace(string(remoteOut))
 		if remoteURL != "" {
 			if o, repo, _, pErr := ParseGitRemote(remoteURL); pErr == nil {
@@ -1177,7 +1176,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			s.state.GitHubConfig.Repo = ""
 		}
 
-		logOut, _ := exec.Command("git", "-C", topLevel, "log", "-n", "10", "--pretty=format:%h%x09%an%x09%s").Output()
+		logOut, _ := hiddenCmd("git", "-C", topLevel, "log", "-n", "10", "--pretty=format:%h%x09%an%x09%s").Output()
 		var realCommits []AtomicCommitUnit
 		for _, l := range strings.Split(strings.TrimSpace(string(logOut)), "\n") {
 			parts := strings.Split(l, "\t")
@@ -1251,7 +1250,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 
 		token := strings.TrimSpace(body.Token)
 		if body.Method == "gh_cli" && token == "" {
-			ghOut, err := exec.Command("gh", "auth", "token").Output()
+			ghOut, err := hiddenCmd("gh", "auth", "token").Output()
 			if err == nil && len(ghOut) > 0 {
 				token = strings.TrimSpace(string(ghOut))
 			}
@@ -1799,7 +1798,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 
 		if len(selectedHunks) == 0 && len(body.Files) == 0 {
-			cachedOut, _ := exec.CommandContext(ctx, "git", "-C", targetDir, "diff", "--cached", "--name-only").Output()
+			cachedOut, _ := hiddenCmdContext(ctx, "git", "-C", targetDir, "diff", "--cached", "--name-only").Output()
 			if strings.TrimSpace(string(cachedOut)) == "" {
 				writeJSONError(w, http.StatusBadRequest, "No hunks, files, or staged changes specified for commit")
 				return
@@ -2341,7 +2340,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		s.saveStateLocked()
 		s.mu.Unlock()
 
-		authUrl := launchAgentHandshake(body.AgentID, targetDir, token)
+		authUrl := launchAgentHandshakeWithBase(body.AgentID, targetDir, token, s.activeBaseURL())
 		s.broadcastEvent("agent_handshake_initiated", map[string]any{"agentId": body.AgentID, "authUrl": authUrl, "token": token})
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "agentId": body.AgentID, "authUrl": authUrl, "token": token, "status": "awaiting_confirmation"})
 	}))

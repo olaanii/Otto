@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strings"
 	"time"
+
+	"github.com/otto-git/otto/internal/git"
 )
 
 const cliProbeTimeout = 3 * time.Second
@@ -140,7 +142,9 @@ func testCliBinary(ctx context.Context, c CliToolInfo) (bool, string) {
 	defer cancel()
 
 	start := time.Now()
-	out, err := exec.CommandContext(probeCtx, c.BinaryPath, "--version").Output()
+	cmd := exec.CommandContext(probeCtx, c.BinaryPath, "--version")
+	git.HideWindow(cmd)
+	out, err := cmd.Output()
 	lat := time.Since(start).Round(time.Millisecond)
 	ver := strings.TrimSpace(string(out))
 	if err == nil && ver != "" {

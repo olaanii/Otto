@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../../core/constants/api_endpoints.dart';
+import '../../../core/network/sse_client.dart';
 import '../../../domain/models/ide_agent_profile.dart';
 import '../../providers/auth_state_provider.dart';
 import '../../providers/workspace_provider.dart';
@@ -64,20 +65,46 @@ class WindowsAgentConnector {
     String? authUrl,
     required void Function({required String message, bool isError}) showInfoBar,
   }) {
-    Timer? pollTimer;
+    StreamSubscription<SseEvent>? sseSub;
+    Timer? fallbackTimer;
+    var closed = false;
+
+    void cleanup() {
+      closed = true;
+      sseSub?.cancel();
+      fallbackTimer?.cancel();
+    }
+
+    Future<void> checkConnectedAndClose(BuildContext ctx) async {
+      if (closed || !ctx.mounted) return;
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (closed || !ctx.mounted) return;
+      final current = ref.read(workspaceProvider).activeAgents.where((a) => a.id == agent.id).firstOrNull;
+      if (current != null && current.isActive) {
+        cleanup();
+        if (Navigator.of(ctx).canPop()) {
+          Navigator.of(ctx).pop();
+          showInfoBar(message: '${agent.name} connected successfully!');
+        }
+      }
+    }
+
     showDialog<void>(
       context: context,
       builder: (ctx) {
-        pollTimer ??= Timer.periodic(const Duration(milliseconds: 1500), (t) async {
-          await ref.read(workspaceProvider.notifier).refreshWorkspace();
-          final current = ref.read(workspaceProvider).activeAgents.where((a) => a.id == agent.id).firstOrNull;
-          if (current != null && current.isActive) {
-            t.cancel();
-            if (Navigator.of(ctx).canPop()) {
-              Navigator.of(ctx).pop();
-              showInfoBar(message: '${agent.name} connected successfully!');
+        sseSub ??= ref.read(sseClientProvider).subscribe().listen((ev) {
+          final payload = ev.parseJson();
+          final eventType = ev.event ?? payload['type']?.toString();
+          if (eventType == 'agent_connected') {
+            final nested = payload['payload'] is Map ? payload['payload'] as Map : payload;
+            if (nested['agentId'] == agent.id) {
+              unawaited(checkConnectedAndClose(ctx));
             }
           }
+        });
+        // Gentle fallback poll only if SSE is temporarily disconnected
+        fallbackTimer ??= Timer.periodic(const Duration(seconds: 8), (_) {
+          unawaited(checkConnectedAndClose(ctx));
         });
         return AlertDialog(
           backgroundColor: const Color(0xFF242424),
@@ -95,7 +122,7 @@ class WindowsAgentConnector {
           actions: [
             TextButton(
               onPressed: () {
-                pollTimer?.cancel();
+                cleanup();
                 Navigator.of(ctx).pop();
               },
               child: const Text('Cancel', style: TextStyle(color: Color(0xFF8A8A8A))),
@@ -108,7 +135,7 @@ class WindowsAgentConnector {
               ),
             FilledButton(
               onPressed: () async {
-                pollTimer?.cancel();
+                cleanup();
                 Navigator.of(ctx).pop();
                 try {
                   await windowManager.show();
@@ -122,7 +149,7 @@ class WindowsAgentConnector {
           ],
         );
       },
-    ).then((_) => pollTimer?.cancel());
+    ).then((_) => cleanup());
   }
 
   static Future<void> disconnect({

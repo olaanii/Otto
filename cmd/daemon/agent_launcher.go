@@ -8,9 +8,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+
+	"github.com/otto-git/otto/internal/git"
 )
 
 var startDetachedCmd = func(cmd *exec.Cmd) error {
+	git.HideWindow(cmd)
 	return cmd.Start()
 }
 
@@ -157,6 +160,14 @@ func resolveIdeExecutableWithEnv(
 }
 
 func buildAuthHandshakeURL(agentID, targetDir, token string) string {
+	return buildAuthHandshakeURLWithBase(agentID, targetDir, token, "http://127.0.0.1:3000")
+}
+
+func buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL string) string {
+	cleanBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if cleanBase == "" {
+		cleanBase = "http://127.0.0.1:3000"
+	}
 	cleanDir := ""
 	if strings.TrimSpace(targetDir) != "" {
 		cleanDir = filepath.Clean(targetDir)
@@ -165,12 +176,17 @@ func buildAuthHandshakeURL(agentID, targetDir, token string) string {
 	q.Set("agentId", agentID)
 	q.Set("token", token)
 	q.Set("workspace", cleanDir)
-	return "http://localhost:3000/agents/authorize?" + q.Encode()
+	return cleanBase + "/agents/authorize?" + q.Encode()
 }
 
 // launchAgentHandshake dispatches the IDE URI and opens the authorization confirmation page.
 func launchAgentHandshake(agentID string, targetDir string, token string) string {
-	authUrl := buildAuthHandshakeURL(agentID, targetDir, token)
+	return launchAgentHandshakeWithBase(agentID, targetDir, token, "http://127.0.0.1:3000")
+}
+
+// launchAgentHandshakeWithBase dispatches the IDE URI using the active daemon base URL.
+func launchAgentHandshakeWithBase(agentID string, targetDir string, token string, baseURL string) string {
+	authUrl := buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL)
 	cleanDir := ""
 	if strings.TrimSpace(targetDir) != "" {
 		cleanDir = filepath.Clean(targetDir)
@@ -180,12 +196,15 @@ func launchAgentHandshake(agentID string, targetDir string, token string) string
 		if cleanDir != "" && cleanDir != "." && !hasShellMetacharacters(cleanDir) {
 			if fi, err := os.Stat(cleanDir); err == nil && fi.IsDir() {
 				if exe, ok := resolveIdeExecutable(agentID); ok {
-					_ = startDetachedCmd(exec.Command(exe, cleanDir))
+					ideCmd := exec.Command(exe, cleanDir)
+					git.HideWindow(ideCmd)
+					_ = startDetachedCmd(ideCmd)
 				}
 			}
 		}
 
 		if cmd, err := buildBrowserCommand(runtime.GOOS, authUrl); err == nil {
+			git.HideWindow(cmd)
 			_ = startDetachedCmd(cmd)
 		}
 	}()

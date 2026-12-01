@@ -33,14 +33,29 @@ class SseEvent {
   /// Handles named events ('workspace_changed', 'file_changed', 'git_diff')
   /// as well as generic messages with JSON payloads containing 'stagedAtomicStack' or 'type: state_updated'.
   bool get isWorkspaceUpdate {
-    if (event == 'workspace_changed' || event == 'file_changed' || event == 'git_diff') {
+    if (event == 'workspace_changed' ||
+        event == 'file_changed' ||
+        event == 'git_diff' ||
+        event == 'agent_connected' ||
+        event == 'agent_disconnected' ||
+        event == 'workspace_opened' ||
+        event == 'github_connected' ||
+        event == 'github_disconnected' ||
+        event == 'stack_pushed') {
       return true;
     }
     final json = parseJson();
+    final evType = json['type'] ?? json['event'];
     if (json.containsKey('stagedAtomicStack') ||
-        json['type'] == 'state_updated' ||
-        json['event'] == 'workspace_changed' ||
-        json['event'] == 'file_changed') {
+        evType == 'state_updated' ||
+        evType == 'workspace_changed' ||
+        evType == 'file_changed' ||
+        evType == 'agent_connected' ||
+        evType == 'agent_disconnected' ||
+        evType == 'workspace_opened' ||
+        evType == 'github_connected' ||
+        evType == 'github_disconnected' ||
+        evType == 'stack_pushed') {
       return true;
     }
     return false;

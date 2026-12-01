@@ -65,6 +65,7 @@ func (e *Executor) run(ctx context.Context, args ...string) (string, error) {
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = e.repoDir
+	HideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
