@@ -281,8 +281,15 @@ func ParseDiff(diffText string) *DiffReport {
 // e.g. "lib/features/auth/login.dart" -> "auth"
 // "internal/git/diff_parser.go" -> "git"
 // "docs/plans/stacked_prs.md" -> "plans"
+// ".github/workflows/ci.yml" -> "workflows"
 func ExtractModuleScope(path string) string {
-	clean := filepath.ToSlash(filepath.Clean(path))
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "core"
+	}
+
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	clean := filepath.ToSlash(filepath.Clean(normalized))
 	parts := strings.Split(clean, "/")
 
 	if len(parts) == 0 {
@@ -293,6 +300,8 @@ func ExtractModuleScope(path string) string {
 	if len(parts) == 1 {
 		base := parts[0]
 		switch {
+		case base == "" || base == ".":
+			return "core"
 		case base == "go.mod" || base == "go.sum":
 			return "deps"
 		case base == "pubspec.yaml" || base == "pubspec.lock":
@@ -305,31 +314,26 @@ func ExtractModuleScope(path string) string {
 			return "config"
 		default:
 			ext := filepath.Ext(base)
-			return strings.TrimPrefix(ext, ".")
+			if ext != "" {
+				return strings.TrimPrefix(ext, ".")
+			}
+			return strings.ToLower(base)
 		}
 	}
 
-	// Skip standard boilerplate folders to locate the functional domain
+	// Skip standard boilerplate/container folders to locate the functional domain.
 	skipDirs := map[string]bool{
 		"lib": true, "src": true, "internal": true, "pkg": true,
 		"packages": true, "features": true, "app": true, "modules": true,
 		"cmd": true, "test": true, "tests": true,
+		"docs": true, ".github": true,
 	}
 
-	for i, part := range parts[:len(parts)-1] {
+	for _, part := range parts[:len(parts)-1] {
 		lower := strings.ToLower(part)
 		if !skipDirs[lower] && lower != "." {
 			return lower
 		}
-		// If nested inside "features" or "packages" or "internal", next part is usually scope
-		if (lower == "features" || lower == "packages" || lower == "internal") && i+1 < len(parts)-1 {
-			return strings.ToLower(parts[i+1])
-		}
-	}
-
-	// If inside docs
-	if parts[0] == "docs" && len(parts) > 1 {
-		return parts[1]
 	}
 
 	// Fallback to parent directory of the file

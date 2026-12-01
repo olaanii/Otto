@@ -146,3 +146,50 @@ func TestRebaseGraph_PlanRebase(t *testing.T) {
 		t.Fatalf("expected 4 steps, got %d", len(steps))
 	}
 }
+
+func TestRebaseGraph_BaseBranchFallback(t *testing.T) {
+	graph := NewRebaseGraph("")
+	rootNode := &PRNode{
+		Branch: "feature/root",
+		// BaseBranch intentionally omitted to test fallback to "main"
+	}
+	childNode := &PRNode{
+		Branch:     "feature/child",
+		BaseBranch: "feature/root",
+	}
+	graph.AddNode(rootNode)
+	graph.AddNode(childNode)
+
+	if rootNode.BaseBranch != "main" {
+		t.Fatalf("expected root node BaseBranch fallback 'main', got %q", rootNode.BaseBranch)
+	}
+
+	steps, err := graph.PlanRebase()
+	if err != nil {
+		t.Fatalf("failed to plan rebase: %v", err)
+	}
+	if len(steps) != 4 {
+		t.Fatalf("expected 4 steps, got %d", len(steps))
+	}
+	if steps[0].Branch != "feature/root" || steps[0].OntoBranch != "main" {
+		t.Errorf("expected first rebase step onto 'main', got branch=%q onto=%q", steps[0].Branch, steps[0].OntoBranch)
+	}
+
+	// Also verify non-default base branch fallback via BuildEdges
+	developGraph := NewRebaseGraph("develop")
+	nodeNoBase := &PRNode{Branch: "feature/dev-1"}
+	developGraph.AddNode(nodeNoBase)
+	nodeNoBase.BaseBranch = "" // simulate post-insert empty base
+	developGraph.BuildEdges()
+
+	if nodeNoBase.BaseBranch != "develop" {
+		t.Errorf("expected BuildEdges to populate BaseBranch 'develop', got %q", nodeNoBase.BaseBranch)
+	}
+	devSteps, err := developGraph.PlanRebase()
+	if err != nil {
+		t.Fatalf("failed to plan develop rebase: %v", err)
+	}
+	if devSteps[0].OntoBranch != "develop" {
+		t.Errorf("expected step onto 'develop', got %q", devSteps[0].OntoBranch)
+	}
+}

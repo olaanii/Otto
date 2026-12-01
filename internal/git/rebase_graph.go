@@ -8,15 +8,15 @@ import (
 
 // PRNode represents a single branch/PR in a stacked PR dependency graph.
 type PRNode struct {
-	ID         string   `json:"id"`
-	Branch     string   `json:"branch"`
-	BaseBranch string   `json:"base_branch"`
-	Title      string   `json:"title"`
-	PRNumber   int      `json:"pr_number,omitempty"`
-	CommitSHA  string   `json:"commit_sha,omitempty"`
-	Status     string   `json:"status"` // "ready", "merged", "conflict", "draft"
-	DependsOn  []string `json:"depends_on"` // Parent branches
-	Children   []string `json:"children"`   // Child branches
+	ID           string   `json:"id"`
+	Branch       string   `json:"branch"`
+	BaseBranch   string   `json:"base_branch"`
+	Title        string   `json:"title"`
+	PRNumber     int      `json:"pr_number,omitempty"`
+	CommitSHA    string   `json:"commit_sha,omitempty"`
+	Status       string   `json:"status"`     // "ready", "merged", "conflict", "draft"
+	DependsOn    []string `json:"depends_on"` // Parent branches
+	Children     []string `json:"children"`   // Child branches
 	ChangedFiles []string `json:"changed_files,omitempty"`
 }
 
@@ -54,8 +54,19 @@ func NewRebaseGraph(baseBranch string) *RebaseGraph {
 	}
 }
 
+// baseBranch returns the configured default base branch, falling back to "main".
+func (g *RebaseGraph) baseBranch() string {
+	if g.base == "" {
+		return "main"
+	}
+	return g.base
+}
+
 // AddNode adds or updates a PR node in the graph.
 func (g *RebaseGraph) AddNode(node *PRNode) {
+	if node == nil || node.Branch == "" {
+		return
+	}
 	if node.DependsOn == nil {
 		node.DependsOn = make([]string, 0)
 	}
@@ -63,27 +74,37 @@ func (g *RebaseGraph) AddNode(node *PRNode) {
 		node.Children = make([]string, 0)
 	}
 	if node.BaseBranch == "" {
-		node.BaseBranch = g.base
+		node.BaseBranch = g.baseBranch()
 	}
 	g.nodes[node.Branch] = node
 }
 
 // BuildEdges populates DependsOn and Children based on BaseBranch relations.
 func (g *RebaseGraph) BuildEdges() {
-	// Clear existing derived edges
+	base := g.baseBranch()
+
+	// Clear existing derived edges and ensure empty bases fall back to default base.
 	for _, node := range g.nodes {
 		node.Children = make([]string, 0)
 		node.DependsOn = make([]string, 0)
+		if node.BaseBranch == "" {
+			node.BaseBranch = base
+		}
 	}
 
 	for branch, node := range g.nodes {
 		parent := node.BaseBranch
-		if parent != "" && parent != g.base {
+		if parent != "" && parent != base {
 			if parentNode, exists := g.nodes[parent]; exists {
 				node.DependsOn = append(node.DependsOn, parent)
 				parentNode.Children = append(parentNode.Children, branch)
 			}
 		}
+	}
+
+	for _, node := range g.nodes {
+		sort.Strings(node.DependsOn)
+		sort.Strings(node.Children)
 	}
 }
 
@@ -132,13 +153,14 @@ func (g *RebaseGraph) TopologicalSort() ([]*PRNode, error) {
 	}
 
 	if len(result) != len(g.nodes) {
-		// Identify cycle members
+		// Identify cycle members deterministically
 		var cycleMembers []string
 		for branch, deg := range inDegree {
 			if deg > 0 {
 				cycleMembers = append(cycleMembers, branch)
 			}
 		}
+		sort.Strings(cycleMembers)
 		return nil, fmt.Errorf("cycle detected in stacked PRs involving branches: %s", strings.Join(cycleMembers, ", "))
 	}
 
@@ -150,9 +172,10 @@ func (g *RebaseGraph) TopologicalSort() ([]*PRNode, error) {
 func (g *RebaseGraph) CalculateChain(branch string) ([]*PRNode, error) {
 	visited := make(map[string]bool)
 	var chain []*PRNode
+	base := g.baseBranch()
 
 	curr := branch
-	for curr != "" && curr != g.base {
+	for curr != "" && curr != base {
 		if visited[curr] {
 			return nil, fmt.Errorf("cycle detected in chain traversal for branch %q", branch)
 		}
@@ -228,10 +251,11 @@ func (g *RebaseGraph) PlanRebase() ([]RebaseStep, error) {
 	var steps []RebaseStep
 	stepNum := 1
 
+	base := g.baseBranch()
 	for _, node := range sorted {
 		parent := node.BaseBranch
 		if parent == "" {
-			parent = g.base
+			parent = base
 		}
 
 		steps = append(steps, RebaseStep{

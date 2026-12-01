@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -34,17 +35,19 @@ type Watcher struct {
 // Default ignored directories and filenames.
 var (
 	ignoredDirs = map[string]bool{
-		".git":        true,
+		".git":         true,
 		"node_modules": true,
-		"dist":        true,
-		".dart_tool":  true,
-		"build":       true,
-		".idea":       true,
-		".vscode":     true,
-		".gemini":     true,
-		".turbo":      true,
-		".next":       true,
-		"coverage":    true,
+		"dist":         true,
+		".dart_tool":   true,
+		"build":        true,
+		".worktrees":   true,
+		"ephemeral":    true,
+		".idea":        true,
+		".vscode":      true,
+		".gemini":      true,
+		".turbo":       true,
+		".next":        true,
+		"coverage":     true,
 	}
 
 	ignoredFiles = map[string]bool{
@@ -53,7 +56,7 @@ var (
 		"yarn.lock":         true,
 		"pubspec.lock":      true,
 		"go.sum":            true,
-		"Cargo.lock":        true,
+		"cargo.lock":        true,
 	}
 )
 
@@ -64,8 +67,9 @@ func NewWatcher(rootPath string) (*Watcher, error) {
 		return nil, err
 	}
 
+	cleanRoot := filepath.Clean(rootPath)
 	w := &Watcher{
-		rootPath:     rootPath,
+		rootPath:     cleanRoot,
 		fswatcher:    fsw,
 		debounceTime: 30 * time.Millisecond,
 		eventsChan:   make(chan WatchEvent, 100),
@@ -75,7 +79,7 @@ func NewWatcher(rootPath string) (*Watcher, error) {
 	}
 
 	// Add root and subdirectories recursively
-	if err := w.watchRecursive(rootPath); err != nil {
+	if err := w.watchRecursive(cleanRoot); err != nil {
 		_ = fsw.Close()
 		return nil, err
 	}
@@ -95,6 +99,23 @@ func (w *Watcher) Errors() <-chan error {
 	return w.errChan
 }
 
+// WatchedDirCount returns the number of directories currently tracked by the watcher.
+func (w *Watcher) WatchedDirCount() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.watchedDirs)
+}
+
+func (w *Watcher) isIgnoredPath(path string) bool {
+	target := path
+	if w.rootPath != "" {
+		if rel, err := filepath.Rel(w.rootPath, path); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			target = rel
+		}
+	}
+	return isIgnored(target, false)
+}
+
 // isIgnored checks whether a path should be skipped from watching.
 func isIgnored(path string, isDir bool) bool {
 	clean := filepath.ToSlash(filepath.Clean(path))
@@ -107,7 +128,7 @@ func isIgnored(path string, isDir bool) bool {
 	}
 
 	base := filepath.Base(clean)
-	if ignoredFiles[base] {
+	if ignoredFiles[strings.ToLower(base)] {
 		return true
 	}
 
@@ -123,37 +144,83 @@ func isIgnored(path string, isDir bool) bool {
 }
 
 func (w *Watcher) watchRecursive(root string) error {
-	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	cleanRoot := filepath.Clean(root)
+	return filepath.WalkDir(cleanRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // continue walk even if permission error on single file
 		}
 
 		if d.IsDir() {
+			cleanPath := filepath.Clean(path)
 			name := d.Name()
-			if ignoredDirs[strings.ToLower(name)] {
+			if cleanPath != w.rootPath && ignoredDirs[strings.ToLower(name)] {
 				return filepath.SkipDir
 			}
 
 			w.mu.Lock()
-			if !w.watchedDirs[path] {
-				if err := w.fswatcher.Add(path); err == nil {
-					w.watchedDirs[path] = true
+			if w.stopped {
+				w.mu.Unlock()
+				return filepath.SkipAll
+			}
+			alreadyWatched := w.watchedDirs[cleanPath]
+			w.mu.Unlock()
+
+			if !alreadyWatched {
+				if err := w.fswatcher.Add(cleanPath); err == nil {
+					w.mu.Lock()
+					if !w.stopped {
+						w.watchedDirs[cleanPath] = true
+					}
+					w.mu.Unlock()
 				}
 			}
-			w.mu.Unlock()
 		}
 		return nil
 	})
 }
 
+func (w *Watcher) pruneWatchedDir(targetPath string) {
+	cleanTarget := filepath.Clean(targetPath)
+	prefix := cleanTarget + string(filepath.Separator)
+	isWindows := runtime.GOOS == "windows"
+	if isWindows {
+		cleanTarget = strings.ToLower(cleanTarget)
+		prefix = strings.ToLower(prefix)
+	}
+
+	w.mu.Lock()
+	var toRemove []string
+	for dir := range w.watchedDirs {
+		cand := dir
+		if isWindows {
+			cand = strings.ToLower(dir)
+		}
+		if cand == cleanTarget || strings.HasPrefix(cand, prefix) {
+			toRemove = append(toRemove, dir)
+		}
+	}
+	for _, dir := range toRemove {
+		delete(w.watchedDirs, dir)
+	}
+	fsw := w.fswatcher
+	stopped := w.stopped
+	w.mu.Unlock()
+
+	if !stopped && fsw != nil {
+		for _, dir := range toRemove {
+			_ = fsw.Remove(dir)
+		}
+	}
+}
+
 // debounceLoop aggregates incoming filesystem events and flushes them after 30ms of silence.
 func (w *Watcher) debounceLoop() {
 	var (
-		timer      *time.Timer
-		timerCh    <-chan time.Time
-		pending    = make(map[string]bool)
-		pendingMu  sync.Mutex
-		lastOp     = "change"
+		timer     *time.Timer
+		timerCh   <-chan time.Time
+		pending   = make(map[string]bool)
+		pendingMu sync.Mutex
+		lastOp    = "change"
 	)
 
 	flush := func() {
@@ -204,8 +271,13 @@ func (w *Watcher) debounceLoop() {
 				return
 			}
 
-			if isIgnored(event.Name, false) {
+			if w.isIgnoredPath(event.Name) {
 				continue
+			}
+
+			// Prune removed or renamed directories (and descendants) before checking creates.
+			if event.Has(fsnotify.Remove) || event.Has(fsnotify.Rename) {
+				w.pruneWatchedDir(event.Name)
 			}
 
 			// If a new directory was created, add it to watch list

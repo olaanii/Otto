@@ -5,13 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 
-	"otto-daemon/internal/git"
+	"github.com/otto-git/otto/internal/git"
 )
 
 // SlicerGuardrails defines constraints for atomic commits.
 type SlicerGuardrails struct {
-	MaxLOCPerCommit   int `json:"max_loc_per_commit"`
-	MaxFilesPerCommit int `json:"max_files_per_commit"`
+	MaxLOCPerCommit   int  `json:"max_loc_per_commit"`
+	MaxFilesPerCommit int  `json:"max_files_per_commit"`
 	CoupleTests       bool `json:"couple_tests"`
 	IsolateDocs       bool `json:"isolate_docs"`
 }
@@ -70,23 +70,22 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 	}
 
 	var (
-		docFiles  []*git.FileDiff
-		testFiles = make(map[string]*git.FileDiff) // key: impl base or test path
-		implFiles []*git.FileDiff
+		docFiles       []*git.FileDiff
+		testFilesByKey = make(map[string][]*git.FileDiff)
+		allTestFiles   []*git.FileDiff
+		implFiles      []*git.FileDiff
 	)
 
 	// Step 1: Categorize files
 	for _, f := range report.Files {
-		path := f.NewPath
-		if path == "" {
-			path = f.OldPath
-		}
+		path := diffFilePath(f)
 
 		if s.guardrails.IsolateDocs && isDocPlan(path) {
 			docFiles = append(docFiles, f)
 		} else if isTestFile(path) {
 			implKey := getCorrespondingImplKey(path)
-			testFiles[implKey] = f
+			testFilesByKey[implKey] = append(testFilesByKey[implKey], f)
+			allTestFiles = append(allTestFiles, f)
 		} else {
 			implFiles = append(implFiles, f)
 		}
@@ -111,30 +110,27 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 	usedTestPaths := make(map[string]bool)
 
 	for _, impl := range implFiles {
-		path := impl.NewPath
-		if path == "" {
-			path = impl.OldPath
-		}
+		path := diffFilePath(impl)
 		implKey := getImplKey(path)
-		testFile, hasMatchingTest := testFiles[implKey]
+		scope := impl.Scope
+		if scope == "" {
+			scope = git.ExtractModuleScope(path)
+		}
+		intent := string(impl.Intent)
+		if intent == "" {
+			intent = "feat"
+		}
+
+		testFile, hasMatchingTest := pickMatchingTest(testFilesByKey[implKey], scope, usedTestPaths)
 
 		// Check if we can couple impl + test
 		canCouple := s.guardrails.CoupleTests &&
 			hasMatchingTest &&
-			!usedTestPaths[testFile.NewPath] &&
 			(impl.LOC+testFile.LOC) <= s.guardrails.MaxLOCPerCommit
 
 		if canCouple {
-			usedTestPaths[testFile.NewPath] = true
+			usedTestPaths[diffFilePath(testFile)] = true
 			coupledBatch := []*git.FileDiff{impl, testFile}
-			scope := impl.Scope
-			if scope == "" {
-				scope = git.ExtractModuleScope(path)
-			}
-			intent := string(impl.Intent)
-			if intent == "" {
-				intent = "feat"
-			}
 
 			summary := fmt.Sprintf("implement %s with tests", scope)
 			unit := s.createCommitUnit(unitIndex, intent, scope, summary, coupledBatch, currentBase)
@@ -145,19 +141,29 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 			// Single impl commit or chunked if > MaxLOC
 			chunks := s.splitFileDiff(impl)
 			for _, chunk := range chunks {
-				scope := chunk.Scope
-				intent := string(chunk.Intent)
-				summary := fmt.Sprintf("implement %s logic", scope)
-				unit := s.createCommitUnit(unitIndex, intent, scope, summary, []*git.FileDiff{chunk}, currentBase)
+				chunkScope := chunk.Scope
+				if chunkScope == "" {
+					chunkScope = scope
+				}
+				chunkIntent := string(chunk.Intent)
+				if chunkIntent == "" {
+					chunkIntent = intent
+				}
+				summary := fmt.Sprintf("implement %s logic", chunkScope)
+				unit := s.createCommitUnit(unitIndex, chunkIntent, chunkScope, summary, []*git.FileDiff{chunk}, currentBase)
 				units = append(units, unit)
 				currentBase = unit.BranchName
 				unitIndex++
 			}
 
 			// If test file exists but couldn't be coupled due to LOC, add it right after
-			if hasMatchingTest && !usedTestPaths[testFile.NewPath] {
-				usedTestPaths[testFile.NewPath] = true
+			if hasMatchingTest {
+				testPath := diffFilePath(testFile)
+				usedTestPaths[testPath] = true
 				testScope := testFile.Scope
+				if testScope == "" {
+					testScope = git.ExtractModuleScope(testPath)
+				}
 				testSummary := fmt.Sprintf("add unit tests for %s", testScope)
 				unit := s.createCommitUnit(unitIndex, "test", testScope, testSummary, []*git.FileDiff{testFile}, currentBase)
 				units = append(units, unit)
@@ -167,10 +173,15 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 		}
 	}
 
-	// Step 4: Any standalone tests remaining without matched impl
-	for _, testFile := range testFiles {
-		if !usedTestPaths[testFile.NewPath] {
+	// Step 4: Any standalone tests remaining without matched impl (in deterministic order)
+	for _, testFile := range allTestFiles {
+		testPath := diffFilePath(testFile)
+		if !usedTestPaths[testPath] {
+			usedTestPaths[testPath] = true
 			scope := testFile.Scope
+			if scope == "" {
+				scope = git.ExtractModuleScope(testPath)
+			}
 			summary := fmt.Sprintf("add test coverage for %s", scope)
 			unit := s.createCommitUnit(unitIndex, "test", scope, summary, []*git.FileDiff{testFile}, currentBase)
 			units = append(units, unit)
@@ -180,6 +191,37 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 	}
 
 	return units
+}
+
+func diffFilePath(f *git.FileDiff) string {
+	if f.NewPath != "" {
+		return f.NewPath
+	}
+	return f.OldPath
+}
+
+func pickMatchingTest(candidates []*git.FileDiff, implScope string, used map[string]bool) (*git.FileDiff, bool) {
+	var fallback *git.FileDiff
+	for _, candidate := range candidates {
+		path := diffFilePath(candidate)
+		if used[path] {
+			continue
+		}
+		candScope := candidate.Scope
+		if candScope == "" {
+			candScope = git.ExtractModuleScope(path)
+		}
+		if candScope == implScope {
+			return candidate, true
+		}
+		if fallback == nil {
+			fallback = candidate
+		}
+	}
+	if fallback != nil {
+		return fallback, true
+	}
+	return nil, false
 }
 
 func (s *ASTSlicer) batchFiles(files []*git.FileDiff) [][]*git.FileDiff {
@@ -217,13 +259,13 @@ func (s *ASTSlicer) splitFileDiff(fd *git.FileDiff) []*git.FileDiff {
 		hunkLOC := hunk.Additions + hunk.Deletions
 		if len(currentHunks) > 0 && currentLOC+hunkLOC > s.guardrails.MaxLOCPerCommit {
 			chunks = append(chunks, &git.FileDiff{
-				OldPath:   fd.OldPath,
-				NewPath:   fd.NewPath,
-				Status:    fd.Status,
-				Scope:     fd.Scope,
-				Intent:    fd.Intent,
-				LOC:       currentLOC,
-				Hunks:     currentHunks,
+				OldPath: fd.OldPath,
+				NewPath: fd.NewPath,
+				Status:  fd.Status,
+				Scope:   fd.Scope,
+				Intent:  fd.Intent,
+				LOC:     currentLOC,
+				Hunks:   currentHunks,
 			})
 			currentHunks = []git.Hunk{}
 			currentLOC = 0
@@ -234,13 +276,13 @@ func (s *ASTSlicer) splitFileDiff(fd *git.FileDiff) []*git.FileDiff {
 
 	if len(currentHunks) > 0 {
 		chunks = append(chunks, &git.FileDiff{
-			OldPath:   fd.OldPath,
-			NewPath:   fd.NewPath,
-			Status:    fd.Status,
-			Scope:     fd.Scope,
-			Intent:    fd.Intent,
-			LOC:       currentLOC,
-			Hunks:     currentHunks,
+			OldPath: fd.OldPath,
+			NewPath: fd.NewPath,
+			Status:  fd.Status,
+			Scope:   fd.Scope,
+			Intent:  fd.Intent,
+			LOC:     currentLOC,
+			Hunks:   currentHunks,
 		})
 	}
 
@@ -290,26 +332,26 @@ func (s *ASTSlicer) createCommitUnit(index int, commitType, scope, summary strin
 }
 
 func isDocPlan(path string) bool {
-	lower := strings.ToLower(path)
-	if strings.HasPrefix(lower, "docs/") ||
-		strings.Contains(lower, "plan") ||
-		strings.HasSuffix(lower, ".md") {
-		return true
-	}
-	return false
+	clean := strings.ReplaceAll(strings.ToLower(path), "\\", "/")
+	return strings.HasPrefix(clean, "docs/") ||
+		strings.Contains(clean, "/docs/") ||
+		strings.HasSuffix(clean, ".md")
 }
 
 func isTestFile(path string) bool {
-	lower := strings.ToLower(path)
-	return strings.Contains(lower, "_test.") ||
-		strings.Contains(lower, ".test.") ||
-		strings.Contains(lower, ".spec.") ||
-		strings.HasPrefix(lower, "test/") ||
-		strings.Contains(lower, "/test/")
+	clean := strings.ReplaceAll(strings.ToLower(path), "\\", "/")
+	return strings.Contains(clean, "_test.") ||
+		strings.Contains(clean, ".test.") ||
+		strings.Contains(clean, ".spec.") ||
+		strings.HasPrefix(clean, "test/") ||
+		strings.HasPrefix(clean, "tests/") ||
+		strings.Contains(clean, "/test/") ||
+		strings.Contains(clean, "/tests/")
 }
 
 func getCorrespondingImplKey(testPath string) string {
-	clean := filepath.ToSlash(filepath.Clean(testPath))
+	normalized := strings.ReplaceAll(testPath, "\\", "/")
+	clean := filepath.ToSlash(filepath.Clean(normalized))
 	clean = strings.TrimPrefix(clean, "test/")
 	clean = strings.TrimPrefix(clean, "tests/")
 
@@ -325,7 +367,8 @@ func getCorrespondingImplKey(testPath string) string {
 }
 
 func getImplKey(implPath string) string {
-	base := filepath.Base(implPath)
+	normalized := strings.ReplaceAll(implPath, "\\", "/")
+	base := filepath.Base(normalized)
 	ext := filepath.Ext(base)
 	return strings.TrimSuffix(base, ext)
 }

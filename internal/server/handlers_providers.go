@@ -4,7 +4,7 @@ import (
 	"net/http"
 	"time"
 
-	"otto-daemon/internal/llm"
+	"github.com/otto-git/otto/internal/llm"
 )
 
 // ProvidersResponse holds active and detected AI model providers.

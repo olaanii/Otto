@@ -1,15 +1,16 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
-	"otto-daemon/internal/git"
-	"otto-daemon/internal/llm"
-	"otto-daemon/internal/slicer"
+	"github.com/otto-git/otto/internal/git"
+	"github.com/otto-git/otto/internal/llm"
+	"github.com/otto-git/otto/internal/slicer"
 )
 
 // AIRefineRequest specifies parameters for AI-powered stack optimization.

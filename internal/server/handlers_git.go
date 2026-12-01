@@ -2,13 +2,15 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
-	"otto-daemon/internal/git"
-	"otto-daemon/internal/github"
-	"otto-daemon/internal/slicer"
+	"github.com/otto-git/otto/internal/git"
+	"github.com/otto-git/otto/internal/github"
+	"github.com/otto-git/otto/internal/slicer"
 )
 
 // AnalyzeRequest specifies parameters for diff and stack analysis.
@@ -122,7 +124,14 @@ func (s *Server) HandleGitRebase(w http.ResponseWriter, r *http.Request) {
 		BaseBranch string `json:"base_branch,omitempty"`
 		DryRun     bool   `json:"dry_run,omitempty"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	if s.gitExec == nil {
+		writeJSONError(w, http.StatusInternalServerError, "Git executor is not configured")
+		return
+	}
 
 	baseBranch := req.BaseBranch
 	if baseBranch == "" {
@@ -164,6 +173,17 @@ func (s *Server) HandleGitRebase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Guard live working tree edits before executing branch checkouts or rebases.
+	status, err := s.gitExec.Status(ctx)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to check working tree status before rebase: %v", err))
+		return
+	}
+	if !status.IsClean {
+		writeJSONError(w, http.StatusConflict, "Working tree has uncommitted changes; please commit or stash your uncommitted work before rebasing")
+		return
+	}
+
 	// Execute rebase steps
 	for _, step := range steps {
 		if step.Action == "rebase" {
@@ -200,7 +220,14 @@ func (s *Server) HandleGitPushStack(w http.ResponseWriter, r *http.Request) {
 		Draft     bool   `json:"draft,omitempty"`
 		CreatePRs bool   `json:"create_prs,omitempty"`
 	}
-	_ = json.NewDecoder(r.Body).Decode(&req)
+	if r.Body != nil {
+		_ = json.NewDecoder(r.Body).Decode(&req)
+	}
+
+	if s.gitExec == nil {
+		writeJSONError(w, http.StatusInternalServerError, "Git executor is not configured")
+		return
+	}
 
 	remote := req.Remote
 	if remote == "" {
@@ -226,15 +253,34 @@ func (s *Server) HandleGitPushStack(w http.ResponseWriter, r *http.Request) {
 
 	// Phase 1: Checkout branches, commit, push
 	for _, unit := range state.ActiveStack {
-		// Create or switch branch
-		_ = s.gitExec.Checkout(ctx, unit.BranchName, true)
+		// Create new branch or switch to existing branch without discarding checkout errors.
+		if err := s.gitExec.Checkout(ctx, unit.BranchName, true); err != nil {
+			if strings.Contains(strings.ToLower(err.Error()), "already exists") {
+				if switchErr := s.gitExec.Checkout(ctx, unit.BranchName, false); switchErr != nil {
+					statusCode := checkoutErrorStatus(switchErr)
+					writeJSONError(w, statusCode, fmt.Sprintf("Failed to checkout existing branch %s: %v", unit.BranchName, switchErr))
+					return
+				}
+			} else {
+				statusCode := checkoutErrorStatus(err)
+				writeJSONError(w, statusCode, fmt.Sprintf("Failed to checkout branch %s: %v", unit.BranchName, err))
+				return
+			}
+		}
 
-		// Commit scoped files
+		// Commit scoped files and distinguish clean nothing-to-commit states from real failures.
 		sha, commitErr := s.gitExec.Commit(ctx, unit.FullMessage, unit.Files)
 		if commitErr != nil {
-			// If already committed or clean, grab current SHA
-			currSHA, _ := s.gitExec.CurrentBranch(ctx)
-			sha = currSHA
+			if !isNothingToCommitError(commitErr) {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to commit changes for branch %s: %v", unit.BranchName, commitErr))
+				return
+			}
+			headSHA, shaErr := s.gitExec.HeadSHA(ctx)
+			if shaErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to resolve HEAD SHA for branch %s: %v", unit.BranchName, shaErr))
+				return
+			}
+			sha = headSHA
 		}
 
 		// Push with force-with-lease
@@ -274,8 +320,26 @@ func (s *Server) HandleGitPushStack(w http.ResponseWriter, r *http.Request) {
 	})
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"status":  "success",
-		"pushed":  results,
-		"total":   len(results),
+		"status": "success",
+		"pushed": results,
+		"total":  len(results),
 	})
+}
+
+func checkoutErrorStatus(err error) int {
+	lower := strings.ToLower(err.Error())
+	if strings.Contains(lower, "would be overwritten") || strings.Contains(lower, "conflict") || strings.Contains(lower, "unmerged") {
+		return http.StatusConflict
+	}
+	return http.StatusInternalServerError
+}
+
+func isNothingToCommitError(err error) bool {
+	if errors.Is(err, git.ErrNothingToCommit) {
+		return true
+	}
+	lower := strings.ToLower(err.Error())
+	return strings.Contains(lower, "nothing to commit") ||
+		strings.Contains(lower, "nothing added to commit") ||
+		strings.Contains(lower, "no changes added to commit")
 }

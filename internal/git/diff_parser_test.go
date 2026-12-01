@@ -102,10 +102,14 @@ func TestExtractModuleScope(t *testing.T) {
 		{"internal/git/executor.go", "git"},
 		{"packages/core/src/index.ts", "core"},
 		{"docs/plans/rebase.md", "plans"},
+		{"docs/plans/v2/stacked_prs.md", "plans"},
+		{"docs/architecture.md", "docs"},
+		{"docs\\plans\\windows_path.md", "plans"},
 		{"go.mod", "deps"},
 		{"pubspec.yaml", "deps"},
 		{"README.md", "docs"},
 		{".github/workflows/ci.yml", "workflows"},
+		{".github/dependabot.yml", ".github"},
 	}
 
 	for _, tt := range tests {

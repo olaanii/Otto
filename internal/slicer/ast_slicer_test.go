@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"otto-daemon/internal/git"
+	"github.com/otto-git/otto/internal/git"
 )
 
 func TestASTSlicer_GuardrailsAndCoupling(t *testing.T) {
@@ -13,25 +13,25 @@ func TestASTSlicer_GuardrailsAndCoupling(t *testing.T) {
 	report := &git.DiffReport{
 		Files: []*git.FileDiff{
 			{
-				NewPath:   "docs/plans/rebase.md",
-				Status:    git.FileStatusAdded,
-				LOC:       25,
-				Scope:     "plans",
-				Intent:    git.IntentDocs,
+				NewPath: "docs/plans/rebase.md",
+				Status:  git.FileStatusAdded,
+				LOC:     25,
+				Scope:   "plans",
+				Intent:  git.IntentDocs,
 			},
 			{
-				NewPath:   "lib/auth.dart",
-				Status:    git.FileStatusModified,
-				LOC:       30,
-				Scope:     "auth",
-				Intent:    git.IntentFeat,
+				NewPath: "lib/auth.dart",
+				Status:  git.FileStatusModified,
+				LOC:     30,
+				Scope:   "auth",
+				Intent:  git.IntentFeat,
 			},
 			{
-				NewPath:   "test/auth_test.dart",
-				Status:    git.FileStatusAdded,
-				LOC:       20,
-				Scope:     "auth",
-				Intent:    git.IntentTest,
+				NewPath: "test/auth_test.dart",
+				Status:  git.FileStatusAdded,
+				LOC:     20,
+				Scope:   "auth",
+				Intent:  git.IntentTest,
 			},
 		},
 	}
@@ -81,16 +81,16 @@ func TestASTSlicer_ExceedsMaxLOC_SeparatesImplAndTest(t *testing.T) {
 	report := &git.DiffReport{
 		Files: []*git.FileDiff{
 			{
-				NewPath:   "lib/analytics.dart",
-				LOC:       40,
-				Scope:     "analytics",
-				Intent:    git.IntentFeat,
+				NewPath: "lib/analytics.dart",
+				LOC:     40,
+				Scope:   "analytics",
+				Intent:  git.IntentFeat,
 			},
 			{
-				NewPath:   "test/analytics_test.dart",
-				LOC:       30, // 40 + 30 = 70 > 50 MaxLOC
-				Scope:     "analytics",
-				Intent:    git.IntentTest,
+				NewPath: "test/analytics_test.dart",
+				LOC:     30, // 40 + 30 = 70 > 50 MaxLOC
+				Scope:   "analytics",
+				Intent:  git.IntentTest,
 			},
 		},
 	}
@@ -133,6 +133,18 @@ func TestFormatHeader(t *testing.T) {
 			summary:  "documenting stacked PR architecture",
 			expected: "docs(plans): document stacked PR architecture",
 		},
+		{
+			typ:      "chore",
+			scope:    "ci",
+			summary:  "configuring release workflow.",
+			expected: "chore(ci): configure release workflow",
+		},
+		{
+			typ:      "feat",
+			scope:    "extremely_long_module_scope_name_that_forces_scope_drop_here",
+			summary:  "hardening git rebase validation",
+			expected: "feat: harden git rebase validation",
+		},
 	}
 
 	for _, tt := range tests {
@@ -143,5 +155,46 @@ func TestFormatHeader(t *testing.T) {
 		if len(actual) > 68 {
 			t.Errorf("header length %d exceeds max 68 chars: %s", len(actual), actual)
 		}
+	}
+}
+
+func TestASTSlicer_DoesNotIsolatePlannerCodeAsDocsAndKeepsSameBasenameTests(t *testing.T) {
+	slicer := NewASTSlicer(nil)
+
+	report := &git.DiffReport{
+		Files: []*git.FileDiff{
+			{
+				NewPath: "internal/git/rebase_planner.go",
+				Status:  git.FileStatusModified,
+				LOC:     20,
+				Scope:   "git",
+				Intent:  git.IntentFix,
+			},
+			{
+				NewPath: "internal/auth/handler_test.go",
+				Status:  git.FileStatusAdded,
+				LOC:     15,
+				Scope:   "auth",
+				Intent:  git.IntentTest,
+			},
+			{
+				NewPath: "internal/git/handler_test.go",
+				Status:  git.FileStatusAdded,
+				LOC:     15,
+				Scope:   "git",
+				Intent:  git.IntentTest,
+			},
+		},
+	}
+
+	units := slicer.SliceDiffReport(report, "main")
+	if len(units) != 3 {
+		t.Fatalf("expected 3 units (1 impl + 2 distinct tests), got %d", len(units))
+	}
+	if units[0].Type != "fix" || units[0].Scope != "git" {
+		t.Errorf("expected rebase_planner.go to stay fix(git), got %s(%s)", units[0].Type, units[0].Scope)
+	}
+	if units[1].Files[0] != "internal/auth/handler_test.go" || units[2].Files[0] != "internal/git/handler_test.go" {
+		t.Errorf("expected both same-basename test files preserved in order, got %v and %v", units[1].Files, units[2].Files)
 	}
 }

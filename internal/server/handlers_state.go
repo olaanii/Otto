@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"otto-daemon/internal/git"
-	"otto-daemon/internal/slicer"
+	"github.com/otto-git/otto/internal/git"
+	"github.com/otto-git/otto/internal/slicer"
 )
 
 // DaemonState holds comprehensive runtime state for Otto.

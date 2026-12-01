@@ -73,11 +73,18 @@ func (e *Executor) run(ctx context.Context, args ...string) (string, error) {
 	err := cmd.Run()
 	if err != nil {
 		stderrStr := strings.TrimSpace(stderr.String())
+		stdoutStr := strings.TrimSpace(stdout.String())
 		if ctx.Err() == context.DeadlineExceeded {
 			return "", fmt.Errorf("git %s timed out after %v", strings.Join(args, " "), e.defaultTimeout)
 		}
-		if stderrStr != "" {
-			return "", fmt.Errorf("git %s failed: %s: %w", strings.Join(args, " "), stderrStr, err)
+		detail := stderrStr
+		if detail == "" {
+			detail = stdoutStr
+		} else if stdoutStr != "" {
+			detail = stderrStr + "\n" + stdoutStr
+		}
+		if detail != "" {
+			return "", fmt.Errorf("git %s failed: %s: %w", strings.Join(args, " "), detail, err)
 		}
 		return "", fmt.Errorf("git %s failed: %w", strings.Join(args, " "), err)
 	}
@@ -85,54 +92,68 @@ func (e *Executor) run(ctx context.Context, args ...string) (string, error) {
 	return stdout.String(), nil
 }
 
-// Status inspects the repository status via git status --porcelain=v2 --branch.
+// Status inspects the repository status via git status --porcelain=v2 --branch -z.
 func (e *Executor) Status(ctx context.Context) (*RepoStatus, error) {
-	out, err := e.run(ctx, "status", "--porcelain=v2", "--branch")
+	out, err := e.run(ctx, "status", "--porcelain=v2", "--branch", "-z")
 	if err != nil {
 		return nil, fmt.Errorf("status query failed: %w", err)
 	}
 
+	return parseStatusPorcelainV2Z(out), nil
+}
+
+// parseStatusPorcelainV2Z parses NUL-delimited output from git status --porcelain=v2 --branch -z.
+func parseStatusPorcelainV2Z(out string) *RepoStatus {
 	status := &RepoStatus{
 		StagedFiles:    make([]string, 0),
 		UnstagedFiles:  make([]string, 0),
 		UntrackedFiles: make([]string, 0),
 	}
 
-	lines := strings.Split(out, "\n")
-	for _, rawLine := range lines {
-		line := strings.TrimSpace(rawLine)
-		if line == "" {
+	entries := strings.Split(out, "\x00")
+	for i := 0; i < len(entries); i++ {
+		entry := entries[i]
+		if entry == "" {
 			continue
 		}
 
-		if strings.HasPrefix(line, "# branch.head ") {
-			status.CurrentBranch = strings.TrimPrefix(line, "# branch.head ")
-		} else if strings.HasPrefix(line, "# branch.upstream ") {
-			status.Upstream = strings.TrimPrefix(line, "# branch.upstream ")
-		} else if strings.HasPrefix(line, "# branch.ab ") {
+		switch {
+		case strings.HasPrefix(entry, "# branch.head "):
+			status.CurrentBranch = strings.TrimPrefix(entry, "# branch.head ")
+		case strings.HasPrefix(entry, "# branch.upstream "):
+			status.Upstream = strings.TrimPrefix(entry, "# branch.upstream ")
+		case strings.HasPrefix(entry, "# branch.ab "):
 			// # branch.ab +1 -0
-			abParts := strings.Fields(strings.TrimPrefix(line, "# branch.ab "))
+			abParts := strings.Fields(strings.TrimPrefix(entry, "# branch.ab "))
 			if len(abParts) == 2 {
 				status.Ahead, _ = strconv.Atoi(strings.TrimPrefix(abParts[0], "+"))
 				status.Behind, _ = strconv.Atoi(strings.TrimPrefix(abParts[1], "-"))
 			}
-		} else if strings.HasPrefix(line, "1 ") || strings.HasPrefix(line, "2 ") {
-			// Ordinary or renamed changed entry
-			// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-			fields := strings.Fields(line)
-			if len(fields) >= 9 {
-				xy := fields[1]
-				path := fields[8]
-				if xy[0] != '.' {
-					status.StagedFiles = append(status.StagedFiles, path)
-				}
-				if xy[1] != '.' {
-					status.UnstagedFiles = append(status.UnstagedFiles, path)
-				}
+		case strings.HasPrefix(entry, "1 "):
+			// Ordinary changed entry: 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
+			fields := strings.SplitN(entry, " ", 9)
+			if len(fields) == 9 {
+				recordStatusPath(status, fields[1], fields[8])
 			}
-		} else if strings.HasPrefix(line, "? ") {
-			// Untracked
-			status.UntrackedFiles = append(status.UntrackedFiles, strings.TrimPrefix(line, "? "))
+		case strings.HasPrefix(entry, "2 "):
+			// Rename/copy entry: 2 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <X><score> <path>\x00<origPath>
+			fields := strings.SplitN(entry, " ", 10)
+			if len(fields) == 10 {
+				recordStatusPath(status, fields[1], fields[9])
+			}
+			// Always consume the trailing NUL-separated origPath entry.
+			if i+1 < len(entries) {
+				i++
+			}
+		case strings.HasPrefix(entry, "u "):
+			// Unmerged entry: u <XY> <sub> <m1> <m2> <m3> <mW> <h1> <h2> <h3> <path>
+			fields := strings.SplitN(entry, " ", 11)
+			if len(fields) == 11 {
+				recordStatusPath(status, fields[1], fields[10])
+			}
+		case strings.HasPrefix(entry, "? "):
+			// Untracked entry: ? <path>
+			status.UntrackedFiles = append(status.UntrackedFiles, strings.TrimPrefix(entry, "? "))
 		}
 	}
 
@@ -140,7 +161,19 @@ func (e *Executor) Status(ctx context.Context) (*RepoStatus, error) {
 		len(status.UnstagedFiles) == 0 &&
 		len(status.UntrackedFiles) == 0
 
-	return status, nil
+	return status
+}
+
+func recordStatusPath(status *RepoStatus, xy, path string) {
+	if path == "" || len(xy) < 2 {
+		return
+	}
+	if xy[0] != '.' {
+		status.StagedFiles = append(status.StagedFiles, path)
+	}
+	if xy[1] != '.' {
+		status.UnstagedFiles = append(status.UnstagedFiles, path)
+	}
 }
 
 // Diff produces a parsed DiffReport for staged or unstaged changes, or against a base ref.
@@ -178,15 +211,29 @@ func (e *Executor) Commit(ctx context.Context, message string, files []string) (
 	}
 
 	if _, err := e.run(ctx, "commit", "-m", message); err != nil {
+		if isNothingToCommitOutput(err.Error()) {
+			return "", fmt.Errorf("%w: %v", ErrNothingToCommit, err)
+		}
 		return "", fmt.Errorf("git commit failed: %w", err)
 	}
 
+	return e.HeadSHA(ctx)
+}
+
+// HeadSHA returns the commit SHA currently pointed to by HEAD.
+func (e *Executor) HeadSHA(ctx context.Context) (string, error) {
 	sha, err := e.run(ctx, "rev-parse", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("git rev-parse HEAD failed: %w", err)
 	}
-
 	return strings.TrimSpace(sha), nil
+}
+
+func isNothingToCommitOutput(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "nothing to commit") ||
+		strings.Contains(lower, "nothing added to commit") ||
+		strings.Contains(lower, "no changes added to commit")
 }
 
 // Checkout switches to the specified branch, optionally creating it.
@@ -356,3 +403,6 @@ func (e *Executor) IsGitRepo(ctx context.Context) bool {
 
 // ErrRebaseConflict is returned when git rebase encounters merge conflicts.
 var ErrRebaseConflict = errors.New("rebase conflict detected")
+
+// ErrNothingToCommit is returned when git commit finds no staged changes to commit.
+var ErrNothingToCommit = errors.New("nothing to commit")
