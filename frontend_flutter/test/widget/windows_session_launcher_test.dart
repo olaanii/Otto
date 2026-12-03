@@ -109,6 +109,7 @@ void main() {
     expect(find.text('Up to date'), findsOneWidget);
     await tester.tap(find.text('Slice'));
     expect(sliced?.name, 'otto_ui');
+    expect(find.byType(LauncherComposer), findsOneWidget);
   });
 
   testWidgets('LauncherComposer submits prompt and toggles Auto', (tester) async {

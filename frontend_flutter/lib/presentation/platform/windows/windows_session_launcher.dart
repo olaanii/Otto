@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'windows_launcher_composer.dart';
 
 /// Repository status row displayed in [WindowsSessionLauncher].
 class LauncherRepoStatus {
@@ -21,6 +22,12 @@ class WindowsSessionLauncher extends StatelessWidget {
   final ValueChanged<String> onSelectBranch;
   final ValueChanged<LauncherRepoStatus>? onSliceRepo;
   final VoidCallback onBrowseFolder;
+  final String activeModelName;
+  final List<String> availableModels;
+  final bool isAutoEnabled;
+  final ValueChanged<String>? onSubmitPrompt;
+  final ValueChanged<String>? onSelectModel;
+  final VoidCallback? onToggleAuto;
 
   const WindowsSessionLauncher({
     super.key,
@@ -33,6 +40,12 @@ class WindowsSessionLauncher extends StatelessWidget {
     required this.onSelectBranch,
     this.onSliceRepo,
     required this.onBrowseFolder,
+    this.activeModelName = 'Claude 3.5 Sonnet',
+    this.availableModels = const [],
+    this.isAutoEnabled = true,
+    this.onSubmitPrompt,
+    this.onSelectModel,
+    this.onToggleAuto,
   });
 
   @override
@@ -42,9 +55,25 @@ class WindowsSessionLauncher extends StatelessWidget {
       alignment: Alignment.center,
       child: SingleChildScrollView(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 32),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 380),
-          child: Column(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 380),
+            child: _selectorsAndRepos(),
+          ),
+          const SizedBox(height: 24),
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 600),
+            child: LauncherComposer(
+              activeModelName: activeModelName, availableModels: availableModels, isAutoEnabled: isAutoEnabled,
+              onBrowseFolder: onBrowseFolder, onSubmitPrompt: onSubmitPrompt, onSelectModel: onSelectModel, onToggleAuto: onToggleAuto,
+            ),
+          ),
+        ]),
+      ),
+    );
+  }
+
+  Widget _selectorsAndRepos() => Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -73,11 +102,7 @@ class WindowsSessionLauncher extends StatelessWidget {
               const SizedBox(height: 12),
               if (readyRepos.isEmpty) _emptyRepoRow() else for (final r in readyRepos) _repoRow(r),
             ],
-          ),
-        ),
-      ),
-    );
-  }
+          );
 
   Widget _emptyRepoRow() => Container(
         height: 52, padding: const EdgeInsets.symmetric(horizontal: 16),
