@@ -93,4 +93,20 @@ void main() {
     await tester.tap(find.text('main'));
     expect(branch, 'main');
   });
+
+  testWidgets('WindowsSessionLauncher renders Ready to slice rows and Slice action', (tester) async {
+    LauncherRepoStatus? sliced;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WindowsSessionLauncher(
+      readyRepos: const [
+        LauncherRepoStatus(name: 'otto_ui', path: '/otto', changeCount: 4, additions: 52, deletions: 9),
+        LauncherRepoStatus(name: 'tally', path: '/tally'),
+      ],
+      onSelectRepo: (_) {}, onSelectBranch: (_) {}, onSliceRepo: (r) => sliced = r, onBrowseFolder: () {},
+    ))));
+    expect(find.text('Ready to slice'), findsOneWidget);
+    expect(find.text('4 changes · +52 −9'), findsOneWidget);
+    expect(find.text('Up to date'), findsOneWidget);
+    await tester.tap(find.text('Slice'));
+    expect(sliced?.name, 'otto_ui');
+  });
 }

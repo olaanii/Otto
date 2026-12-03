@@ -1,13 +1,25 @@
 import 'package:flutter/material.dart';
 
+/// Repository status row displayed in [WindowsSessionLauncher].
+class LauncherRepoStatus {
+  final String name;
+  final String path;
+  final int changeCount;
+  final int additions;
+  final int deletions;
+  const LauncherRepoStatus({required this.name, required this.path, this.changeCount = 0, this.additions = 0, this.deletions = 0});
+}
+
 /// Main canvas for Figma node 210:422 ("3 · Session launcher — Claude Code pattern").
 class WindowsSessionLauncher extends StatelessWidget {
   final String? selectedRepo;
   final String? selectedBranch;
   final List<String> recentRepos;
   final List<String> branches;
+  final List<LauncherRepoStatus> readyRepos;
   final ValueChanged<String> onSelectRepo;
   final ValueChanged<String> onSelectBranch;
+  final ValueChanged<LauncherRepoStatus>? onSliceRepo;
   final VoidCallback onBrowseFolder;
 
   const WindowsSessionLauncher({
@@ -16,8 +28,10 @@ class WindowsSessionLauncher extends StatelessWidget {
     this.selectedBranch,
     this.recentRepos = const [],
     this.branches = const ['main', 'master', 'develop'],
+    this.readyRepos = const [],
     required this.onSelectRepo,
     required this.onSelectBranch,
+    this.onSliceRepo,
     required this.onBrowseFolder,
   });
 
@@ -54,12 +68,42 @@ class WindowsSessionLauncher extends StatelessWidget {
                 items: [for (final b in branches) PopupMenuItem(value: b, child: Text(b, style: const TextStyle(fontSize: 12)))],
                 onSelected: onSelectBranch,
               ),
+              const SizedBox(height: 42),
+              const Text('Ready to slice', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 12, fontWeight: FontWeight.w500)),
+              const SizedBox(height: 12),
+              if (readyRepos.isEmpty) _emptyRepoRow() else for (final r in readyRepos) _repoRow(r),
             ],
           ),
         ),
       ),
     );
   }
+
+  Widget _emptyRepoRow() => Container(
+        height: 52, padding: const EdgeInsets.symmetric(horizontal: 16),
+        decoration: BoxDecoration(color: const Color(0xFF2F2F2F), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFF3A3A3A))),
+        child: Row(children: [const Icon(Icons.folder_outlined, size: 16, color: Color(0xFFB3B3B3)), const SizedBox(width: 10), const Expanded(child: Text('Open a repository folder', style: TextStyle(color: Color(0xFFB3B3B3), fontSize: 12))), _pillButton('Browse', onBrowseFolder)]),
+      );
+
+  Widget _repoRow(LauncherRepoStatus r) {
+    final sub = r.changeCount > 0 ? '${r.changeCount} changes · +${r.additions} −${r.deletions}' : 'Up to date';
+    return Container(
+      height: 52, margin: const EdgeInsets.only(bottom: 4), padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(color: const Color(0xFF2F2F2F), borderRadius: BorderRadius.circular(10), border: Border.all(color: const Color(0xFF3A3A3A))),
+      child: Row(children: [
+        const Icon(Icons.folder_outlined, size: 16, color: Color(0xFFB3B3B3)),
+        const SizedBox(width: 10),
+        Expanded(child: Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [Text(r.name, style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500), overflow: TextOverflow.ellipsis), Text(sub, style: const TextStyle(color: Color(0xFFB3B3B3), fontSize: 11), overflow: TextOverflow.ellipsis)])),
+        const SizedBox(width: 8),
+        r.changeCount > 0 ? _pillButton('Slice', () => onSliceRepo?.call(r)) : const Icon(Icons.check_rounded, size: 16, color: Color(0xFF6CCB5F)),
+      ]),
+    );
+  }
+
+  Widget _pillButton(String label, VoidCallback onTap) => InkWell(
+        onTap: onTap, borderRadius: BorderRadius.circular(6),
+        child: Container(width: 64, height: 28, decoration: BoxDecoration(color: const Color(0xFF3A3A3A), borderRadius: BorderRadius.circular(6)), alignment: Alignment.center, child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w500))),
+      );
 
   Widget _selectorCard({required String label, required Widget trailing, required List<PopupMenuEntry<String>> items, required ValueChanged<String> onSelected}) => PopupMenuButton<String>(
         tooltip: label, color: const Color(0xFF2B2B2B), onSelected: onSelected, itemBuilder: (_) => items,
