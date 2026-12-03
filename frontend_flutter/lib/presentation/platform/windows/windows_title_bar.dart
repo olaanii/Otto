@@ -20,6 +20,9 @@ class WindowsTitleBar extends StatefulWidget implements PreferredSizeWidget {
   final VoidCallback? onCommandSearch;
   final VoidCallback? onToggleSidebar;
   final String? userInitials;
+  final bool isSessionLauncher;
+  final ValueChanged<bool>? onModeChanged;
+  final String? sessionTitle;
 
   const WindowsTitleBar({
     super.key,
@@ -34,6 +37,9 @@ class WindowsTitleBar extends StatefulWidget implements PreferredSizeWidget {
     this.onCommandSearch,
     this.onToggleSidebar,
     this.userInitials = 'OS',
+    this.isSessionLauncher = false,
+    this.onModeChanged,
+    this.sessionTitle,
   });
 
   @override
@@ -146,6 +152,21 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 const SizedBox(width: 6),
               ],
 
+              if (widget.isSessionLauncher) ...[
+                PopupMenuButton<String>(
+                  tooltip: 'Menu',
+                  offset: const Offset(0, 26),
+                  color: const Color(0xFF2B2B2B),
+                  itemBuilder: (_) => [
+                    PopupMenuItem(value: 'open', onTap: widget.onOpenRepository, child: const Text('Open Repository...', style: TextStyle(fontSize: 12))),
+                    if (widget.onModeChanged != null)
+                      PopupMenuItem(value: 'studio', onTap: () => widget.onModeChanged!(false), child: const Text('Switch to Studio Workspace', style: TextStyle(fontSize: 12))),
+                  ],
+                  child: const Padding(padding: EdgeInsets.symmetric(horizontal: 6), child: Icon(Icons.menu_rounded, size: 16, color: Color(0xFFCCCCCC))),
+                ),
+                TitleNavArrow(icon: Icons.view_sidebar_outlined, onPressed: widget.onToggleSidebar, tooltip: 'Toggle Sidebar'),
+              ],
+
               TitleNavArrow(
                 icon: Icons.chevron_left_rounded,
                 onPressed: widget.onBack,
@@ -157,7 +178,17 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 tooltip: 'Forward',
               ),
 
-              if (!isNarrow) ...[
+              if (widget.onModeChanged != null) ...[
+                const SizedBox(width: 10),
+                TitleModeSwitch(isSessionLauncher: widget.isSessionLauncher, onChanged: widget.onModeChanged!),
+              ],
+
+              if (widget.isSessionLauncher) ...[
+                const SizedBox(width: 16),
+                Flexible(
+                  child: Text(widget.sessionTitle ?? 'New stack session', style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 12), overflow: TextOverflow.ellipsis),
+                ),
+              ] else if (!isNarrow) ...[
                 const SizedBox(width: 6),
                 TitleMenuButton(
                   title: 'File',
@@ -204,7 +235,7 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
               ),
 
               // Centered Command Search Box (Figma node 211:273)
-              if (!isVeryNarrow)
+              if (!widget.isSessionLauncher && !isVeryNarrow)
                 ConstrainedBox(
                   constraints: const BoxConstraints(maxWidth: 380, minWidth: 120),
                   child: CommandSearchPill(onTap: widget.onCommandSearch),
@@ -220,7 +251,12 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 ),
               ),
 
-              if (widget.onToggleSidebar != null)
+              if (widget.isSessionLauncher)
+                Padding(
+                  padding: const EdgeInsets.only(right: 6.0),
+                  child: TitleNavArrow(icon: Icons.terminal_rounded, onPressed: widget.onCommandSearch, tooltip: 'Command Palette'),
+                ),
+              if (!widget.isSessionLauncher && widget.onToggleSidebar != null)
                 TitleNavArrow(
                   icon: Icons.view_sidebar_outlined,
                   onPressed: widget.onToggleSidebar,
@@ -228,6 +264,7 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 ),
 
           // Identity Avatar (Figma node 209:211)
+          if (!widget.isSessionLauncher)
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 8.0),
             child: Container(
