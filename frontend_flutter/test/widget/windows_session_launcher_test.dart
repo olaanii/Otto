@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar_widgets.dart';
 
@@ -33,5 +34,19 @@ void main() {
     expect(find.byTooltip('Command Palette'), findsOneWidget);
     await tester.tap(find.byTooltip('Toggle Sidebar'));
     expect(toggledSidebar, isTrue);
+  });
+
+  testWidgets('WindowsSessionSidebar renders nav actions and footer', (tester) async {
+    bool openedSettings = false;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WindowsSessionSidebar(userName: 'olani', onNewSession: () {}, onOpenRules: () {}, onOpenSettings: () => openedSettings = true),
+      ),
+    ));
+    expect(find.text('New'), findsOneWidget);
+    expect(find.text('Slicing rules'), findsOneWidget);
+    expect(find.textContaining('olani'), findsOneWidget);
+    await tester.tap(find.byTooltip('Settings'));
+    expect(openedSettings, isTrue);
   });
 }
