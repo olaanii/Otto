@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_session_launcher.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar_widgets.dart';
@@ -78,5 +79,18 @@ void main() {
     await tester.pump();
     expect(find.text('DAG model'), findsNothing);
     expect(find.text('Rebase onto main'), findsOneWidget);
+  });
+
+  testWidgets('WindowsSessionLauncher selects repository and base branch', (tester) async {
+    String? branch;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WindowsSessionLauncher(
+      recentRepos: const ['otto'], onSelectRepo: (_) {}, onSelectBranch: (b) => branch = b, onBrowseFolder: () {},
+    ))));
+    expect(find.text('Choose repository'), findsOneWidget);
+    expect(find.text('Needed to start'), findsOneWidget);
+    await tester.tap(find.text('Choose base branch'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('main'));
+    expect(branch, 'main');
   });
 }
