@@ -49,4 +49,28 @@ void main() {
     await tester.tap(find.byTooltip('Settings'));
     expect(openedSettings, isTrue);
   });
+
+  testWidgets('WindowsSessionSidebar groups and selects sessions', (tester) async {
+    LauncherSessionItem? selected;
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WindowsSessionSidebar(
+          userName: 'olani',
+          sessions: const [
+            LauncherSessionItem(id: 's1', title: 'DAG model', subtitle: 'otto · feat/dag-model', isRunning: true),
+            LauncherSessionItem(id: 's2', title: 'Rebase onto main', subtitle: 'tally · main', group: 'Yesterday', timeLabel: '1d'),
+          ],
+          onSelectSession: (s) => selected = s,
+          onNewSession: () {},
+          onOpenRules: () {},
+          onOpenSettings: () {},
+        ),
+      ),
+    ));
+    expect(find.text('Sessions'), findsOneWidget);
+    expect(find.text('Today'), findsOneWidget);
+    expect(find.text('Yesterday'), findsOneWidget);
+    await tester.tap(find.text('DAG model'));
+    expect(selected?.id, 's1');
+  });
 }
