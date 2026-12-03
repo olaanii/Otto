@@ -30,7 +30,9 @@ import 'windows_title_bar.dart';
 /// Segoe UI Variable typography, CommandBar, NavigationView, ContentDialogs),
 /// integrating diff viewing, stacked PR tree, rebase playground, and agent swimlanes.
 class WindowsShellScreen extends ConsumerStatefulWidget {
-  const WindowsShellScreen({super.key});
+  final bool initialSessionLauncher;
+
+  const WindowsShellScreen({super.key, this.initialSessionLauncher = false});
 
   @override
   ConsumerState<WindowsShellScreen> createState() => _WindowsShellScreenState();
@@ -40,6 +42,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   int _selectedTabIndex = 0;
   bool _isAutoPilot = false;
   String _searchFilter = '';
+  late bool _isSessionLauncher = widget.initialSessionLauncher;
+  bool _isLauncherSidebarOpen = true;
+  String? _selectedSessionId;
+  String? _selectedBaseBranch;
 
   // Figma Windows 11 Flow States
   int _stackedPrSubView = 0; // 0 = Stacked PRs (Figma 90:633), 1 = Working changes (Figma 90:707), 2 = Sync and recovery (Figma 90:969)
@@ -511,10 +517,14 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           children: [
             Column(
               children: [
-                // 1. Windows 11 Titlebar (Figma node 211:249)
+                // 1. Windows 11 Titlebar (Figma node 211:249 / 210:422)
                 WindowsTitleBar(
                   title: 'Otto',
                   subtitle: 'Windows 11 Fluent Workspace • ${workspace.repositoryName.isNotEmpty ? "${workspace.repositoryName} • " : ""}${workspace.currentBranch}',
+                  isSessionLauncher: _isSessionLauncher,
+                  onModeChanged: (v) => setState(() => _isSessionLauncher = v),
+                  onToggleSidebar: () => setState(() => _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
+                  sessionTitle: _selectedSessionId == null ? 'New stack session' : workspace.stackGraph.commits.where((c) => c.id == _selectedSessionId).firstOrNull?.summary,
                   onOpenRepository: _handleOpenRepository,
                   onCommandSearch: () => ref.read(hotkeyHudProvider.notifier).toggleHud(),
                   onBack: () {
