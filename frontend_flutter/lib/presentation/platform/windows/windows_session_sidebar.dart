@@ -47,11 +47,9 @@ class WindowsSessionSidebar extends StatelessWidget {
         children: [
           const SizedBox(height: 15),
           _navItem(Icons.add_rounded, 'New', active: selectedSessionId == null, onTap: onNewSession),
-          _navItem(Icons.search_rounded, 'Search', onTap: () => onMoreAction?.call('search')),
           _navItem(Icons.layers_outlined, 'Slicing rules', onTap: onOpenRules),
           _navItem(Icons.more_horiz_rounded, 'More', onTap: () => onMoreAction?.call('more')),
-          const Padding(padding: EdgeInsets.fromLTRB(15, 18, 15, 6), child: Text('Sessions', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 12, fontWeight: FontWeight.w500))),
-          Expanded(child: _buildSessionList(sessions)),
+          Expanded(child: _SessionsSection(sessions: sessions, selectedSessionId: selectedSessionId, onSelectSession: onSelectSession, buildTile: _sessionTile)),
           Container(
             height: 48,
             padding: const EdgeInsets.symmetric(horizontal: 13),
@@ -70,17 +68,6 @@ class WindowsSessionSidebar extends StatelessWidget {
         ],
       ),
     );
-  }
-
-  Widget _buildSessionList(List<LauncherSessionItem> items) {
-    if (items.isEmpty) return const Padding(padding: EdgeInsets.symmetric(horizontal: 15, vertical: 8), child: Text('No stack sessions yet', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 11)));
-    final groups = items.map((s) => s.group).toSet().toList();
-    return ListView(padding: EdgeInsets.zero, children: [
-      for (final g in groups) ...[
-        Padding(padding: const EdgeInsets.fromLTRB(15, 8, 15, 6), child: Text(g, style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 11))),
-        for (final s in items.where((i) => i.group == g)) _sessionTile(s),
-      ],
-    ]);
   }
 
   Widget _sessionTile(LauncherSessionItem s) {
@@ -111,4 +98,41 @@ class WindowsSessionSidebar extends StatelessWidget {
           child: Row(children: [Icon(icon, size: 16, color: active ? Colors.white : const Color(0xFFB3B3B3)), const SizedBox(width: 12), Text(label, style: TextStyle(color: active ? Colors.white : const Color(0xFFB3B3B3), fontSize: 13, fontWeight: active ? FontWeight.w500 : FontWeight.w400))]),
         )),
       );
+}
+
+class _SessionsSection extends StatefulWidget {
+  final List<LauncherSessionItem> sessions;
+  final String? selectedSessionId;
+  final ValueChanged<LauncherSessionItem>? onSelectSession;
+  final Widget Function(LauncherSessionItem) buildTile;
+  const _SessionsSection({required this.sessions, required this.selectedSessionId, required this.onSelectSession, required this.buildTile});
+  @override
+  State<_SessionsSection> createState() => _SessionsSectionState();
+}
+
+class _SessionsSectionState extends State<_SessionsSection> {
+  bool _searching = false;
+  String _query = '';
+
+  @override
+  Widget build(BuildContext context) {
+    final items = _query.isEmpty ? widget.sessions : widget.sessions.where((s) => '${s.title} ${s.subtitle}'.toLowerCase().contains(_query.toLowerCase())).toList();
+    final groups = items.map((s) => s.group).toSet().toList();
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Padding(padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 1), child: InkWell(
+        onTap: () => setState(() { _searching = !_searching; if (!_searching) _query = ''; }),
+        borderRadius: BorderRadius.circular(8),
+        child: Container(height: 32, padding: const EdgeInsets.symmetric(horizontal: 12), decoration: BoxDecoration(color: _searching ? const Color(0xFF2B2B2B) : Colors.transparent, borderRadius: BorderRadius.circular(8)),
+          child: Row(children: [Icon(Icons.search_rounded, size: 16, color: _searching ? Colors.white : const Color(0xFFB3B3B3)), const SizedBox(width: 12), Text('Search', style: TextStyle(color: _searching ? Colors.white : const Color(0xFFB3B3B3), fontSize: 13))])),
+      )),
+      if (_searching) Padding(padding: const EdgeInsets.fromLTRB(12, 4, 12, 4), child: TextField(
+        autofocus: true, onChanged: (v) => setState(() => _query = v), style: const TextStyle(color: Colors.white, fontSize: 12),
+        decoration: InputDecoration(hintText: 'Filter sessions...', hintStyle: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 12), isDense: true, filled: true, fillColor: const Color(0xFF2B2B2B), contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8), border: OutlineInputBorder(borderRadius: BorderRadius.circular(6), borderSide: const BorderSide(color: Color(0xFF3A3A3A)))),
+      )),
+      const Padding(padding: EdgeInsets.fromLTRB(15, 14, 15, 6), child: Text('Sessions', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 12, fontWeight: FontWeight.w500))),
+      Expanded(child: items.isEmpty ? const Padding(padding: EdgeInsets.symmetric(horizontal: 15, vertical: 8), child: Text('No stack sessions yet', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 11))) : ListView(padding: EdgeInsets.zero, children: [
+        for (final g in groups) ...[Padding(padding: const EdgeInsets.fromLTRB(15, 8, 15, 6), child: Text(g, style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 11))), for (final s in items.where((i) => i.group == g)) widget.buildTile(s)],
+      ])),
+    ]);
+  }
 }

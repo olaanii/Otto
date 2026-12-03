@@ -72,5 +72,11 @@ void main() {
     expect(find.text('Yesterday'), findsOneWidget);
     await tester.tap(find.text('DAG model'));
     expect(selected?.id, 's1');
+    await tester.tap(find.text('Search'));
+    await tester.pump();
+    await tester.enterText(find.byType(TextField), 'Rebase');
+    await tester.pump();
+    expect(find.text('DAG model'), findsNothing);
+    expect(find.text('Rebase onto main'), findsOneWidget);
   });
 }
