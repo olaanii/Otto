@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_launcher_composer.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_launcher.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
@@ -108,5 +109,19 @@ void main() {
     expect(find.text('Up to date'), findsOneWidget);
     await tester.tap(find.text('Slice'));
     expect(sliced?.name, 'otto_ui');
+  });
+
+  testWidgets('LauncherComposer submits prompt and toggles Auto', (tester) async {
+    String? prompt;
+    bool autoToggled = false;
+    await tester.pumpWidget(MaterialApp(home: Scaffold(body: LauncherComposer(
+      activeModelName: 'Claude 3.5 Sonnet', availableModels: const [], isAutoEnabled: true,
+      onBrowseFolder: () {}, onSubmitPrompt: (p) => prompt = p, onToggleAuto: () => autoToggled = true,
+    ))));
+    await tester.enterText(find.byType(TextField), 'slice auth changes');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    expect(prompt, 'slice auth changes');
+    await tester.tap(find.text('Auto'));
+    expect(autoToggled, isTrue);
   });
 }
