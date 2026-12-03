@@ -60,7 +60,7 @@ class _LauncherComposerState extends State<LauncherComposer> {
             InkWell(onTap: widget.onBrowseFolder, child: const Row(children: [Icon(Icons.folder_outlined, size: 14, color: Color(0xFFB3B3B3)), SizedBox(width: 6), Text('Choose folder', style: TextStyle(color: Colors.white, fontSize: 12))])),
           ]),
           Row(mainAxisSize: MainAxisSize.min, children: [
-            PopupMenuButton<String>(color: const Color(0xFF2B2B2B), onSelected: widget.onSelectModel, itemBuilder: (_) => [for (final m in widget.availableModels) PopupMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 12)))], child: Text(widget.activeModelName, style: const TextStyle(color: Colors.white, fontSize: 12))),
+            Flexible(child: PopupMenuButton<String>(color: const Color(0xFF2B2B2B), onSelected: widget.onSelectModel, itemBuilder: (_) => [for (final m in widget.availableModels) PopupMenuItem(value: m, child: Text(m, style: const TextStyle(fontSize: 12)))], child: Text(widget.activeModelName, style: const TextStyle(color: Colors.white, fontSize: 12), overflow: TextOverflow.ellipsis, maxLines: 1))),
             const SizedBox(width: 10),
             const Text('High', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 12)),
             const SizedBox(width: 10),

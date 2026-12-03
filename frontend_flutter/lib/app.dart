@@ -24,7 +24,7 @@ class OttoApp extends ConsumerWidget {
         '/hud': (_) => const HudOverlayWindow(),
         '/sign-in': (_) => const ClerkSignInScreen(),
       },
-      home: const WindowsShellScreen(),
+      home: const WindowsShellScreen(initialSessionLauncher: true),
     );
   }
 }

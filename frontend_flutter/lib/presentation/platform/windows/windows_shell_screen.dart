@@ -23,6 +23,8 @@ import 'windows_command_bar.dart';
 import 'windows_content_dialog.dart';
 import 'windows_fluent_theme.dart';
 import 'windows_navigation_view.dart';
+import 'windows_session_launcher.dart';
+import 'windows_session_sidebar.dart';
 import 'windows_title_bar.dart';
 
 /// Complete Windows 11 Fluent Desktop Workspace screen.
@@ -538,9 +540,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       : 'OS',
                 ),
 
-                // 2. Main Navigation Rail + Workspace Canvas
+                // 2. Main Navigation Rail + Workspace Canvas (or Session Launcher)
                 Expanded(
-                  child: Row(
+                  child: _isSessionLauncher
+                      ? _buildSessionLauncherBody(workspace, llmState, authState)
+                      : Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Left: Fluent NavigationView
@@ -725,6 +729,52 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         ),
       ),
     );
+  }
+
+  Widget _buildSessionLauncherBody(WorkspaceState workspace, LlmSelectorState llmState, AuthState authState) {
+    final user = (authState.session?.fullName.isNotEmpty ?? false) ? authState.session!.fullName : (workspace.githubUser ?? 'Local user');
+    final sessions = [
+      for (final c in workspace.stackGraph.commits)
+        LauncherSessionItem(id: c.id, title: c.summary, subtitle: '${workspace.repositoryName} · ${c.branchName}', isRunning: llmState.isRefining && _selectedSessionId == c.id, timeLabel: c.isPushed ? 'Pushed' : 'Local'),
+    ];
+    final adds = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.additions);
+    final dels = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.deletions);
+    final seen = <String>{};
+    final readyRepos = <LauncherRepoStatus>[
+      if (workspace.repositoryPath.isNotEmpty && seen.add(workspace.repositoryPath))
+        LauncherRepoStatus(name: workspace.repositoryName, path: workspace.repositoryPath, changeCount: workspace.uncommittedDiffs.length, additions: adds, deletions: dels),
+      for (final p in workspace.recentWorkspaces)
+        if (seen.add(p)) LauncherRepoStatus(name: p.split(RegExp(r'[\\/]')).lastWhere((s) => s.isNotEmpty, orElse: () => p), path: p),
+    ];
+    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (_isLauncherSidebarOpen)
+        WindowsSessionSidebar(
+          userName: user, selectedSessionId: _selectedSessionId, sessions: sessions,
+          onNewSession: () => setState(() { _selectedSessionId = null; _selectedBaseBranch = null; }),
+          onSelectSession: (s) { setState(() { _selectedSessionId = s.id; _isSessionLauncher = false; _selectedTabIndex = 0; }); ref.read(workspaceProvider.notifier).selectCommit(s.id); },
+          onOpenRules: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+          onOpenSettings: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+          onAccountTap: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+          onMoreAction: (a) { if (a == 'more') _handleOpenRepository(); },
+        ),
+      Expanded(child: WindowsSessionLauncher(
+        selectedRepo: workspace.repositoryPath.isNotEmpty ? workspace.repositoryName : null,
+        selectedBranch: _selectedBaseBranch,
+        recentRepos: workspace.recentWorkspaces,
+        branches: {workspace.currentBranch, 'main', 'master', 'develop'}.where((b) => b.isNotEmpty).toList(),
+        readyRepos: readyRepos,
+        activeModelName: llmState.selectedProvider.name,
+        availableModels: llmState.providers.map((p) => p.name).toList(),
+        isAutoEnabled: _isAutoPilot,
+        onSelectRepo: _openRepositoryPath,
+        onSelectBranch: (b) => setState(() => _selectedBaseBranch = b),
+        onSliceRepo: (r) async { if (r.path != workspace.repositoryPath) await _openRepositoryPath(r.path); setState(() { _isSessionLauncher = false; _selectedTabIndex = 0; _stackedPrSubView = 1; }); },
+        onBrowseFolder: _handleOpenRepository,
+        onSelectModel: (n) { final m = llmState.providers.where((p) => p.name == n).firstOrNull; if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m); },
+        onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
+        onSubmitPrompt: (p) { setState(() => _isSessionLauncher = false); ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p); },
+      )),
+    ]);
   }
 
   /// Primary workspace view for Tab 0 (Figma 90:633, 90:707 & 90:969).

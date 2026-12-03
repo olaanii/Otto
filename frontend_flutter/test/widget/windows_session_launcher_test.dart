@@ -3,8 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_launcher_composer.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_launcher.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_shell_screen.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar_widgets.dart';
+import 'windows_desktop_ui_test.dart' show createTestApp;
 
 void main() {
   testWidgets('TitleModeSwitch toggles between Studio and Session Launcher', (tester) async {
@@ -124,5 +126,21 @@ void main() {
     expect(prompt, 'slice auth changes');
     await tester.tap(find.text('Auto'));
     expect(autoToggled, isTrue);
+  });
+
+  testWidgets('WindowsShellScreen Session Launcher mode renders and switches to Studio', (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    await tester.pumpWidget(createTestApp(child: const WindowsShellScreen(initialSessionLauncher: true)));
+    await tester.pumpAndSettle();
+    expect(find.byType(WindowsSessionSidebar), findsOneWidget);
+    expect(find.byType(WindowsSessionLauncher), findsOneWidget);
+    expect(find.text('New stack session'), findsOneWidget);
+    await tester.tap(find.byTooltip('Studio Workspace'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WindowsSessionLauncher), findsNothing);
+    expect(find.text('Sync now'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
