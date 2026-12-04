@@ -1,0 +1,42 @@
+import 'package:flutter_test/flutter_test.dart';
+import 'package:otto_frontend/core/platform/url_launcher_helper.dart';
+
+void main() {
+  group('validateExternalUrl', () {
+    test('accepts valid http and https URLs', () {
+      expect(
+        validateExternalUrl('https://github.com/pulls')?.toString(),
+        'https://github.com/pulls',
+      );
+      expect(
+        validateExternalUrl('http://localhost:3000/auth/callback?code=123')?.toString(),
+        'http://localhost:3000/auth/callback?code=123',
+      );
+    });
+
+    test('rejects non-http/https schemes and malformed URLs', () {
+      expect(validateExternalUrl(''), isNull);
+      expect(validateExternalUrl('   '), isNull);
+      expect(validateExternalUrl('javascript:alert(1)'), isNull);
+      expect(validateExternalUrl('file:///C:/Windows/System32/cmd.exe'), isNull);
+      expect(validateExternalUrl('ftp://example.com/file'), isNull);
+      expect(validateExternalUrl('https://'), isNull);
+    });
+
+    test('rejects URLs containing shell metacharacters', () {
+      const dangerous = [
+        'https://example.com/?a=1&calc.exe',
+        'https://example.com/|whoami',
+        'https://example.com/>out.txt',
+        'https://example.com/<in.txt',
+        'https://example.com/^calc',
+        'https://example.com/"test"',
+        'https://example.com/\ncalc',
+        'https://example.com/\rcalc',
+      ];
+      for (final url in dangerous) {
+        expect(validateExternalUrl(url), isNull, reason: 'Should reject: $url');
+      }
+    });
+  });
+}

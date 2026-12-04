@@ -87,7 +87,6 @@ class _OttoAppState extends ConsumerState<OttoApp> {
         unawaited(ref.read(llmSelectorProvider.notifier).loadProviders());
       }
     });
-
     return MaterialApp(
       navigatorKey: _navigatorKey,
       title: 'Otto - Atomic PR & Git Stacking',

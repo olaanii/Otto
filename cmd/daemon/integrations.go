@@ -1136,6 +1136,14 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		topLevel := ""
 		isNewRepo := false
 		if err != nil {
+			if !body.AutoInit {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"error": fmt.Sprintf("Directory is not a git repository: %s", cleanPath),
+				})
+				return
+			}
 			initCmd := hiddenCmd("git", "-C", cleanPath, "init", "-b", "main")
 			if initErr := initCmd.Run(); initErr != nil {
 				_ = hiddenCmd("git", "-C", cleanPath, "init").Run()
@@ -1584,6 +1592,10 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 				}
 			}
 		}
+
+		s.mu.RLock()
+		agUser = s.antigravity.User
+		s.mu.RUnlock()
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":                 true,
@@ -2317,6 +2329,11 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if body.AgentID == "" {
 			body.AgentID = "antigravity"
+		}
+		if !isAllowedAgentID(body.AgentID) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "unsupported agentId"})
+			return
 		}
 		targetDir := body.WorkspacePath
 		if targetDir == "" {

@@ -26,7 +26,7 @@ export const INITIAL_GITHUB_CONFIG: GitHubConnectionConfig = {
   defaultBranch: 'main',
   connected: false,
   lastSyncedAt: '',
-  mode: 'github_rest_api',
+  mode: 'simulated_git_ledger',
 };
 
 export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [

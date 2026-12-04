@@ -247,5 +247,57 @@ void main() {
 
       expect(storage.sessionCleared, true);
     });
+
+    test('does not infinite-loop on persistent 401 after retry', () async {
+      storage.data[SecureStorageService.keyClerkToken] = 'valid_refresh_token';
+      storage.data[SecureStorageService.keyClerkJwt] = 'expired_jwt';
+
+      int retryFetchCount = 0;
+      dio.interceptors.add(InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (options.path.contains('/api/antigravity/status')) {
+            handler.resolve(Response(
+              requestOptions: options,
+              statusCode: 200,
+              data: {'user': {'id': 'u1'}},
+            ));
+          } else {
+            retryFetchCount++;
+            handler.reject(
+              DioException(
+                requestOptions: options,
+                response: Response(
+                  requestOptions: options,
+                  statusCode: 401,
+                  statusMessage: 'Unauthorized',
+                ),
+                type: DioExceptionType.badResponse,
+              ),
+            );
+          }
+        },
+      ));
+
+      final handler = FakeErrorInterceptorHandler();
+      final initialOptions = RequestOptions(
+        path: '/api/git/status',
+        headers: {'Authorization': 'Bearer expired_jwt'},
+      );
+      final err = DioException(
+        requestOptions: initialOptions,
+        response: Response(requestOptions: initialOptions, statusCode: 401),
+      );
+
+      await interceptor.onError(err, handler);
+      expect(retryFetchCount, 1);
+      expect(initialOptions.extra['__retried'], true);
+      expect(handler.errorPassed, isNotNull);
+
+      // Simulate onError being called again on the already-retried request
+      final handler2 = FakeErrorInterceptorHandler();
+      await interceptor.onError(handler.errorPassed!, handler2);
+      expect(retryFetchCount, 1);
+      expect(handler2.errorPassed, same(handler.errorPassed));
+    });
   });
 }

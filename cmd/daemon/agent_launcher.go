@@ -179,6 +179,16 @@ func buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL string) st
 	return cleanBase + "/agents/authorize?" + q.Encode()
 }
 
+// isAllowedAgentID restricts agent handshakes to known IDE/agent identifiers.
+func isAllowedAgentID(agentID string) bool {
+	switch agentID {
+	case "antigravity", "cursor", "vscode":
+		return true
+	default:
+		return false
+	}
+}
+
 // launchAgentHandshake dispatches the IDE URI and opens the authorization confirmation page.
 func launchAgentHandshake(agentID string, targetDir string, token string) string {
 	return launchAgentHandshakeWithBase(agentID, targetDir, token, "http://127.0.0.1:3000")
@@ -186,6 +196,9 @@ func launchAgentHandshake(agentID string, targetDir string, token string) string
 
 // launchAgentHandshakeWithBase dispatches the IDE URI using the active daemon base URL.
 func launchAgentHandshakeWithBase(agentID string, targetDir string, token string, baseURL string) string {
+	if !isAllowedAgentID(agentID) {
+		return ""
+	}
 	authUrl := buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL)
 	cleanDir := ""
 	if strings.TrimSpace(targetDir) != "" {

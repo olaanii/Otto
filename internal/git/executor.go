@@ -177,8 +177,20 @@ func recordStatusPath(status *RepoStatus, xy, path string) {
 	}
 }
 
+func validateGitRef(ref string) error {
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("invalid git ref %q: cannot start with '-'", ref)
+	}
+	return nil
+}
+
 // Diff produces a parsed DiffReport for staged or unstaged changes, or against a base ref.
 func (e *Executor) Diff(ctx context.Context, staged bool, baseRef string) (*DiffReport, error) {
+	if baseRef != "" {
+		if err := validateGitRef(baseRef); err != nil {
+			return nil, err
+		}
+	}
 	args := []string{"diff", "--no-color", "--unified=3"}
 
 	if staged {
@@ -239,6 +251,9 @@ func isNothingToCommitOutput(output string) bool {
 
 // Checkout switches to the specified branch, optionally creating it.
 func (e *Executor) Checkout(ctx context.Context, branch string, create bool) error {
+	if err := validateGitRef(branch); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -264,6 +279,14 @@ func (e *Executor) CurrentBranch(ctx context.Context) (string, error) {
 
 // CreateBranch creates a new branch without switching to it.
 func (e *Executor) CreateBranch(ctx context.Context, branch string, startPoint string) error {
+	if err := validateGitRef(branch); err != nil {
+		return err
+	}
+	if startPoint != "" {
+		if err := validateGitRef(startPoint); err != nil {
+			return err
+		}
+	}
 	args := []string{"branch", branch}
 	if startPoint != "" {
 		args = append(args, startPoint)
@@ -328,6 +351,9 @@ func (e *Executor) WorktreeList(ctx context.Context) ([]WorktreeInfo, error) {
 
 // Rebase performs a git rebase onto the specified upstream branch.
 func (e *Executor) Rebase(ctx context.Context, upstream string) error {
+	if err := validateGitRef(upstream); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -348,6 +374,12 @@ func (e *Executor) RebaseAbort(ctx context.Context) error {
 func (e *Executor) Push(ctx context.Context, remote, branch string, forceWithLease bool) error {
 	if remote == "" {
 		remote = "origin"
+	}
+	if err := validateGitRef(remote); err != nil {
+		return err
+	}
+	if err := validateGitRef(branch); err != nil {
+		return err
 	}
 	args := []string{"push", remote, branch}
 	if forceWithLease {

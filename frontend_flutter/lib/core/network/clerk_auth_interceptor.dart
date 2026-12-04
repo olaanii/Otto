@@ -41,6 +41,11 @@ class ClerkAuthInterceptor extends Interceptor {
 
   @override
   Future<void> onError(DioException err, ErrorInterceptorHandler handler) async {
+    // Prevent infinite retry loops if this request was already retried once
+    if (err.requestOptions.extra['__retried'] == true) {
+      return handler.next(err);
+    }
+
     // Avoid re-authenticating auth endpoints or requests explicitly marked with X-Skip-Auth
     if (err.requestOptions.headers['X-Skip-Auth'] == 'true' ||
         err.requestOptions.path.contains(ApiEndpoints.antigravityConnect) ||
@@ -57,6 +62,7 @@ class ClerkAuthInterceptor extends Interceptor {
         // If the token was already refreshed by a concurrent request, retry immediately
         if (storedJwt != null && storedJwt.isNotEmpty && currentHeader != 'Bearer $storedJwt') {
           final reqOptions = err.requestOptions;
+          reqOptions.extra['__retried'] = true;
           reqOptions.headers['Authorization'] = 'Bearer $storedJwt';
           try {
             final retryResponse = await dio.fetch<dynamic>(reqOptions);
@@ -122,6 +128,7 @@ class ClerkAuthInterceptor extends Interceptor {
         if (newJwt != null && newJwt.isNotEmpty) {
           // Retry original request with refreshed JWT
           final reqOptions = err.requestOptions;
+          reqOptions.extra['__retried'] = true;
           reqOptions.headers['Authorization'] = 'Bearer $newJwt';
 
           try {

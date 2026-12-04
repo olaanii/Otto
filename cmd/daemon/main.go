@@ -1012,6 +1012,19 @@ func maskAppState(st AppState) AppState {
 	return st
 }
 
+func (s *DaemonServer) sanitizedStateLocked() AppState {
+	safeState := s.state
+	safeState.GitHubConfig.Token = ""
+	if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected {
+		safeState.GitHubConfig.HasToken = true
+	}
+	safeState.LlmKeys = maskLlmKeys(s.state.LlmKeys)
+	if s.state.RecentWorkspaces != nil {
+		safeState.RecentWorkspaces = append([]string(nil), s.state.RecentWorkspaces...)
+	}
+	return safeState
+}
+
 func (s *DaemonServer) broadcastEvent(eventType string, payload any) {
 	s.clientsMu.Lock()
 	defer s.clientsMu.Unlock()
@@ -2360,7 +2373,6 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			writeJSONError(w, http.StatusInternalServerError, "CLERK_SECRET_KEY environment variable is not configured")
 			return
 		}
-
 		if strings.TrimSpace(body.Ticket) == "" && strings.TrimSpace(body.SessionID) == "" && strings.TrimSpace(body.Token) == "" {
 			writeJSONError(w, http.StatusBadRequest, "ticket, sessionId, or token is required")
 			return
@@ -2447,7 +2459,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 
 		s.mu.RLock()
 		ag := s.antigravity
-		profiles := s.state.IdeProfiles
+		profiles := append([]IdeAgentProfile(nil), s.state.IdeProfiles...)
 		s.mu.RUnlock()
 
 		var userObj any = nil

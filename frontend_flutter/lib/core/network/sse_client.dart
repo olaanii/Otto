@@ -157,6 +157,11 @@ class SseClient {
         cancelToken: _cancelToken,
       );
 
+      final responseBody = response.data;
+      if (responseBody == null) {
+        throw StateError('SSE response body is null');
+      }
+
       _isConnected = true;
 
       var buffer = '';
@@ -164,9 +169,9 @@ class SseClient {
       String? currentId;
       final currentDataLines = <String>[];
 
-      final stream = response.data!.stream;
+      final stream = responseBody.stream;
       await for (final chunk in stream) {
-        final decoded = utf8.decode(chunk);
+        final decoded = utf8.decode(chunk, allowMalformed: true);
         buffer += decoded;
 
         final lines = buffer.split('\n');
@@ -199,7 +204,6 @@ class SseClient {
           }
         }
       }
-
       _isConnected = false;
       _scheduleReconnectIfNeeded();
     } catch (_) {

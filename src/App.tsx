@@ -931,7 +931,7 @@ export default function App() {
     };
     window.addEventListener('keydown', handleGlobalKeyDown);
     return () => window.removeEventListener('keydown', handleGlobalKeyDown);
-  });
+  }, [hotkeyBindings, handleTriggerHotkeyAction]);
 
   const iconGradient =
     appIconStyle === 'ceramic'

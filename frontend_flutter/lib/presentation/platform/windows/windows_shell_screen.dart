@@ -2,9 +2,9 @@ import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/errors/exceptions.dart';
+import '../../../core/platform/url_launcher_helper.dart';
 import '../../../domain/models/atomic_commit_unit.dart';
 import '../../../domain/models/diff_hunk.dart';
 import '../../../domain/models/ide_agent_profile.dart';
@@ -72,6 +72,7 @@ class WindowsShellScreen extends ConsumerStatefulWidget {
 class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   int _selectedTabIndex = 0;
   bool _isAutoPilot = false;
+  bool _isOpeningRepo = false;
   String _searchFilter = '';
   late bool _isSessionLauncher = widget.initialSessionLauncher;
   bool _isLauncherSidebarOpen = true;
@@ -211,6 +212,12 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     );
 
     if (shouldPush == true) {
+      final refreshed = ref.read(workspaceProvider);
+      final latestCommit = refreshed.stackGraph.commits.isNotEmpty
+          ? refreshed.stackGraph.commits.first
+          : (workspace.stackGraph.commits.isNotEmpty
+              ? workspace.stackGraph.commits.first
+              : null);
       if (mounted) {
         setState(() => _lastSyncedAt = DateTime.now());
       }
@@ -218,6 +225,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       _showFluentInfoBar(
         message: 'Successfully pushed ${workspace.stackGraph.commits.length} atomic commits to GitHub!',
       );
+      await _openPullRequest({'commit': latestCommit});
     }
   }
 
@@ -246,15 +254,24 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   Future<void> _openExternalBrowser(String url) async {
-    if (!isSafeExternalHttpUrl(url)) return;
-    try {
-      await launchUrl(
-        Uri.parse(url.trim()),
-        mode: LaunchMode.externalApplication,
-      );
-    } catch (e) {
-      debugPrint('Error launching external browser: $e');
+    await launchExternalUrl(url);
+  }
+
+  Future<void> _handleRefineWithAi({String? instructions}) async {
+    final notifier = ref.read(llmSelectorProvider.notifier);
+    final suggestions =
+        await notifier.refineUncommittedDiffs(instructions: instructions);
+    if (!mounted) return;
+    final err = ref.read(llmSelectorProvider).errorMessage;
+    if (err != null) {
+      _showFluentInfoBar(message: 'AI refinement failed: $err', isError: true);
+      return;
     }
+    _showFluentInfoBar(
+      message: suggestions.isEmpty
+          ? 'No uncommitted diffs to refine'
+          : 'AI refined ${suggestions.length} atomic commit(s)',
+    );
   }
 
   Future<void> _openRepositoryPath(String path) async {
@@ -297,42 +314,49 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   Future<void> _handleOpenRepository({bool directPicker = true}) async {
-    if (directPicker) {
-      try {
-        final selectedDirectory = await getDirectoryPath(
-          confirmButtonText: 'Open Repository',
-        );
-        if (selectedDirectory != null && selectedDirectory.isNotEmpty) {
-          await _openRepositoryPath(selectedDirectory);
-          return;
+    if (_isOpeningRepo) return;
+    _isOpeningRepo = true;
+    try {
+      if (directPicker) {
+        try {
+          final selectedDirectory = await getDirectoryPath(
+            confirmButtonText: 'Open Repository',
+          );
+          if (selectedDirectory != null && selectedDirectory.isNotEmpty) {
+            await _openRepositoryPath(selectedDirectory);
+            return;
+          }
+        } catch (e) {
+          debugPrint('Native folder picker failed: $e');
         }
-      } catch (e) {
-        debugPrint('Native folder picker failed: $e');
       }
-    }
 
-    _showWorkspaceDirectoryModal();
+      await _showWorkspaceDirectoryModal();
+    } finally {
+      _isOpeningRepo = false;
+    }
   }
 
   Future<void> _showWorkspaceDirectoryModal() async {
     final controller = TextEditingController();
-    final client = ref.read(apiClientProvider);
-    String currentPath = '';
-    List<String> recents = [];
-    List<Map<String, dynamic>> discovered = [];
-
     try {
-      final res = await client.get<Map<String, dynamic>>(ApiEndpoints.workspaceRecent);
-      currentPath = res.data?['current'] as String? ?? '';
-      final rawRecents = res.data?['recent'] as List<dynamic>? ?? [];
-      recents = rawRecents.map((e) => e.toString()).toList();
-      final rawDiscovered = res.data?['discoveredProjects'] as List<dynamic>? ?? [];
-      discovered = rawDiscovered.map((e) => Map<String, dynamic>.from(e as Map)).toList();
-    } catch (_) {}
-    controller.text = currentPath;
+      final client = ref.read(apiClientProvider);
+      String currentPath = '';
+      List<String> recents = [];
+      List<Map<String, dynamic>> discovered = [];
 
-    if (!mounted) return;
-    await showDialog<void>(
+      try {
+        final res = await client.get<Map<String, dynamic>>(ApiEndpoints.workspaceRecent);
+        currentPath = res.data?['current'] as String? ?? '';
+        final rawRecents = res.data?['recent'] as List<dynamic>? ?? [];
+        recents = rawRecents.map((e) => e.toString()).toList();
+        final rawDiscovered = res.data?['discoveredProjects'] as List<dynamic>? ?? [];
+        discovered = rawDiscovered.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+      } catch (_) {}
+      controller.text = currentPath;
+
+      if (!mounted) return;
+      await showDialog<void>(
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: const Color(0xFF242424),
@@ -471,6 +495,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         ],
       ),
     );
+    } finally {
+      controller.dispose();
+    }
   }
 
   Future<void> _handleSplitCommit(List<DiffHunk> stagedHunks) async {
@@ -658,11 +685,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                             _selectedTabIndex = 3; // Switch to AI agents tab
                           });
                         },
-                        onSliceAgentChanges: (agent) {
-                          ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(
-                                instructions: 'Slice changes by ${agent.name}',
-                              );
-                        },
+                        onSliceAgentChanges: (agent) => _handleRefineWithAi(
+                          instructions: 'Slice changes by ${agent.name}',
+                        ),
                         onAddRepository: _handleOpenRepository,
                         recentProjects: workspace.recentWorkspaces,
                         onSelectProject: (proj) => _openRepositoryPath(proj),
@@ -716,9 +741,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                                 }
                               },
                               onSyncNow: _handleSyncNow,
-                              onRefineWithAi: () => ref
-                                  .read(llmSelectorProvider.notifier)
-                                  .refineUncommittedDiffs(),
+                              onRefineWithAi: () => _handleRefineWithAi(),
                               onAutoPilotChanged: (val) {
                                 setState(() => _isAutoPilot = val);
                                 _showFluentInfoBar(

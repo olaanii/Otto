@@ -386,6 +386,7 @@ export class OttoDaemonClient {
 
       activeReq = client.request(reqOptions, (res) => {
         let buffer = '';
+        let currentEvent = '';
 
         res.setEncoding('utf8');
         res.on('data', (chunk: string) => {
@@ -395,11 +396,31 @@ export class OttoDaemonClient {
 
           for (const line of lines) {
             const trimmed = line.trim();
-            if (trimmed.startsWith('data:')) {
+            if (trimmed === '') {
+              currentEvent = '';
+              continue;
+            }
+            if (trimmed.startsWith('event:')) {
+              currentEvent = trimmed.slice(6).trim();
+            } else if (trimmed.startsWith('data:')) {
               const jsonStr = trimmed.slice(5).trim();
               if (jsonStr) {
                 try {
-                  const ev = JSON.parse(jsonStr) as DaemonEvent;
+                  const parsed = JSON.parse(jsonStr);
+                  const isWorkspaceEvent =
+                    currentEvent === 'workspace_changed' ||
+                    currentEvent === 'antigravity_connected' ||
+                    currentEvent === 'agent_turn_completed';
+                  const ev: DaemonEvent =
+                    parsed && typeof parsed === 'object' && 'type' in parsed && !isWorkspaceEvent
+                      ? (parsed as DaemonEvent)
+                      : {
+                          type: isWorkspaceEvent
+                            ? 'state_updated'
+                            : ((parsed?.type || currentEvent || 'state_updated') as DaemonEvent['type']),
+                          timestamp: parsed?.timestamp || new Date().toISOString(),
+                          payload: parsed,
+                        };
                   onMessage(ev);
                 } catch {
                   // Ignore parse error on heartbeats

@@ -446,3 +446,59 @@ func TestSecurityLockfileAndNonceGuard(t *testing.T) {
 		t.Fatalf("Expected 200 with valid daemon UI cookie, got %d", recCookie.Code)
 	}
 }
+
+func TestSecurityClerkVerifyRequiresTicket(t *testing.T) {
+	origKey := os.Getenv("CLERK_SECRET_KEY")
+	_ = os.Setenv("CLERK_SECRET_KEY", "sk_test_dummy")
+	t.Cleanup(func() {
+		if origKey != "" {
+			_ = os.Setenv("CLERK_SECRET_KEY", origKey)
+		} else {
+			_ = os.Unsetenv("CLERK_SECRET_KEY")
+		}
+	})
+
+	_, mux := setupTestServer(t)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/clerk-verify", bytes.NewReader([]byte(`{"ticket":""}`)))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest && rec.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 400 or 401 for empty ticket, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurityPostStateAndSyncNowMaskSecrets(t *testing.T) {
+	server, mux := setupTestServer(t)
+
+	server.mu.Lock()
+	server.state.GitHubConfig.Connected = true
+	server.state.GitHubConfig.Owner = "otto-git"
+	server.state.GitHubConfig.Repo = "otto"
+	server.state.GitHubConfig.Token = "ghp_secret_1234567890"
+	server.state.LlmKeys = map[string]string{
+		"openai": "sk-proj-supersecretkey9999",
+	}
+	server.mu.Unlock()
+
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/state", bytes.NewReader([]byte(`{"daemonActive":true}`)))
+	recPost := httptest.NewRecorder()
+	mux.ServeHTTP(recPost, reqPost)
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK from POST /api/state, got %d", recPost.Code)
+	}
+	if strings.Contains(recPost.Body.String(), "sk-proj-supersecretkey9999") || strings.Contains(recPost.Body.String(), "ghp_secret_1234567890") {
+		t.Fatalf("POST /api/state leaked raw secret: %s", recPost.Body.String())
+	}
+
+	reqSync := httptest.NewRequest(http.MethodPost, "/api/github/sync-now", nil)
+	recSync := httptest.NewRecorder()
+	mux.ServeHTTP(recSync, reqSync)
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK from POST /api/github/sync-now, got %d", recSync.Code)
+	}
+	if strings.Contains(recSync.Body.String(), "sk-proj-supersecretkey9999") || strings.Contains(recSync.Body.String(), "ghp_secret_1234567890") {
+		t.Fatalf("POST /api/github/sync-now leaked raw secret: %s", recSync.Body.String())
+	}
+}

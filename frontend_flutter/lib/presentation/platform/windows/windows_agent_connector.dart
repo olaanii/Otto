@@ -1,27 +1,15 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/network/sse_client.dart';
+import '../../../core/platform/url_launcher_helper.dart';
 import '../../../domain/models/ide_agent_profile.dart';
 import '../../providers/auth_state_provider.dart';
 import '../../providers/workspace_provider.dart';
 
 class WindowsAgentConnector {
-  static Future<void> _launchBrowserUrl(String url) async {
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      return;
-    }
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      debugPrint('Failed to launch authorization URL: $e');
-    }
-  }
-
   static Future<void> connect({
     required WidgetRef ref,
     required BuildContext context,
@@ -131,7 +119,7 @@ class WindowsAgentConnector {
               TextButton.icon(
                 icon: const Icon(Icons.open_in_browser_rounded, size: 14),
                 label: const Text('Open Browser'),
-                onPressed: () => _launchBrowserUrl(authUrl),
+                onPressed: () => launchExternalUrl(authUrl),
               ),
             FilledButton(
               onPressed: () async {

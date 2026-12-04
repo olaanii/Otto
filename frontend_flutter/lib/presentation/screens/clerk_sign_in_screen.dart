@@ -1,8 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 import '../../core/constants/colors.dart';
+import '../../core/platform/url_launcher_helper.dart';
 import '../../core/theme/typography.dart';
 import '../providers/auth_state_provider.dart';
 
@@ -34,15 +34,7 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
   }
 
   Future<void> _openExternalBrowser(String url) async {
-    final uri = Uri.tryParse(url.trim());
-    if (uri == null || (uri.scheme != 'https' && uri.scheme != 'http')) {
-      return;
-    }
-    try {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    } catch (e) {
-      debugPrint('Error launching external browser: $e');
-    }
+    await launchExternalUrl(url);
   }
 
   /// Triggers RFC 8252 Loopback OAuth in system default browser
@@ -58,6 +50,10 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
     _authPollTimer?.cancel();
     _authPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
       await ref.read(authStateProvider.notifier).checkActiveSession();
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
       final authState = ref.read(authStateProvider);
       if (authState.isAuthenticated) {
         timer.cancel();

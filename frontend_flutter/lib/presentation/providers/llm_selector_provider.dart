@@ -110,6 +110,7 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
         suggestedCommits: suggestions,
         activeStreamingText: 'Refinement completed. ${suggestions.length} atomic commits proposed.',
       );
+      await _ref.read(workspaceProvider.notifier).refreshWorkspace();
       return suggestions;
     } catch (e) {
       state = state.copyWith(

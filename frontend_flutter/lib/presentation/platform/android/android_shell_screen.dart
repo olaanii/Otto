@@ -1016,7 +1016,7 @@ class _AndroidShellScreenState extends ConsumerState<AndroidShellScreen> {
           },
         );
       },
-    );
+    ).whenComplete(summaryController.dispose);
   }
 
   void _showBranchSelector(BuildContext context, WorkspaceState workspace) {
