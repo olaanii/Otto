@@ -96,16 +96,16 @@ class _OttoAppState extends ConsumerState<OttoApp> {
       darkTheme: AppTheme.darkTheme.copyWith(platform: TargetPlatform.windows),
       themeMode: ThemeMode.dark,
       routes: {
-        '/workspace': (_) => const WindowsShellScreen(),
+        '/workspace': (_) => const WindowsShellScreen(initialSessionLauncher: true),
         '/hud': (_) => const HudOverlayWindow(),
         '/sign-in': (_) => const ClerkSignInScreen(),
       },
-      // Local-first desktop flow: launch directly into workspace without a forced
+      // Local-first desktop flow: launch directly into Session Launcher without a forced
       // login gate or fabricated user session; authenticated state flows from
       // [authState] when the user signs in via `/sign-in`.
       home: authState.status == AuthStatus.authenticated && !authState.isAuthenticated
           ? const ClerkSignInScreen()
-          : const WindowsShellScreen(),
+          : const WindowsShellScreen(initialSessionLauncher: true),
     );
   }
 }
