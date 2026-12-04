@@ -35,7 +35,8 @@ class GitRepositoryImpl implements IGitRepository {
               stateData['stack']) as List<dynamic>? ??
           [];
       final commits = rawCommits
-          .map((item) => AtomicCommitUnit.fromJson(item as Map<String, dynamic>))
+          .whereType<Map<String, dynamic>>()
+          .map(AtomicCommitUnit.fromJson)
           .toList();
 
       final stackGraph = StackDependencyGraph(commits: commits);
@@ -124,7 +125,8 @@ class GitRepositoryImpl implements IGitRepository {
               data['stack']) as List<dynamic>? ??
           [];
       final commits = rawCommits
-          .map((item) => AtomicCommitUnit.fromJson(item as Map<String, dynamic>))
+          .whereType<Map<String, dynamic>>()
+          .map(AtomicCommitUnit.fromJson)
           .toList();
       return StackDependencyGraph(commits: commits);
     } on GitOperationException catch (e) {

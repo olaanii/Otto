@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/app_theme.dart';
 import 'presentation/platform/windows/windows_shell_screen.dart';
-import 'presentation/providers/auth_state_provider.dart';
 import 'presentation/screens/clerk_sign_in_screen.dart';
 import 'presentation/screens/hud_overlay_window.dart';
 
@@ -12,8 +11,6 @@ class OttoApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final authState = ref.watch(authStateProvider);
-
     return MaterialApp(
       title: 'Otto - Atomic PR & Git Stacking',
       debugShowCheckedModeBanner: false,

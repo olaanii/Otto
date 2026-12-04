@@ -152,7 +152,9 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
             .toList(),
       },
     );
-    final list = response.data?['refined_commits'] as List<dynamic>? ?? [];
+    final list = (response.data?['refined_commits'] ??
+            response.data?['stack']) as List<dynamic>? ??
+        [];
     return list.whereType<Map<String, dynamic>>().toList();
   }
 

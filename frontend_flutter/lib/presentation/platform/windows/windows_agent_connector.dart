@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../../core/constants/api_endpoints.dart';
+import '../../../core/platform/url_launcher_helper.dart';
 import '../../../domain/models/ide_agent_profile.dart';
 import '../../providers/auth_state_provider.dart';
 import '../../providers/workspace_provider.dart';
@@ -58,6 +58,10 @@ class WindowsAgentConnector {
       builder: (ctx) {
         pollTimer ??= Timer.periodic(const Duration(milliseconds: 1500), (t) async {
           await ref.read(workspaceProvider.notifier).refreshWorkspace();
+          if (!ctx.mounted) {
+            t.cancel();
+            return;
+          }
           final current = ref.read(workspaceProvider).activeAgents.where((a) => a.id == agent.id).firstOrNull;
           if (current != null && current.isActive) {
             t.cancel();
@@ -92,7 +96,7 @@ class WindowsAgentConnector {
               TextButton.icon(
                 icon: const Icon(Icons.open_in_browser_rounded, size: 14),
                 label: const Text('Open Browser'),
-                onPressed: () => Process.run('cmd', ['/c', 'start', '', authUrl]),
+                onPressed: () => launchExternalUrl(authUrl),
               ),
             FilledButton(
               onPressed: () async {

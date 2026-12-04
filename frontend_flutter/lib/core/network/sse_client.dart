@@ -105,6 +105,11 @@ class SseClient {
         cancelToken: _cancelToken,
       );
 
+      final responseBody = response.data;
+      if (responseBody == null) {
+        throw StateError('SSE response body is null');
+      }
+
       _isConnected = true;
 
       String buffer = '';
@@ -112,9 +117,9 @@ class SseClient {
       String? currentId;
       final currentDataLines = <String>[];
 
-      final stream = response.data!.stream;
+      final stream = responseBody.stream;
       await for (final chunk in stream) {
-        final decoded = utf8.decode(chunk);
+        final decoded = utf8.decode(chunk, allowMalformed: true);
         buffer += decoded;
 
         final lines = buffer.split('\n');
@@ -147,26 +152,32 @@ class SseClient {
           }
         }
       }
+      _isConnected = false;
+      _scheduleReconnectIfActive();
     } catch (e) {
       _isConnected = false;
-      final isCancelled = _cancelToken?.isCancelled ?? false;
-      if (!isCancelled &&
-          !_isDisposed &&
-          _controller != null &&
-          !_controller!.isClosed &&
-          _controller!.hasListener) {
-        // Auto-reconnect after 3 seconds on disconnection if active subscribers remain
-        Future.delayed(const Duration(seconds: 3), () {
-          if (!_isDisposed &&
-              _controller != null &&
-              !_controller!.isClosed &&
-              _controller!.hasListener) {
-            _startListening();
-          }
-        });
-      }
+      _scheduleReconnectIfActive();
     } finally {
       _isConnected = false;
+    }
+  }
+
+  void _scheduleReconnectIfActive() {
+    final isCancelled = _cancelToken?.isCancelled ?? false;
+    if (!isCancelled &&
+        !_isDisposed &&
+        _controller != null &&
+        !_controller!.isClosed &&
+        _controller!.hasListener) {
+      // Auto-reconnect after 3 seconds on disconnection if active subscribers remain
+      Future.delayed(const Duration(seconds: 3), () {
+        if (!_isDisposed &&
+            _controller != null &&
+            !_controller!.isClosed &&
+            _controller!.hasListener) {
+          _startListening();
+        }
+      });
     }
   }
 

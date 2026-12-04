@@ -5,16 +5,22 @@ import 'app.dart';
 import 'core/platform/window_manager_service.dart';
 
 Future<void> _ensureDaemonRunning() async {
+  final client = HttpClient();
   try {
-    final client = HttpClient();
     client.connectionTimeout = const Duration(milliseconds: 400);
     final req = await client.getUrl(Uri.parse('http://localhost:3000/api/antigravity/status'));
     final resp = await req.close();
     if (resp.statusCode == 200) return;
-  } catch (_) {}
+  } catch (_) {
+  } finally {
+    client.close(force: true);
+  }
 
+  final exeDir = File(Platform.resolvedExecutable).parent.path;
+  final sep = Platform.pathSeparator;
   final candidates = [
-    r'C:\Users\olani\Desktop\olani\Otto\Otto.exe',
+    '$exeDir${sep}Otto.exe',
+    '$exeDir$sep..$sep..${sep}Otto.exe',
     r'..\..\..\..\Otto.exe',
   ];
   for (final path in candidates) {
@@ -34,7 +40,7 @@ Future<void> _ensureDaemonRunning() async {
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  _ensureDaemonRunning().ignore();
+  await _ensureDaemonRunning();
 
   // Initialize desktop window customizations (frameless design for Moonjar custom titlebar)
   await WindowManagerService.instance.initializeDesktopWindow();

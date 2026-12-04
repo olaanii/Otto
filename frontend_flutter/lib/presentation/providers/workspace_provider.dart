@@ -184,7 +184,8 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
           }
           if (data['ideProfiles'] is List) {
             final profiles = (data['ideProfiles'] as List)
-                .map((p) => IdeAgentProfile.fromJson(p as Map<String, dynamic>))
+                .whereType<Map<String, dynamic>>()
+                .map(IdeAgentProfile.fromJson)
                 .toList();
             if (profiles.isNotEmpty) {
               state = state.copyWith(activeAgents: profiles);

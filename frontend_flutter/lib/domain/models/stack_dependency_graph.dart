@@ -1,3 +1,5 @@
+import 'dart:collection';
+
 import 'atomic_commit_unit.dart';
 
 /// Represents the Directed Acyclic Graph (DAG) of stacked atomic PR commits.
@@ -58,7 +60,7 @@ class StackDependencyGraph {
     }
 
     // Queue of nodes with zero in-degree
-    final queue = <String>[];
+    final queue = Queue<String>();
     for (final c in commits) {
       if ((inDegree[c.id] ?? 0) == 0) {
         queue.add(c.id);
@@ -68,7 +70,7 @@ class StackDependencyGraph {
     final sortedResult = <AtomicCommitUnit>[];
 
     while (queue.isNotEmpty) {
-      final currentId = queue.removeAt(0);
+      final currentId = queue.removeFirst();
       final commit = commitMap[currentId];
       if (commit != null) {
         sortedResult.add(commit);
