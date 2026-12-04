@@ -100,6 +100,7 @@ func FormatHeader(commitType, scope, summary string) string {
 			// If prefix is too long, drop scope
 			prefix = fmt.Sprintf("%s: ", commitType)
 			allowedSummaryLen = maxLen - len(prefix)
+			header = prefix + summary
 		}
 
 		if len(summary) > allowedSummaryLen {

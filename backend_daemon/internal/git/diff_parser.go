@@ -270,6 +270,10 @@ func ParseDiff(diffText string) *DiffReport {
 		}
 	}
 
+	if err := scanner.Err(); err != nil {
+		report.Summary = "diff scan error: " + err.Error()
+	}
+
 	finalizeFile()
 
 	report.PrimaryScope = determinePrimaryScope(report.Files)

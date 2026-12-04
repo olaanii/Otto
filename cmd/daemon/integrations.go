@@ -46,15 +46,23 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			return
 		}
 
-		cmd := exec.Command("git", "-C", cleanPath, "rev-parse", "--show-toplevel")
+		cmd := hiddenCommand("git", "-C", cleanPath, "rev-parse", "--show-toplevel")
 		out, err := cmd.Output()
 		topLevel := ""
 		isNewRepo := false
 		if err != nil {
+			if !body.AutoInit {
+				w.WriteHeader(http.StatusBadRequest)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok":    false,
+					"error": fmt.Sprintf("Directory is not a git repository: %s", cleanPath),
+				})
+				return
+			}
 			// Auto-init git repository for project folder
-			initCmd := exec.Command("git", "-C", cleanPath, "init", "-b", "main")
+			initCmd := hiddenCommand("git", "-C", cleanPath, "init", "-b", "main")
 			if initErr := initCmd.Run(); initErr != nil {
-				_ = exec.Command("git", "-C", cleanPath, "init").Run()
+				_ = hiddenCommand("git", "-C", cleanPath, "init").Run()
 			}
 			topLevel = cleanPath
 			isNewRepo = true
@@ -75,14 +83,14 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		s.state.RecentWorkspaces = filtered
 
 		// Auto-detect remote and branch for new workspace
-		branchOut, _ := exec.Command("git", "-C", topLevel, "rev-parse", "--abbrev-ref", "HEAD").Output()
+		branchOut, _ := hiddenCommand("git", "-C", topLevel, "rev-parse", "--abbrev-ref", "HEAD").Output()
 		activeBranch := strings.TrimSpace(string(branchOut))
 		if activeBranch == "" {
 			activeBranch = "main"
 		}
 		s.state.GitHubConfig.DefaultBranch = activeBranch
 
-		remoteOut, _ := exec.Command("git", "-C", topLevel, "remote", "get-url", "origin").Output()
+		remoteOut, _ := hiddenCommand("git", "-C", topLevel, "remote", "get-url", "origin").Output()
 		remoteURL := strings.TrimSpace(string(remoteOut))
 		if remoteURL != "" {
 			if o, repo, _, pErr := ParseGitRemote(remoteURL); pErr == nil {
@@ -95,7 +103,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 
 		// Reload commit history from opened repository
-		logOut, _ := exec.Command("git", "-C", topLevel, "log", "-n", "10", "--pretty=format:%h%x09%an%x09%s").Output()
+		logOut, _ := hiddenCommand("git", "-C", topLevel, "log", "-n", "10", "--pretty=format:%h%x09%an%x09%s").Output()
 		var realCommits []AtomicCommitUnit
 		for _, l := range strings.Split(strings.TrimSpace(string(logOut)), "\n") {
 			parts := strings.Split(l, "\t")
@@ -115,6 +123,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		s.state.StagedAtomicStack = realCommits
 
 		s.saveStateLocked()
+		recent := append([]string(nil), s.state.RecentWorkspaces...)
 		s.mu.Unlock()
 
 		s.broadcastEvent("workspace_opened", map[string]any{
@@ -128,7 +137,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			"path":         topLevel,
 			"activeBranch": activeBranch,
 			"remote":       remoteURL,
-			"recent":       s.state.RecentWorkspaces,
+			"recent":       recent,
 			"isNewRepo":    isNewRepo,
 		})
 	})
@@ -140,7 +149,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		s.mu.RLock()
-		recent := s.state.RecentWorkspaces
+		recent := append([]string(nil), s.state.RecentWorkspaces...)
 		current := s.antigravity.WorktreePath
 		s.mu.RUnlock()
 
@@ -172,7 +181,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 
 		token := strings.TrimSpace(body.Token)
 		if body.Method == "gh_cli" || token == "" {
-			ghOut, err := exec.Command("gh", "auth", "token").Output()
+			ghOut, err := hiddenCommand("gh", "auth", "token").Output()
 			if err == nil && len(ghOut) > 0 {
 				token = strings.TrimSpace(string(ghOut))
 			}
@@ -302,7 +311,11 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		s.mu.RLock()
-		keys := s.state.LlmKeys
+		keys := make(map[string]string, len(s.state.LlmKeys))
+		for k, v := range s.state.LlmKeys {
+			keys[k] = v
+		}
+		ag := s.antigravity
 		s.mu.RUnlock()
 
 		geminiKey := keys["gemini"]
@@ -322,7 +335,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			ollamaURL = "http://localhost:11434"
 		}
 
-		agConnected := s.antigravity.Connected && s.antigravity.User.Email != ""
+		agConnected := ag.Connected && ag.User.Email != ""
 		providers := []map[string]any{
 			{
 				"id":           "antigravity",
@@ -330,8 +343,8 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 				"provider":     "google_antigravity",
 				"isConfigured": agConnected,
 				"model":        "Gemini 3.8 Flash (High)",
-				"email":        s.antigravity.User.Email,
-				"userName":     s.antigravity.User.Name,
+				"email":        ag.User.Email,
+				"userName":     ag.User.Name,
 				"plan":         "Google AI Pro Plan ($0 token fees)",
 			},
 			{
@@ -486,6 +499,10 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			}
 		}
 
+		s.mu.RLock()
+		agUser := s.antigravity.User
+		s.mu.RUnlock()
+
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":                 true,
 			"title":              title,
@@ -494,8 +511,8 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			"provider":           "google_antigravity",
 			"model":              "Gemini 3.8 Flash (High)",
 			"subscription":       "Google AI Pro Plan ($0 token fees)",
-			"author":             s.antigravity.User.Name,
-			"email":              s.antigravity.User.Email,
+			"author":             agUser.Name,
+			"email":              agUser.Email,
 		})
 	}
 	mux.HandleFunc("/llm/commit-message", commitMsgHandler)
@@ -525,27 +542,37 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		author := ""
 		if userEmail != "" {
 			if userName == "" {
-				userName = "Olani Shambel"
+				userName = "Otto User"
 			}
 			author = fmt.Sprintf("%s <%s>", userName, userEmail)
 		}
 
 		var commitCmd *exec.Cmd
 		if author != "" {
-			commitCmd = exec.Command("git", "-C", targetDir, "commit", "--author", author, "-m", body.Message)
+			commitCmd = hiddenCommand("git", "-C", targetDir, "commit", "--author", author, "-m", body.Message)
 		} else {
-			commitCmd = exec.Command("git", "-C", targetDir, "commit", "-m", body.Message)
+			commitCmd = hiddenCommand("git", "-C", targetDir, "commit", "-m", body.Message)
 		}
 		commitOut, err := commitCmd.CombinedOutput()
-		sha := fmt.Sprintf("%x", time.Now().UnixNano())[:7]
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"ok":      false,
+				"error":   fmt.Sprintf("git commit failed: %v", err),
+				"message": body.Message,
+				"output":  string(commitOut),
+			})
+			return
+		}
 
-		revCmd := exec.Command("git", "-C", targetDir, "rev-parse", "--short", "HEAD")
+		sha := ""
+		revCmd := hiddenCommand("git", "-C", targetDir, "rev-parse", "--short", "HEAD")
 		if revOut, rErr := revCmd.Output(); rErr == nil && len(revOut) > 0 {
 			sha = strings.TrimSpace(string(revOut))
 		}
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":      err == nil,
+			"ok":      true,
 			"sha":     sha,
 			"message": body.Message,
 			"output":  string(commitOut),
@@ -596,12 +623,17 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		if body.AgentID == "" {
 			body.AgentID = "antigravity"
 		}
+		if !isAllowedAgentID(body.AgentID) {
+			w.WriteHeader(http.StatusBadRequest)
+			_ = json.NewEncoder(w).Encode(map[string]any{"ok": false, "error": "unsupported agentId"})
+			return
+		}
+		token := fmt.Sprintf("hs_%x", time.Now().UnixNano()%10000000)
+		s.mu.Lock()
 		targetDir := body.WorkspacePath
 		if targetDir == "" {
 			targetDir = s.antigravity.WorktreePath
 		}
-		token := fmt.Sprintf("hs_%x", time.Now().UnixNano()%10000000)
-		s.mu.Lock()
 		for i := range s.state.IdeProfiles {
 			if s.state.IdeProfiles[i].ID == body.AgentID {
 				s.state.IdeProfiles[i].Connected = false

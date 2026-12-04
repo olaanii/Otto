@@ -283,7 +283,10 @@ func (m *ClerkMiddleware) verifyToken(ctx context.Context, rawToken string) (*Us
 		verifiedClaims, err := jwt.Verify(ctx, &jwt.VerifyParams{
 			Token: rawToken,
 		})
-		if err == nil && verifiedClaims != nil {
+		if err != nil {
+			return nil, fmt.Errorf("JWT verification failed: %w", err)
+		}
+		if verifiedClaims != nil {
 			userClaims := &UserClaims{
 				UserID:    verifiedClaims.Subject,
 				SessionID: verifiedClaims.SessionID,
@@ -291,6 +294,11 @@ func (m *ClerkMiddleware) verifyToken(ctx context.Context, rawToken string) (*Us
 			}
 			return userClaims, nil
 		}
+		return nil, errors.New("JWT verification returned nil claims")
+	}
+
+	if !m.config.DevMode {
+		return nil, errors.New("JWT verification requires SecretKey when DevMode is disabled")
 	}
 
 	// 2. Fast decode and validate JWT payload structure

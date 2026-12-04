@@ -227,14 +227,18 @@ func (s *Server) HandleGitPushStack(w http.ResponseWriter, r *http.Request) {
 	// Phase 1: Checkout branches, commit, push
 	for _, unit := range state.ActiveStack {
 		// Create or switch branch
-		_ = s.gitExec.Checkout(ctx, unit.BranchName, true)
+		if err := s.gitExec.Checkout(ctx, unit.BranchName, true); err != nil {
+			if err := s.gitExec.Checkout(ctx, unit.BranchName, false); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to checkout branch %s: %v", unit.BranchName, err))
+				return
+			}
+		}
 
 		// Commit scoped files
 		sha, commitErr := s.gitExec.Commit(ctx, unit.FullMessage, unit.Files)
 		if commitErr != nil {
-			// If already committed or clean, grab current SHA
-			currSHA, _ := s.gitExec.CurrentBranch(ctx)
-			sha = currSHA
+			writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to commit on branch %s: %v", unit.BranchName, commitErr))
+			return
 		}
 
 		// Push with force-with-lease

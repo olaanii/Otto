@@ -3,7 +3,6 @@ package main
 import (
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -14,10 +13,23 @@ func hasShellMetacharacters(s string) bool {
 	return strings.ContainsAny(s, "&|;`\"'<>^%!\r\n$")
 }
 
+// isAllowedAgentID restricts agent handshakes to known IDE/agent identifiers.
+func isAllowedAgentID(agentID string) bool {
+	switch agentID {
+	case "antigravity", "cursor", "vscode":
+		return true
+	default:
+		return false
+	}
+}
+
 // launchAgentHandshake dispatches the IDE URI and opens the authorization confirmation page.
 func launchAgentHandshake(agentID string, targetDir string, token string) string {
+	if !isAllowedAgentID(agentID) {
+		return ""
+	}
 	cleanDir := filepath.Clean(targetDir)
-	authUrl := "http://localhost:3000/agents/authorize?agentId=" + agentID + "&token=" + token + "&workspace=" + url.QueryEscape(cleanDir)
+	authUrl := "http://localhost:3000/agents/authorize?agentId=" + url.QueryEscape(agentID) + "&token=" + url.QueryEscape(token) + "&workspace=" + url.QueryEscape(cleanDir)
 
 	go func() {
 		if cleanDir != "" && cleanDir != "." && !hasShellMetacharacters(cleanDir) {
@@ -25,20 +37,20 @@ func launchAgentHandshake(agentID string, targetDir string, token string) string
 				if runtime.GOOS == "windows" {
 					switch agentID {
 					case "vscode":
-						_ = exec.Command("cmd", "/c", "code", cleanDir).Start()
+						_ = hiddenCommand("cmd", "/c", "code", cleanDir).Start()
 					case "cursor":
-						_ = exec.Command("cmd", "/c", "cursor", cleanDir).Start()
+						_ = hiddenCommand("cmd", "/c", "cursor", cleanDir).Start()
 					}
 				}
 			}
 		}
 
 		if runtime.GOOS == "windows" {
-			_ = exec.Command("cmd", "/c", "start", "", authUrl).Start()
+			_ = hiddenCommand("cmd", "/c", "start", "", authUrl).Start()
 		} else if runtime.GOOS == "darwin" {
-			_ = exec.Command("open", authUrl).Start()
+			_ = hiddenCommand("open", authUrl).Start()
 		} else {
-			_ = exec.Command("xdg-open", authUrl).Start()
+			_ = hiddenCommand("xdg-open", authUrl).Start()
 		}
 	}()
 	return authUrl

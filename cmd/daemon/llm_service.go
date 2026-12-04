@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -19,17 +20,31 @@ type CliToolInfo struct {
 
 // DetectLocalClis identifies installed coding agent CLIs for $0 subscription usage.
 func DetectLocalClis() []CliToolInfo {
+	home, _ := os.UserHomeDir()
+	localAppData := os.Getenv("LOCALAPPDATA")
+	if localAppData == "" && home != "" {
+		localAppData = filepath.Join(home, "AppData", "Local")
+	}
+
+	var agFallbacks []string
+	if localAppData != "" {
+		agFallbacks = append(agFallbacks, filepath.Join(localAppData, "agy", "bin", "agy.exe"))
+	}
+	if home != "" {
+		agFallbacks = append(agFallbacks, filepath.Join(home, ".gemini", "bin", "agy.exe"))
+	}
+
+	var claudeFallbacks []string
+	if home != "" {
+		claudeFallbacks = append(claudeFallbacks, filepath.Join(home, ".local", "bin", "claude.exe"))
+	}
+
 	tools := []struct {
 		id, name, sub string
 		fallbacks     []string
 	}{
-		{"antigravity", "Google Antigravity", "Google AI Pro Plan ($0 token fees)", []string{
-			`C:\Users\olani\AppData\Local\agy\bin\agy.exe`,
-			`C:\Users\olani\.gemini\bin\agy.exe`,
-		}},
-		{"claude", "Claude Code", "Claude Pro / Team Subscription", []string{
-			`C:\Users\olani\.local\bin\claude.exe`,
-		}},
+		{"antigravity", "Google Antigravity", "Google AI Pro Plan ($0 token fees)", agFallbacks},
+		{"claude", "Claude Code", "Claude Pro / Team Subscription", claudeFallbacks},
 		{"codex", "OpenAI Codex CLI", "OpenAI Subscription", nil},
 	}
 
@@ -67,7 +82,7 @@ func TestCliConnection(ctx context.Context, cliID string) (bool, string) {
 	for _, c := range clis {
 		if c.ID == cliID && c.Installed {
 			start := time.Now()
-			out, err := exec.CommandContext(ctx, "cmd", "/c", c.ID, "--version").Output()
+			out, err := hiddenCommandContext(ctx, "cmd", "/c", c.ID, "--version").Output()
 			lat := time.Since(start).Milliseconds()
 			ver := strings.TrimSpace(string(out))
 			if err == nil && ver != "" {

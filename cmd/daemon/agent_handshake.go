@@ -4,7 +4,6 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
-	"os/exec"
 	"runtime"
 	"strings"
 )
@@ -13,9 +12,9 @@ import (
 func focusOttoDesktopWindow() {
 	go func() {
 		if runtime.GOOS == "windows" {
-			_ = exec.Command("powershell", "-NoProfile", "-NonInteractive", "-Command", "$w=New-Object -ComObject WScript.Shell; $w.AppActivate('Otto'); $w.AppActivate('otto_frontend')").Run()
+			_ = hiddenCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", "$w=New-Object -ComObject WScript.Shell; $w.AppActivate('Otto'); $w.AppActivate('otto_frontend')").Run()
 		} else if runtime.GOOS == "darwin" {
-			_ = exec.Command("osascript", "-e", `tell application "Otto" to activate`).Run()
+			_ = hiddenCommand("osascript", "-e", `tell application "Otto" to activate`).Run()
 		}
 	}()
 }

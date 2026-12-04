@@ -147,9 +147,12 @@ func TestAntigravityConnectAndStatusEndpoints(t *testing.T) {
 	if recLogin.Code != http.StatusOK {
 		t.Fatalf("GET /auth/login returned %d", recLogin.Code)
 	}
+	var loginResp map[string]any
+	_ = json.Unmarshal(recLogin.Body.Bytes(), &loginResp)
+	stateToken, _ := loginResp["state"].(string)
 
 	// Test GET /auth/callback (Loopback browser redirect handler)
-	reqCallback := httptest.NewRequest(http.MethodGet, "/auth/callback?email=oauth-user@otto.dev&name=OAuth+User&provider=google", nil)
+	reqCallback := httptest.NewRequest(http.MethodGet, "/auth/callback?state="+stateToken+"&email=oauth-user@otto.dev&name=OAuth+User&provider=google", nil)
 	recCallback := httptest.NewRecorder()
 	mux.ServeHTTP(recCallback, reqCallback)
 	if recCallback.Code != http.StatusOK {
@@ -244,8 +247,18 @@ func TestAuthSessionAndCallbackFlow(t *testing.T) {
 		t.Fatalf("Expected /auth/session to return 401 when disconnected, got %d", recSession.Code)
 	}
 
-	// 2. Callback with email establishes session
-	reqCb := httptest.NewRequest(http.MethodGet, "/auth/callback?email=user@domain.com&name=Test+User", nil)
+	// 2. Obtain OAuth state from /auth/start and complete /auth/callback
+	reqStart := httptest.NewRequest(http.MethodGet, "/auth/start?format=json", nil)
+	recStart := httptest.NewRecorder()
+	mux.ServeHTTP(recStart, reqStart)
+	if recStart.Code != http.StatusOK {
+		t.Fatalf("Expected /auth/start to return 200, got %d", recStart.Code)
+	}
+	var startResp map[string]any
+	_ = json.Unmarshal(recStart.Body.Bytes(), &startResp)
+	stateTok, _ := startResp["state"].(string)
+
+	reqCb := httptest.NewRequest(http.MethodGet, "/auth/callback?state="+stateTok+"&email=user@domain.com&name=Test+User", nil)
 	recCb := httptest.NewRecorder()
 	mux.ServeHTTP(recCb, reqCb)
 	if recCb.Code != http.StatusOK {

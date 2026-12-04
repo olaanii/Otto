@@ -107,13 +107,21 @@ func (b *EventBroker) HandleEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	clientChan := make(chan SSEEvent, 32)
-	b.register <- clientChan
+	select {
+	case b.register <- clientChan:
+	case <-b.stopCh:
+		return
+	case <-r.Context().Done():
+		return
+	}
 
 	defer func() {
-		b.unregister <- clientChan
+		select {
+		case b.unregister <- clientChan:
+		case <-b.stopCh:
+		}
 	}()
 
 	// Initial connection acknowledgement

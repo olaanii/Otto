@@ -96,10 +96,10 @@ func TestClerkMiddleware_ProtectedEndpoint_MissingToken(t *testing.T) {
 	}
 }
 
-func TestClerkMiddleware_ProtectedEndpoint_ValidToken(t *testing.T) {
+func TestClerkMiddleware_ProtectedEndpoint_DevModeToken(t *testing.T) {
 	middleware := NewClerkMiddleware(ClerkConfig{
-		SecretKey: "", // use internal token claims parser
-		DevMode:   false,
+		SecretKey: "", // use internal token claims parser in dev mode
+		DevMode:   true,
 	})
 
 	token := createTestJWT(map[string]interface{}{
@@ -131,5 +131,43 @@ func TestClerkMiddleware_ProtectedEndpoint_ValidToken(t *testing.T) {
 	}
 	if userGot.Email != "test@otto.dev" {
 		t.Fatalf("expected email test@otto.dev, got %s", userGot.Email)
+	}
+}
+
+func TestClerkMiddleware_ProtectedEndpoint_RejectsForgedJWT(t *testing.T) {
+	forgedToken := createTestJWT(map[string]interface{}{
+		"sub":   "user_attacker",
+		"sid":   "sess_forged",
+		"email": "attacker@evil.test",
+		"exp":   time.Now().Add(1 * time.Hour).Unix(),
+	})
+
+	cases := []struct {
+		name      string
+		secretKey string
+	}{
+		{name: "with SecretKey", secretKey: "sk_live_dummy"},
+		{name: "without SecretKey", secretKey: ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			middleware := NewClerkMiddleware(ClerkConfig{
+				SecretKey: tc.secretKey,
+				DevMode:   false,
+			})
+			handler := middleware.Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(http.StatusOK)
+			}))
+
+			req := httptest.NewRequest(http.MethodGet, "/api/state", nil)
+			req.Header.Set("Authorization", "Bearer "+forgedToken)
+			rr := httptest.NewRecorder()
+			handler.ServeHTTP(rr, req)
+
+			if rr.Code != http.StatusUnauthorized {
+				t.Fatalf("expected 401 Unauthorized for forged JWT (%s), got %d", tc.name, rr.Code)
+			}
+		})
 	}
 }

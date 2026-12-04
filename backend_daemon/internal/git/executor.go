@@ -65,6 +65,7 @@ func (e *Executor) run(ctx context.Context, args ...string) (string, error) {
 
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = e.repoDir
+	applyHideWindow(cmd)
 
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -119,7 +120,7 @@ func (e *Executor) Status(ctx context.Context) (*RepoStatus, error) {
 		} else if strings.HasPrefix(line, "1 ") || strings.HasPrefix(line, "2 ") {
 			// Ordinary or renamed changed entry
 			// 1 <XY> <sub> <mH> <mI> <mW> <hH> <hI> <path>
-			fields := strings.Fields(line)
+			fields := strings.SplitN(line, " ", 9)
 			if len(fields) >= 9 {
 				xy := fields[1]
 				path := fields[8]
@@ -143,8 +144,20 @@ func (e *Executor) Status(ctx context.Context) (*RepoStatus, error) {
 	return status, nil
 }
 
+func validateGitRef(ref string) error {
+	if strings.HasPrefix(ref, "-") {
+		return fmt.Errorf("invalid git ref %q: cannot start with '-'", ref)
+	}
+	return nil
+}
+
 // Diff produces a parsed DiffReport for staged or unstaged changes, or against a base ref.
 func (e *Executor) Diff(ctx context.Context, staged bool, baseRef string) (*DiffReport, error) {
+	if baseRef != "" {
+		if err := validateGitRef(baseRef); err != nil {
+			return nil, err
+		}
+	}
 	args := []string{"diff", "--no-color", "--unified=3"}
 
 	if staged {
@@ -191,6 +204,9 @@ func (e *Executor) Commit(ctx context.Context, message string, files []string) (
 
 // Checkout switches to the specified branch, optionally creating it.
 func (e *Executor) Checkout(ctx context.Context, branch string, create bool) error {
+	if err := validateGitRef(branch); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -216,6 +232,14 @@ func (e *Executor) CurrentBranch(ctx context.Context) (string, error) {
 
 // CreateBranch creates a new branch without switching to it.
 func (e *Executor) CreateBranch(ctx context.Context, branch string, startPoint string) error {
+	if err := validateGitRef(branch); err != nil {
+		return err
+	}
+	if startPoint != "" {
+		if err := validateGitRef(startPoint); err != nil {
+			return err
+		}
+	}
 	args := []string{"branch", branch}
 	if startPoint != "" {
 		args = append(args, startPoint)
@@ -280,6 +304,9 @@ func (e *Executor) WorktreeList(ctx context.Context) ([]WorktreeInfo, error) {
 
 // Rebase performs a git rebase onto the specified upstream branch.
 func (e *Executor) Rebase(ctx context.Context, upstream string) error {
+	if err := validateGitRef(upstream); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 
@@ -300,6 +327,12 @@ func (e *Executor) RebaseAbort(ctx context.Context) error {
 func (e *Executor) Push(ctx context.Context, remote, branch string, forceWithLease bool) error {
 	if remote == "" {
 		remote = "origin"
+	}
+	if err := validateGitRef(remote); err != nil {
+		return err
+	}
+	if err := validateGitRef(branch); err != nil {
+		return err
 	}
 	args := []string{"push", remote, branch}
 	if forceWithLease {

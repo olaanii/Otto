@@ -268,8 +268,23 @@ func TestSecurityClerkSecretKeyUnconfigured(t *testing.T) {
 		t.Fatalf("Unexpected response body: %s", recVerify.Body.String())
 	}
 
-	// 2. GET /auth/callback without email and without CLERK_SECRET_KEY must return 500
-	reqCb := httptest.NewRequest(http.MethodGet, "/auth/callback", nil)
+	// 2. GET /auth/callback without state must return 403 Forbidden
+	reqCbNoState := httptest.NewRequest(http.MethodGet, "/auth/callback", nil)
+	recCbNoState := httptest.NewRecorder()
+	mux.ServeHTTP(recCbNoState, reqCbNoState)
+	if recCbNoState.Code != http.StatusForbidden {
+		t.Fatalf("Expected 403 for missing state on /auth/callback, got %d", recCbNoState.Code)
+	}
+
+	// 3. GET /auth/callback with valid state, without email and without CLERK_SECRET_KEY must return 500
+	reqStart := httptest.NewRequest(http.MethodGet, "/auth/start?format=json", nil)
+	recStart := httptest.NewRecorder()
+	mux.ServeHTTP(recStart, reqStart)
+	var startResp map[string]any
+	_ = json.Unmarshal(recStart.Body.Bytes(), &startResp)
+	stateTok, _ := startResp["state"].(string)
+
+	reqCb := httptest.NewRequest(http.MethodGet, "/auth/callback?state="+stateTok, nil)
 	recCb := httptest.NewRecorder()
 	mux.ServeHTTP(recCb, reqCb)
 
@@ -280,5 +295,58 @@ func TestSecurityClerkSecretKeyUnconfigured(t *testing.T) {
 	_ = json.Unmarshal(recCb.Body.Bytes(), &cbResp)
 	if cbResp["ok"] != false || !strings.Contains(cbResp["error"].(string), "CLERK_SECRET_KEY environment variable is not configured") {
 		t.Fatalf("Unexpected response body: %s", recCb.Body.String())
+	}
+}
+
+func TestSecurityClerkVerifyRequiresTicket(t *testing.T) {
+	origKey := os.Getenv("CLERK_SECRET_KEY")
+	_ = os.Setenv("CLERK_SECRET_KEY", "sk_test_dummy")
+	t.Cleanup(func() {
+		if origKey != "" {
+			_ = os.Setenv("CLERK_SECRET_KEY", origKey)
+		} else {
+			_ = os.Unsetenv("CLERK_SECRET_KEY")
+		}
+	})
+
+	_, mux := setupTestServer(t)
+
+	req := httptest.NewRequest(http.MethodPost, "/auth/clerk-verify", bytes.NewReader([]byte(`{"ticket":""}`)))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("Expected 401 Unauthorized for empty ticket, got %d: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSecurityPostStateAndSyncNowMaskSecrets(t *testing.T) {
+	server, mux := setupTestServer(t)
+
+	server.mu.Lock()
+	server.state.GitHubConfig.Token = "ghp_secret_1234567890"
+	server.state.LlmKeys = map[string]string{
+		"openai": "sk-proj-supersecretkey9999",
+	}
+	server.mu.Unlock()
+
+	reqPost := httptest.NewRequest(http.MethodPost, "/api/state", bytes.NewReader([]byte(`{"daemonActive":true}`)))
+	recPost := httptest.NewRecorder()
+	mux.ServeHTTP(recPost, reqPost)
+	if recPost.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK from POST /api/state, got %d", recPost.Code)
+	}
+	if strings.Contains(recPost.Body.String(), "sk-proj-supersecretkey9999") || strings.Contains(recPost.Body.String(), "ghp_secret_1234567890") {
+		t.Fatalf("POST /api/state leaked raw secret: %s", recPost.Body.String())
+	}
+
+	reqSync := httptest.NewRequest(http.MethodPost, "/api/github/sync-now", nil)
+	recSync := httptest.NewRecorder()
+	mux.ServeHTTP(recSync, reqSync)
+	if recSync.Code != http.StatusOK {
+		t.Fatalf("Expected 200 OK from POST /api/github/sync-now, got %d", recSync.Code)
+	}
+	if strings.Contains(recSync.Body.String(), "sk-proj-supersecretkey9999") || strings.Contains(recSync.Body.String(), "ghp_secret_1234567890") {
+		t.Fatalf("POST /api/github/sync-now leaked raw secret: %s", recSync.Body.String())
 	}
 }

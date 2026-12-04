@@ -14,6 +14,26 @@ func TestLaunchAgentHandshakeURL(t *testing.T) {
 	}
 }
 
+func TestLaunchAgentHandshake_Allowlist(t *testing.T) {
+	for _, allowed := range []string{"antigravity", "cursor", "vscode"} {
+		if !isAllowedAgentID(allowed) {
+			t.Errorf("expected %q to be allowed", allowed)
+		}
+		if u := launchAgentHandshake(allowed, "C:/test/repo", "tok"); u == "" {
+			t.Errorf("expected non-empty auth URL for %q", allowed)
+		}
+	}
+
+	for _, disallowed := range []string{"", "evil&calc.exe", "../sh", "bash", "antigravity;whoami"} {
+		if isAllowedAgentID(disallowed) {
+			t.Errorf("expected %q to be rejected", disallowed)
+		}
+		if u := launchAgentHandshake(disallowed, "C:/test/repo", "tok"); u != "" {
+			t.Errorf("expected empty auth URL for disallowed agentID %q, got %s", disallowed, u)
+		}
+	}
+}
+
 func TestProvisionOttoBridge(t *testing.T) {
 	tmpDir := t.TempDir()
 	provisionOttoBridge(tmpDir)
