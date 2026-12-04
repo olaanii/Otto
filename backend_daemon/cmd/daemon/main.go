@@ -3,28 +3,30 @@ package main
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"syscall"
+	"strconv"
 	"time"
 
-	"otto-daemon/internal/auth"
-	"otto-daemon/internal/git"
-	"otto-daemon/internal/github"
-	"otto-daemon/internal/llm"
-	"otto-daemon/internal/server"
+	"github.com/otto-git/otto/internal/auth"
+	"github.com/otto-git/otto/internal/config"
+	"github.com/otto-git/otto/internal/git"
+	"github.com/otto-git/otto/internal/github"
+	"github.com/otto-git/otto/internal/llm"
+	"github.com/otto-git/otto/internal/server"
 )
 
 func main() {
-	log.Println("🚀 Initializing Otto High-Performance Backend Daemon...")
+	log.Println("ðŸš€ Initializing Otto High-Performance Backend Daemon...")
 
-	port := getEnv("PORT", "8787")
-	host := getEnv("HOST", "127.0.0.1")
-	repoPath := getEnv("REPO_PATH", "")
+	// Load fail-closed runtime config (default port 3000 aligned across daemon/IDE/Flutter clients).
+	cfg := config.LoadConfig()
+
+	repoPath := os.Getenv("REPO_PATH")
 	if repoPath == "" {
 		cwd, err := os.Getwd()
 		if err != nil {
@@ -38,36 +40,37 @@ func main() {
 		log.Fatalf("Invalid repository path %q: %v", repoPath, err)
 	}
 
-	log.Printf("📂 Monitored repository: %s", absRepoPath)
+	log.Printf("ðŸ“‚ Monitored repository: %s", absRepoPath)
 
 	// 1. Initialize Git Executor
 	gitExec := git.NewExecutor(absRepoPath)
 	if !gitExec.IsGitRepo(context.Background()) {
-		log.Printf("⚠️ Warning: %s is not currently an initialized git repository; running in standby mode", absRepoPath)
+		log.Printf("âš ï¸ Warning: %s is not currently an initialized git repository; running in standby mode", absRepoPath)
 	} else {
 		branch, _ := gitExec.CurrentBranch(context.Background())
-		log.Printf("🌿 Active git branch: %s", branch)
+		log.Printf("ðŸŒ¿ Active git branch: %s", branch)
 	}
 
 	// 2. Initialize File System Watcher with 30ms debounce
 	watcher, err := git.NewWatcher(absRepoPath)
 	if err != nil {
-		log.Printf("⚠️ Could not start filesystem watcher on %s: %v", absRepoPath, err)
+		log.Printf("âš ï¸ Could not start filesystem watcher on %s: %v", absRepoPath, err)
 	} else {
-		log.Println("👀 Debounced file system watcher active (30ms debounce window)")
+		log.Println("ðŸ‘€ Debounced file system watcher active (30ms debounce window)")
 	}
 
-	// 3. Initialize Clerk JWT Authentication Middleware
-	clerkSecret := os.Getenv("CLERK_SECRET_KEY")
-	devMode := getEnv("CLERK_DEV_MODE", "true") == "true" || clerkSecret == ""
+	// 3. Initialize Clerk JWT Authentication Middleware (fail-closed unless explicitly opted in)
 	clerkMiddleware := auth.NewClerkMiddleware(auth.ClerkConfig{
-		SecretKey: clerkSecret,
-		DevMode:   devMode,
+		SecretKey: cfg.ClerkSecretKey,
+		JWKSURL:   cfg.ClerkJWKSURL,
+		DevMode:   cfg.DevMode,
 	})
-	if devMode {
-		log.Println("🔐 Clerk Auth: running in Development Mode (pre-authorized local claims)")
+	if cfg.ClerkSecretKey != "" {
+		log.Println("ðŸ” Clerk Auth: running in Production Mode (strict JWT / JWKS verification)")
+	} else if cfg.DevMode {
+		log.Println("âš ï¸ Clerk Auth: running in explicit Local/Dev Mode (OTTO_ALLOW_INSECURE_DEV=true or OTTO_LOCAL_FIRST=true)")
 	} else {
-		log.Println("🔐 Clerk Auth: running in Production Mode (strict JWT / JWKS verification)")
+		log.Println("ðŸ”’ Clerk Auth: FAIL-CLOSED mode (CLERK_SECRET_KEY unset and dev opt-in not enabled; protected endpoints require auth)")
 	}
 
 	// 4. Initialize Multi-Model LLM Gateway
@@ -77,7 +80,7 @@ func main() {
 	gateway.RegisterProvider(llm.NewOpenAIProvider("", "", "gpt-4o"))
 	gateway.RegisterProvider(llm.NewOllamaProvider("", "qwen2.5-coder"))
 	gateway.RegisterProvider(llm.NewLMStudioProvider("", "local-model"))
-	log.Println("🧠 Multi-model LLM Gateway initialized (Gemini, Claude, OpenAI, Ollama, LM Studio)")
+	log.Println("ðŸ§  Multi-model LLM Gateway initialized (Gemini, Claude, OpenAI, Ollama, LM Studio)")
 
 	// 5. Initialize GitHub Sync Client
 	githubToken := os.Getenv("GITHUB_TOKEN")
@@ -86,7 +89,7 @@ func main() {
 	var ghClient *github.SyncClient
 	if githubToken != "" {
 		ghClient = github.NewSyncClient(githubToken, githubOwner, githubRepo)
-		log.Printf("🐙 GitHub client configured for repo %s/%s", githubOwner, githubRepo)
+		log.Printf("ðŸ™ GitHub client configured for repo %s/%s", githubOwner, githubRepo)
 	}
 
 	// 6. Initialize HTTP Router
@@ -99,7 +102,7 @@ func main() {
 		ClerkMiddleware: clerkMiddleware,
 	})
 
-	listenAddr := fmt.Sprintf("%s:%s", host, port)
+	listenAddr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	httpServer := &http.Server{
 		Addr:              listenAddr,
 		Handler:           srvHandler,
@@ -109,18 +112,18 @@ func main() {
 
 	// Start server in background goroutine
 	go func() {
-		log.Printf("✨ Otto daemon listening on http://%s", listenAddr)
-		log.Printf("📡 Real-time SSE stream available at http://%s/api/events", listenAddr)
+		log.Printf("âœ¨ Otto daemon listening on http://%s", listenAddr)
+		log.Printf("ðŸ“¡ Real-time SSE stream available at http://%s/api/events", listenAddr)
 		if err := httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP server fatal error: %v", err)
 		}
 	}()
 
-	// 7. Handle Graceful Shutdown
+	// 7. Handle Graceful Shutdown (cross-platform os.Interrupt works on Windows and Unix)
 	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
+	signal.Notify(quit, os.Interrupt)
 	sig := <-quit
-	log.Printf("🛑 Received shutdown signal (%s), terminating gracefully...", sig)
+	log.Printf("ðŸ›‘ Received shutdown signal (%s), terminating gracefully...", sig)
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -134,13 +137,5 @@ func main() {
 	}
 
 	srvHandler.Close()
-	log.Println("👋 Otto daemon shutdown completed successfully")
-}
-
-func getEnv(key, defaultVal string) string {
-	val := os.Getenv(key)
-	if val != "" {
-		return val
-	}
-	return defaultVal
+	log.Println("ðŸ‘‹ Otto daemon shutdown completed successfully")
 }

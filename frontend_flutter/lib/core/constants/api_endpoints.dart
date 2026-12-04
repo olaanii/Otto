@@ -3,10 +3,88 @@
 class ApiEndpoints {
   const ApiEndpoints._();
 
-  static const String baseUrl = 'http://localhost:3000';
-  static const String sseStreamUrl = 'http://localhost:3000/api/events';
+  static const String defaultBaseUrl = 'http://localhost:3000';
+  static const String defaultSseStreamUrl = '$defaultBaseUrl$events';
+  static const Set<String> _loopbackHosts = {
+    'localhost',
+    '127.0.0.1',
+    '::1',
+    '[::1]',
+  };
+
+  static String _baseUrl = defaultBaseUrl;
+  static String _daemonNonce = '';
+
+  /// Active daemon base URL (resolved from daemon lockfile when available).
+  static String get baseUrl => _baseUrl;
+
+  /// Active daemon SSE stream URL derived from [baseUrl].
+  static String get sseStreamUrl => '$_baseUrl$events';
+
+  /// Active `X-Otto-Nonce` token read from the daemon lockfile, if present.
+  static String get daemonNonce => _daemonNonce;
+
+  /// Validates that [rawUrl] is an HTTP(S) loopback URL without embedded
+  /// credentials and returns its normalized origin, or `null` if rejected.
+  static String? sanitizeLoopbackUrl(String? rawUrl) {
+    if (rawUrl == null) return null;
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return null;
+
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null) return null;
+
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return null;
+    if (uri.userInfo.isNotEmpty) return null;
+
+    final host = uri.host.toLowerCase();
+    if (host.isEmpty || !_loopbackHosts.contains(host)) return null;
+
+    if (uri.hasPort && (uri.port < 1 || uri.port > 65535)) {
+      return null;
+    }
+
+    return Uri(
+      scheme: scheme,
+      host: host,
+      port: uri.hasPort ? uri.port : null,
+    ).toString();
+  }
+
+  /// Updates runtime [baseUrl], [sseStreamUrl], and [daemonNonce] from daemon
+  /// lockfile fields. Non-loopback URLs are rejected; a valid loopback [port]
+  /// fallback (`http://127.0.0.1:<port>`) is used when present.
+  static bool configureFromLockfile({
+    String? url,
+    int? port,
+    String? nonce,
+  }) {
+    final safeUrl = sanitizeLoopbackUrl(url);
+    String? resolved;
+    if (safeUrl != null) {
+      resolved = safeUrl;
+    } else if (port != null && port >= 1 && port <= 65535) {
+      resolved = 'http://127.0.0.1:$port';
+    }
+
+    if (resolved == null) {
+      return false;
+    }
+
+    _baseUrl = resolved;
+    _daemonNonce = (nonce ?? '').trim();
+    return true;
+  }
+
+  /// Resets runtime endpoint overrides back to [defaultBaseUrl].
+  static void resetRuntimeConfig() {
+    _baseUrl = defaultBaseUrl;
+    _daemonNonce = '';
+  }
 
   // Standardized Core Endpoints
+  static const String health = '/api/health';
   static const String state = '/api/state';
   static const String analyzeDiff = '/api/git/analyze';
   static const String pushStack = '/api/git/push-stack';

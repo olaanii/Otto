@@ -1,6 +1,7 @@
 import 'package:dio/dio.dart';
 import '../constants/api_endpoints.dart';
 import '../errors/exceptions.dart';
+import '../platform/daemon_supervisor.dart';
 import '../storage/secure_storage_service.dart';
 import 'clerk_auth_interceptor.dart';
 
@@ -8,12 +9,17 @@ import 'clerk_auth_interceptor.dart';
 class ApiClient {
   late final Dio dio;
   final SecureStorageService secureStorage;
+  final bool _hasFixedBaseUrl;
+  final Future<bool> Function()? _lockfileRefresher;
 
   ApiClient({
     required this.secureStorage,
     Dio? customDio,
     String? baseUrl,
-  }) {
+    Future<bool> Function()? lockfileRefresher,
+  })  : _hasFixedBaseUrl = baseUrl != null ||
+            (customDio != null && customDio.options.baseUrl.isNotEmpty),
+        _lockfileRefresher = lockfileRefresher {
     dio = customDio ??
         Dio(
           BaseOptions(
@@ -28,6 +34,26 @@ class ApiClient {
           ),
         );
 
+    dio.interceptors.insert(
+      0,
+      InterceptorsWrapper(
+        onRequest: (options, handler) {
+          if (!_hasFixedBaseUrl &&
+              (options.baseUrl.isEmpty ||
+                  options.baseUrl == ApiEndpoints.defaultBaseUrl ||
+                  options.baseUrl == dio.options.baseUrl)) {
+            options.baseUrl = ApiEndpoints.baseUrl;
+            dio.options.baseUrl = ApiEndpoints.baseUrl;
+          }
+          final nonce = ApiEndpoints.daemonNonce;
+          if (nonce.isNotEmpty && !options.headers.containsKey('X-Otto-Nonce')) {
+            options.headers['X-Otto-Nonce'] = nonce;
+          }
+          handler.next(options);
+        },
+      ),
+    );
+
     dio.interceptors.add(
       ClerkAuthInterceptor(
         secureStorage: secureStorage,
@@ -41,17 +67,15 @@ class ApiClient {
     Map<String, dynamic>? queryParameters,
     Options? options,
     CancelToken? cancelToken,
-  }) async {
-    try {
-      return await dio.get<T>(
+  }) {
+    return _executeWithLockfileRefresh(
+      () => dio.get<T>(
         path,
         queryParameters: queryParameters,
         options: options,
         cancelToken: cancelToken,
-      );
-    } on DioException catch (e) {
-      throw _handleDioError(e);
-    }
+      ),
+    );
   }
 
   Future<Response<T>> post<T>(
@@ -60,18 +84,16 @@ class ApiClient {
     Map<String, dynamic>? queryParameters,
     Options? options,
     CancelToken? cancelToken,
-  }) async {
-    try {
-      return await dio.post<T>(
+  }) {
+    return _executeWithLockfileRefresh(
+      () => dio.post<T>(
         path,
         data: data,
         queryParameters: queryParameters,
         options: options,
         cancelToken: cancelToken,
-      );
-    } on DioException catch (e) {
-      throw _handleDioError(e);
-    }
+      ),
+    );
   }
 
   Future<Response<T>> put<T>(
@@ -79,17 +101,15 @@ class ApiClient {
     dynamic data,
     Map<String, dynamic>? queryParameters,
     Options? options,
-  }) async {
-    try {
-      return await dio.put<T>(
+  }) {
+    return _executeWithLockfileRefresh(
+      () => dio.put<T>(
         path,
         data: data,
         queryParameters: queryParameters,
         options: options,
-      );
-    } on DioException catch (e) {
-      throw _handleDioError(e);
-    }
+      ),
+    );
   }
 
   Future<Response<T>> delete<T>(
@@ -97,17 +117,56 @@ class ApiClient {
     dynamic data,
     Map<String, dynamic>? queryParameters,
     Options? options,
-  }) async {
-    try {
-      return await dio.delete<T>(
+  }) {
+    return _executeWithLockfileRefresh(
+      () => dio.delete<T>(
         path,
         data: data,
         queryParameters: queryParameters,
         options: options,
-      );
+      ),
+    );
+  }
+
+  Future<Response<T>> _executeWithLockfileRefresh<T>(
+    Future<Response<T>> Function() send,
+  ) async {
+    try {
+      return await send();
     } on DioException catch (e) {
+      if (!_hasFixedBaseUrl && _isConnectionFailure(e)) {
+        final previousBaseUrl = e.requestOptions.baseUrl.isNotEmpty
+            ? e.requestOptions.baseUrl
+            : dio.options.baseUrl;
+        final previousNonce = ApiEndpoints.daemonNonce;
+
+        final refreshed = await _refreshFromLockfile();
+        if (refreshed &&
+            (ApiEndpoints.baseUrl != previousBaseUrl ||
+                ApiEndpoints.daemonNonce != previousNonce)) {
+          dio.options.baseUrl = ApiEndpoints.baseUrl;
+          try {
+            return await send();
+          } on DioException catch (retryErr) {
+            throw _handleDioError(retryErr);
+          }
+        }
+      }
       throw _handleDioError(e);
     }
+  }
+
+  bool _isConnectionFailure(DioException error) {
+    return error.type == DioExceptionType.connectionError ||
+        error.type == DioExceptionType.connectionTimeout;
+  }
+
+  Future<bool> _refreshFromLockfile() async {
+    final refresher = _lockfileRefresher;
+    if (refresher != null) {
+      return refresher();
+    }
+    return (await DaemonSupervisor.instance.refreshEndpointsFromLockfile()) != null;
   }
 
   Exception _handleDioError(DioException error) {
@@ -118,7 +177,9 @@ class ApiClient {
         : (respData is String && respData.trim().isNotEmpty ? respData.trim() : null);
     final isVerboseDio = error.message?.contains('RequestOptions.validateStatus') == true;
     final fallbackMsg = isVerboseDio
-        ? (statusCode != null ? 'HTTP $statusCode: ${error.response?.statusMessage ?? "Request could not be processed"}' : 'Request could not be processed')
+        ? (statusCode != null
+            ? 'HTTP $statusCode: ${error.response?.statusMessage ?? 'Request could not be processed'}'
+            : 'Request could not be processed')
         : (error.message ?? 'Unknown network error');
     final message = serverError ?? fallbackMsg;
 
@@ -133,13 +194,18 @@ class ApiClient {
           return ClerkAuthException(message, statusCode: statusCode);
         }
         if (statusCode == 409) {
-          final conflicts = (error.response?.data?['conflicting_files'] as List<dynamic>?)
-                  ?.map((e) => e.toString())
-                  .toList() ??
-              const <String>[];
+          final rawConflicts = respData is Map
+              ? (respData['conflicting_files'] ?? respData['conflicts'])
+              : null;
+          final conflicts = rawConflicts is List
+              ? rawConflicts
+                  .map((e) => e is Map ? (e['file'] ?? e['path'] ?? e).toString() : e.toString())
+                  .where((s) => s.isNotEmpty)
+                  .toList()
+              : const <String>[];
           return GitOperationException(message, conflictingFiles: conflicts);
         }
-        return ServerException(message, statusCode: statusCode, responseData: error.response?.data);
+        return ServerException(message, statusCode: statusCode, responseData: respData);
       case DioExceptionType.cancel:
         return const NetworkException('Request was cancelled');
       case DioExceptionType.badCertificate:

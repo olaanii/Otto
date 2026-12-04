@@ -95,6 +95,9 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.workspace.onDidChangeConfiguration((e) => {
       if (e.affectsConfiguration('otto')) {
         daemonClient.refreshConfig();
+        if (e.affectsConfiguration('otto.daemonUrl') || e.affectsConfiguration('otto.clerkToken')) {
+          setupEventSubscription();
+        }
         refreshState();
       }
     })

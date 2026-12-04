@@ -126,8 +126,15 @@ export interface DaemonAnalyzeResponse {
 
 export interface DaemonPushStackRequest {
   commitIds?: string[];
+  selectedHunkIds?: string[];
   pushAll?: boolean;
   autoOpenPrs?: boolean;
+}
+
+export interface DaemonLockfile {
+  port?: number;
+  url?: string;
+  nonce?: string;
 }
 
 export interface DaemonPushStackResponse {

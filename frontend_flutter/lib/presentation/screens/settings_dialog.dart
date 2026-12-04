@@ -39,6 +39,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
 
   // LLM Providers
   int _llmArchitectureMode = 0; // 0 = Local CLI Subscriptions ($0 Cost), 1 = Bring Your Own Key (BYOK)
+  bool _isLoadingLlmProviders = true;
+  List<Map<String, dynamic>> _localClis = const [];
+  List<Map<String, dynamic>> _providers = const [];
   final _geminiKeyController = TextEditingController();
   final _anthropicKeyController = TextEditingController();
   final _openaiKeyController = TextEditingController();
@@ -118,10 +121,43 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
     try {
       final client = ref.read(apiClientProvider);
       final resp = await client.get<Map<String, dynamic>>(ApiEndpoints.providers);
-      if (resp.data?['ok'] == true) {
-        // Providers loaded
+      final data = resp.data;
+      if (data != null && (data['ok'] == true || data['localClis'] != null || data['providers'] != null)) {
+        final rawClis = data['localClis'] as List<dynamic>? ?? const [];
+        final rawProviders = data['providers'] as List<dynamic>? ?? const [];
+        if (mounted) {
+          setState(() {
+            _localClis = rawClis
+                .whereType<Map<dynamic, dynamic>>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+            _providers = rawProviders
+                .whereType<Map<dynamic, dynamic>>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+            _isLoadingLlmProviders = false;
+          });
+        }
+        return;
       }
     } catch (_) {}
+    if (mounted) {
+      setState(() => _isLoadingLlmProviders = false);
+    }
+  }
+
+  Map<String, dynamic>? _findLocalCli(String id) {
+    for (final cli in _localClis) {
+      if (cli['id']?.toString() == id) return cli;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findProvider(String id) {
+    for (final prov in _providers) {
+      if (prov['id']?.toString() == id) return prov;
+    }
+    return null;
   }
 
   Future<void> _connectGithub({required String method}) async {
@@ -441,7 +477,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _connectedGithubUser!['name'] ?? _connectedGithubUser!['login'] ?? 'Connected',
+                          (_connectedGithubUser!['name'] ?? _connectedGithubUser!['login'] ?? 'Connected').toString(),
                           style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
                         ),
                         Text(
@@ -560,7 +596,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
           const SizedBox(height: 14),
 
           // Architecture Selector
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               ChoiceChip(
                 label: const Text('Local CLI Subscriptions (\$0 Cost)'),
@@ -569,7 +607,6 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
                   if (val) setState(() => _llmArchitectureMode = 0);
                 },
               ),
-              const SizedBox(width: 8),
               ChoiceChip(
                 label: const Text('Bring Your Own Key (BYOK)'),
                 selected: _llmArchitectureMode == 1,
@@ -582,105 +619,40 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
           const SizedBox(height: 14),
 
           if (_llmArchitectureMode == 0) ...[
-            // Local CLI Wrappers
-            // Antigravity (Pro Subscription)
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF1B2A1B),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: const Color(0xFF2E7D32)),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.verified_rounded, color: Color(0xFF81C784), size: 22),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text('Google Antigravity (Google AI Pro Plan)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13, color: Colors.white)),
-                      ),
-                      OutlinedButton(
-                        onPressed: _isSavingLlm ? null : () => _testLlmConnection(mode: 'cli', providerId: 'antigravity'),
-                        child: const Text('Test CLI'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text('Status: Detected agy.exe CLI • \$0 extra token fees', style: TextStyle(fontSize: 11, color: isDark ? AppColors.zinc300 : AppColors.zinc700)),
-                  Text('Direct local process wrapper with authenticated Google AI Pro plan.', style: TextStyle(fontSize: 10.5, color: isDark ? AppColors.zinc400 : AppColors.zinc600)),
-                ],
-              ),
+            _buildLocalCliCard(
+              cliId: 'antigravity',
+              title: 'Google Antigravity (Google AI Pro Plan)',
+              description: 'Direct local process wrapper (agy) with authenticated Google AI Pro plan.',
+              notInstalledHint: 'agy CLI not found on PATH',
+              icon: Icons.verified_rounded,
+              iconColor: const Color(0xFF81C784),
+              isDark: isDark,
             ),
             const SizedBox(height: 12),
-
-            // Claude Code CLI
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF282830) : const Color(0xFFF4F4F6),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: isDark ? AppColors.borderDark : AppColors.borderLight),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      const Icon(Icons.terminal_rounded, color: Color(0xFFE57B42), size: 22),
-                      const SizedBox(width: 8),
-                      const Expanded(
-                        child: Text('Claude Code CLI (Claude Pro / Team)', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                      ),
-                      OutlinedButton(
-                        onPressed: _isSavingLlm ? null : () => _testLlmConnection(mode: 'cli', providerId: 'claude'),
-                        child: const Text('Test CLI'),
-                      ),
-                      const SizedBox(width: 6),
-                      FilledButton(
-                        onPressed: _isSavingLlm ? null : () => _configureLlmProvider('claude_cli', 'subscription'),
-                        style: FilledButton.styleFrom(backgroundColor: AppColors.indigo600),
-                        child: const Text('Activate'),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text('Status: Detected claude.exe (v2.1.326)', style: TextStyle(fontSize: 11, color: isDark ? AppColors.zinc300 : AppColors.zinc700)),
-                  Text('Executes Claude Code in headless non-interactive mode using local subscription.', style: TextStyle(fontSize: 10.5, color: isDark ? AppColors.zinc400 : AppColors.zinc600)),
-                ],
-              ),
+            _buildLocalCliCard(
+              cliId: 'claude',
+              title: 'Claude Code CLI (Claude Pro / Team)',
+              description: 'Executes Claude Code in headless non-interactive mode using local subscription.',
+              notInstalledHint: 'Install claude CLI to enable',
+              icon: Icons.terminal_rounded,
+              iconColor: const Color(0xFFE57B42),
+              isDark: isDark,
+              activateProviderId: 'claude_cli',
             ),
             const SizedBox(height: 12),
-
-            // Codex CLI
-            Container(
-              padding: const EdgeInsets.all(12),
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF282830) : const Color(0xFFF4F4F6),
-                borderRadius: BorderRadius.circular(8),
-                border: Border.all(color: isDark ? AppColors.borderDark : AppColors.borderLight),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Row(
-                    children: [
-                      Icon(Icons.smart_toy_outlined, color: Colors.blueAccent, size: 22),
-                      SizedBox(width: 8),
-                      Expanded(
-                        child: Text('OpenAI Codex CLI', style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13)),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 6),
-                  Text('Status: Optional wrapper (install via npm i -g @openai/codex)', style: TextStyle(fontSize: 11, color: isDark ? AppColors.zinc400 : AppColors.zinc600)),
-                ],
-              ),
+            _buildLocalCliCard(
+              cliId: 'codex',
+              title: 'OpenAI Codex CLI',
+              description: 'Executes OpenAI Codex CLI using local subscription.',
+              notInstalledHint: 'Optional wrapper (install via npm i -g @openai/codex)',
+              icon: Icons.smart_toy_outlined,
+              iconColor: Colors.blueAccent,
+              isDark: isDark,
             ),
           ] else ...[
             // BYOK Cards
             _buildProviderCard(
+              providerId: 'gemini',
               title: 'Google AI Studio (Gemini Free Tier)',
               hint: 'AIzaSy...',
               controller: _geminiKeyController,
@@ -691,6 +663,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
             const SizedBox(height: 12),
 
             _buildProviderCard(
+              providerId: 'openai',
               title: 'OpenAI (GPT-4o / O3-Mini)',
               hint: 'sk-...',
               controller: _openaiKeyController,
@@ -701,6 +674,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
             const SizedBox(height: 12),
 
             _buildProviderCard(
+              providerId: 'anthropic',
               title: 'Anthropic Claude (Pay-As-You-Go API)',
               hint: 'sk-ant-...',
               controller: _anthropicKeyController,
@@ -711,6 +685,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
             const SizedBox(height: 12),
 
             _buildProviderCard(
+              providerId: 'openrouter',
               title: 'OpenRouter (Unified Multi-Model API)',
               hint: 'sk-or-...',
               controller: _openrouterKeyController,
@@ -796,7 +771,103 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
     );
   }
 
+  Widget _buildLocalCliCard({
+    required String cliId,
+    required String title,
+    required String description,
+    required String notInstalledHint,
+    required IconData icon,
+    required Color iconColor,
+    required bool isDark,
+    String? activateProviderId,
+  }) {
+    final cli = _findLocalCli(cliId);
+    final installed = cli?['installed'] == true;
+    final binaryPath = (cli?['binaryPath'] as String? ?? '').trim();
+    final version = (cli?['version'] as String? ?? '').trim();
+    final subscription = (cli?['subscription'] as String? ?? '').trim();
+
+    final String statusText;
+    if (_isLoadingLlmProviders) {
+      statusText = 'Status: Checking local CLI...';
+    } else if (installed) {
+      final versionSuffix = version.isNotEmpty ? ' ($version)' : '';
+      final pathSuffix = binaryPath.isNotEmpty ? ' • $binaryPath' : '';
+      statusText = 'Status: Installed$versionSuffix$pathSuffix';
+    } else {
+      statusText = 'Status: Not installed • $notInstalledHint';
+    }
+
+    final borderColor = installed
+        ? const Color(0xFF2E7D32)
+        : (isDark ? AppColors.borderDark : AppColors.borderLight);
+    final cardColor = installed
+        ? (isDark ? const Color(0xFF1B2A1B) : const Color(0xFFF1F8F1))
+        : (isDark ? const Color(0xFF282830) : const Color(0xFFF4F4F6));
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cardColor,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(icon, color: installed ? iconColor : AppColors.zinc500, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  title,
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                    color: isDark ? Colors.white : Colors.black87,
+                  ),
+                ),
+              ),
+              OutlinedButton(
+                onPressed: (!_isSavingLlm && installed)
+                    ? () => _testLlmConnection(mode: 'cli', providerId: cliId)
+                    : null,
+                child: const Text('Test CLI'),
+              ),
+              if (activateProviderId != null) ...[
+                const SizedBox(width: 6),
+                FilledButton(
+                  onPressed: (!_isSavingLlm && installed)
+                      ? () => _configureLlmProvider(activateProviderId, 'subscription')
+                      : null,
+                  style: FilledButton.styleFrom(backgroundColor: AppColors.indigo600),
+                  child: const Text('Activate'),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            statusText,
+            style: TextStyle(
+              fontSize: 11,
+              color: installed
+                  ? (isDark ? AppColors.zinc200 : AppColors.zinc800)
+                  : (isDark ? AppColors.zinc400 : AppColors.zinc600),
+            ),
+          ),
+          Text(
+            subscription.isNotEmpty ? '$description ($subscription)' : description,
+            style: TextStyle(fontSize: 10.5, color: isDark ? AppColors.zinc400 : AppColors.zinc600),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildProviderCard({
+    required String providerId,
     required String title,
     required String hint,
     required TextEditingController controller,
@@ -804,6 +875,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
     VoidCallback? onTest,
     required bool isDark,
   }) {
+    final isConfigured = _findProvider(providerId)?['isConfigured'] == true;
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
@@ -814,7 +886,23 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> with SingleTick
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+          Row(
+            children: [
+              Expanded(child: Text(title, style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13))),
+              if (isConfigured)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2E7D32).withOpacity(0.2),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: const Text(
+                    'Configured',
+                    style: TextStyle(fontSize: 10, fontWeight: FontWeight.w600, color: Color(0xFF81C784)),
+                  ),
+                ),
+            ],
+          ),
           const SizedBox(height: 8),
           Row(
             children: [

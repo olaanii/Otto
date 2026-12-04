@@ -2,9 +2,10 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
+import 'window_manager_service.dart';
 
 /// Global hotkey service listening for desktop keyboard shortcuts
-/// (e.g. `Ctrl+Shift+K` / `Cmd+Shift+K`) to toggle the Otto HUD overlay.
+/// (e.g. `Ctrl+Shift+K` / `Cmd+Shift+K`) to restore focus and toggle the Otto HUD overlay.
 class HotkeyService {
   HotkeyService._();
   static final HotkeyService instance = HotkeyService._();
@@ -23,7 +24,8 @@ class HotkeyService {
     try {
       await hotKeyManager.unregisterAll();
 
-      final modifier = Platform.isMacOS ? HotKeyModifier.meta : HotKeyModifier.control;
+      final modifier =
+          Platform.isMacOS ? HotKeyModifier.meta : HotKeyModifier.control;
       _hudHotKey = HotKey(
         key: PhysicalKeyboardKey.keyK,
         modifiers: [modifier, HotKeyModifier.shift],
@@ -32,7 +34,8 @@ class HotkeyService {
 
       await hotKeyManager.register(
         _hudHotKey!,
-        keyDownHandler: (hotKey) {
+        keyDownHandler: (hotKey) async {
+          await WindowManagerService.instance.showAndFocus();
           _onHudTriggered?.call();
         },
       );
@@ -42,10 +45,16 @@ class HotkeyService {
   }
 
   Future<void> dispose() async {
-    if (isDesktop && _hudHotKey != null) {
+    final hotKey = _hudHotKey;
+    _hudHotKey = null;
+    _onHudTriggered = null;
+
+    if (isDesktop && hotKey != null) {
       try {
-        await hotKeyManager.unregister(_hudHotKey!);
-      } catch (_) {}
+        await hotKeyManager.unregister(hotKey);
+      } catch (e) {
+        debugPrint('Hotkey unregistration skipped: $e');
+      }
     }
   }
 }
