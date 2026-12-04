@@ -1,4 +1,5 @@
-﻿import express from 'express';
+﻿import 'dotenv/config';
+import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -115,6 +116,7 @@ function getGenAIClient(): GoogleGenAI | null {
 async function startServer() {
   const app = express();
   const PORT = 3000;
+  const HOST = process.env.HOST || '127.0.0.1';
 
   app.use(express.json({ limit: '2mb' }));
 
@@ -124,7 +126,11 @@ async function startServer() {
   const sseClients: express.Response[] = [];
 
   function broadcastSseEvent(eventName: string, data: unknown): void {
-    const payload = `event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`;
+    const wrapped =
+      data && typeof data === 'object' && !Array.isArray(data)
+        ? { type: 'state_updated', event: eventName, ...data }
+        : { type: 'state_updated', event: eventName, data };
+    const payload = `event: ${eventName}\ndata: ${JSON.stringify(wrapped)}\n\n`;
     for (let i = sseClients.length - 1; i >= 0; i--) {
       try {
         sseClients[i].write(payload);
@@ -138,11 +144,30 @@ async function startServer() {
     res.json(appState);
   });
 
+  const ALLOWED_STATE_KEYS: ReadonlyArray<keyof PersistedState> = [
+    'connectedUser',
+    'policy',
+    'githubConfig',
+    'ideProfiles',
+    'workingTreeHunks',
+    'stagedAtomicStack',
+    'pushedStack',
+    'promptStream',
+    'dailyCadence',
+    'daemonActive',
+  ];
+
   app.post('/api/state', (req, res) => {
-    const body = req.body as Partial<PersistedState>;
+    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    const sanitizedUpdate: Partial<PersistedState> = {};
+    for (const key of ALLOWED_STATE_KEYS) {
+      if (Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined) {
+        (sanitizedUpdate as Record<string, unknown>)[key] = body[key];
+      }
+    }
     appState = {
       ...appState,
-      ...body,
+      ...sanitizedUpdate,
     };
     saveState(appState);
     broadcastSseEvent('workspace_changed', appState);
@@ -208,9 +233,6 @@ async function startServer() {
         : p
     );
 
-    saveState(appState);
-    appState.connectedUser = { email: userEmail, name: userName, authProvider: provider, avatarUrl };
-    saveState(appState);
     appState.connectedUser = { email: userEmail, name: userName, authProvider: provider, avatarUrl };
     saveState(appState);
     broadcastSseEvent('antigravity_connected', antigravitySession);
@@ -495,8 +517,16 @@ async function startServer() {
     };
     const cId = commitId || commit_id;
     const hId = hunkIdToExtract || hunk_id;
+    if (!cId) {
+      res.status(404).json({ ok: false, error: 'Missing commitId' });
+      return;
+    }
     const targetIdx = appState.stagedAtomicStack.findIndex((c) => c.id === cId);
-    if (targetIdx !== -1 && hId) {
+    if (targetIdx === -1) {
+      res.status(404).json({ ok: false, error: `Commit not found: ${cId}` });
+      return;
+    }
+    if (hId) {
       const splitPair = splitAtomicCommit(
         appState.stagedAtomicStack[targetIdx],
         [hId],
@@ -520,23 +550,30 @@ async function startServer() {
       orderedCommitIds?: string[];
     };
     const ids: string[] = orderedCommitIds || ordered_commit_ids || [];
-    if (ids.length > 0) {
-      const idMap = new Map(appState.stagedAtomicStack.map((c) => [c.id, c]));
-      const reordered: AtomicCommitUnit[] = [];
-      for (const id of ids) {
-        const item = idMap.get(id);
-        if (item) {
-          reordered.push(item);
-          idMap.delete(id);
-        }
-      }
-      for (const rem of idMap.values()) {
-        reordered.push(rem);
-      }
-      appState.stagedAtomicStack = reordered;
-      saveState(appState);
-      broadcastSseEvent('workspace_changed', appState);
+    if (ids.length === 0) {
+      res.status(404).json({ ok: false, error: 'Missing orderedCommitIds' });
+      return;
     }
+    const idMap = new Map(appState.stagedAtomicStack.map((c) => [c.id, c]));
+    const missingId = ids.find((id) => !idMap.has(id));
+    if (missingId) {
+      res.status(404).json({ ok: false, error: `Commit not found: ${missingId}` });
+      return;
+    }
+    const reordered: AtomicCommitUnit[] = [];
+    for (const id of ids) {
+      const item = idMap.get(id);
+      if (item) {
+        reordered.push(item);
+        idMap.delete(id);
+      }
+    }
+    for (const rem of idMap.values()) {
+      reordered.push(rem);
+    }
+    appState.stagedAtomicStack = reordered;
+    saveState(appState);
+    broadcastSseEvent('workspace_changed', appState);
     res.json({ ok: true, commits: appState.stagedAtomicStack });
   });
 
@@ -670,6 +707,10 @@ async function startServer() {
     }
   });
 
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ ok: false, error: 'API route not found' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -684,8 +725,8 @@ async function startServer() {
     });
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`AtomikGit server listening on http://localhost:${PORT}`);
+  app.listen(PORT, HOST, () => {
+    console.log(`AtomikGit server listening on http://${HOST}:${PORT}`);
   });
 }
 

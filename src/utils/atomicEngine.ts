@@ -1117,7 +1117,7 @@ export function generateLocalDaemonScript(
  *   node atomik-agent.mjs --watch
  */
 
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { watch } from 'node:fs';
 
 const POLICY = {
@@ -1131,7 +1131,7 @@ const POLICY = {
 };
 
 function getModifiedFiles() {
-  const raw = execSync('git status --porcelain', { encoding: 'utf8' });
+  const raw = execFileSync('git', ['status', '--porcelain'], { encoding: 'utf8' });
   return raw
     .split('\\n')
     .filter(Boolean)
@@ -1165,13 +1165,12 @@ function runAtomicCycle() {
     }
 
     batches.forEach((batch, index) => {
-      const stagedList = batch.map((f) => \`"\${f}"\`).join(' ');
-      execSync(\`git add \${stagedList}\`);
+      execFileSync('git', ['add', '--', ...batch]);
       const suffix = batches.length > 1 ? \` (slice \${index + 1}/\${batches.length})\` : '';
       const message = \`\${headerPrefix}: progressive atomic update for \${batch[0]}\${suffix}\`;
-      execSync(\`git commit -m "\${message}"\`);
+      execFileSync('git', ['commit', '-m', message]);
       if (POLICY.autoPush) {
-        execSync('git push origin HEAD');
+        execFileSync('git', ['push', 'origin', 'HEAD']);
       }
       console.log(\`[AtomikGit] Committed & pushed atomic slice: \${message}\`);
     });

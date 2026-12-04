@@ -26,7 +26,7 @@ export const INITIAL_GITHUB_CONFIG: GitHubConnectionConfig = {
   defaultBranch: 'main',
   connected: false,
   lastSyncedAt: '',
-  mode: 'live',
+  mode: 'simulated_git_ledger',
 };
 
 export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
@@ -38,7 +38,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'cursor',
@@ -48,7 +48,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'claude-code',
@@ -58,7 +58,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'codex-cli',
@@ -68,7 +68,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'vscode',
@@ -78,7 +78,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'windsurf',
@@ -88,7 +88,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'gemini-cli',
@@ -98,7 +98,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
   {
     id: 'kiro',
@@ -108,7 +108,7 @@ export const INITIAL_IDE_PROFILES: IdeAgentProfile[] = [
     filesInFlight: 0,
     autoCommittedToday: 0,
     prsCreatedToday: 0,
-    status: 'idle',
+    status: 'watching_realtime',
   },
 ];
 

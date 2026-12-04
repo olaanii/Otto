@@ -125,7 +125,6 @@ export class OttoHudPanel {
         `Otto: Successfully pushed ${res.pushedCount} atomic PR${res.pushedCount === 1 ? '' : 's'} (PR #${res.latestPrNumber})!`
       );
       await this.refresh();
-      vscode.commands.executeCommand('otto.syncNow');
     } catch (err: any) {
       vscode.window.showErrorMessage(`Otto push failed: ${err.message}`);
     }
@@ -620,7 +619,7 @@ export class OttoHudPanel {
             <div class="hunk-header">
               <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
                 <input type="checkbox" checked id="chk-hunk-\${i}" onchange="toggleHunkSelection(\${i}, \${h.additions + h.deletions})" />
-                <span class="hunk-file">\${h.filePath}</span>
+                <span class="hunk-file">\${escapeHtml(h.filePath)}</span>
               </label>
               <span class="hunk-stats">
                 <span class="stat-add">+\${h.additions}</span>

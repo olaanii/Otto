@@ -320,16 +320,165 @@ test('centralized hotkeyManager serializes keyboard events, matches shortcuts, a
   assert.ok(cursorExport.includes('"hostIde": "cursor"'));
 });
 
+const TEST_GITHUB_CONFIG = {
+  owner: 'acme',
+  repo: 'otto-payments',
+  defaultBranch: 'main',
+  connected: true,
+  lastSyncedAt: 'Just now',
+  mode: 'simulated_git_ledger' as const,
+};
+
+const TEST_WORKING_TREE_HUNKS: DiffHunk[] = [
+  {
+    id: 'wt-refactor-1',
+    filePath: 'src/types/payment.ts',
+    moduleScope: 'payment',
+    intent: 'refactor',
+    summary: 'extract strict webhook signature contract',
+    additions: 18,
+    deletions: 4,
+    diffSnippet:
+      '@@ -1,4 +1,18 @@\n+export interface PaymentWebhookPayload {\n+  signature: string;\n+}',
+  },
+  {
+    id: 'wt-refactor-2',
+    filePath: 'src/payment/signatureCrypto.ts',
+    moduleScope: 'payment',
+    intent: 'refactor',
+    summary: 'use timingSafeEqual for HMAC verification',
+    additions: 14,
+    deletions: 3,
+    diffSnippet:
+      '@@ -10,3 +10,14 @@\n+import { timingSafeEqual } from "node:crypto";\n+export function verifySig() { return timingSafeEqual(a, b); }',
+  },
+  {
+    id: 'wt-feat-1',
+    filePath: 'src/payment/retryQueue.ts',
+    moduleScope: 'payment',
+    intent: 'feat',
+    summary: 'add exponential backoff dead-letter queue',
+    additions: 36,
+    deletions: 6,
+    diffSnippet:
+      '@@ -1,6 +1,18 @@\n+export class RetryQueue {}\n@@ -22,2 +34,20 @@\n+export function enqueueDeadLetter() {}',
+  },
+  {
+    id: 'wt-fix-1',
+    filePath: 'src/types/payment.ts',
+    moduleScope: 'payment',
+    intent: 'fix',
+    summary: 'guard missing timestamp header on webhook',
+    additions: 12,
+    deletions: 2,
+    diffSnippet:
+      '@@ -18,2 +18,12 @@\n+export interface TimestampGuard { required: true; }\n@@ -35,2 +45,6 @@\n+export const MAX_SKEW_SEC = 300;',
+  },
+  {
+    id: 'wt-test-1',
+    filePath: 'src/payment/signatureCrypto.test.ts',
+    moduleScope: 'payment',
+    intent: 'test',
+    summary: 'verify timingSafeEqual and skew window',
+    additions: 24,
+    deletions: 0,
+    diffSnippet:
+      '@@ -1,0 +1,12 @@\n+test("timingSafeEqual", () => {});\n@@ -15,0 +15,12 @@\n+test("skew", () => {});',
+  },
+];
+
+const TEST_PUSHED_STACK = [
+  {
+    id: 'pushed-142',
+    type: 'feat' as const,
+    scope: 'db',
+    title: 'add idempotency key index',
+    conventionalHeader: 'feat(db): add idempotency key index',
+    bodyBullets: [
+      'src/db/schema.ts: add idempotencyKey column (+14 / -2 LOC)',
+      'src/db/migrations/004_ledger_idx.sql: create unique index (+10 / -0 LOC)',
+    ],
+    branchName: 'atomik/feat-db-142',
+    parentBranch: 'main',
+    hunks: [
+      {
+        id: 'p-h1',
+        filePath: 'src/db/schema.ts',
+        moduleScope: 'db',
+        intent: 'feat' as const,
+        summary: 'add idempotencyKey column',
+        additions: 14,
+        deletions: 2,
+        diffSnippet: '@@ -1,2 +1,14 @@\n+export const idempotencyKey = text("idempotency_key");',
+      },
+      {
+        id: 'p-h2',
+        filePath: 'src/db/migrations/004_ledger_idx.sql',
+        moduleScope: 'db',
+        intent: 'feat' as const,
+        summary: 'create unique index',
+        additions: 10,
+        deletions: 0,
+        diffSnippet: '@@ -0,0 +1,10 @@\n+CREATE UNIQUE INDEX idx_ledger_idempotency ON ledger(idempotency_key);',
+      },
+    ],
+    totalAdditions: 24,
+    totalDeletions: 2,
+    totalLoc: 26,
+    reviewMinutes: 2,
+    complianceScore: 100,
+    violations: [],
+    status: 'merged' as const,
+    prNumber: 142,
+    sha: 'abc142',
+    createdAt: '2026-12-01T10:00:00.000Z',
+  },
+  {
+    id: 'pushed-143',
+    type: 'feat' as const,
+    scope: 'auth',
+    title: 'add token refresh jitter',
+    conventionalHeader: 'feat(auth): add token refresh jitter',
+    bodyBullets: [
+      'src/auth/tokenRefresh.ts: add exponential jitter (+18 / -4 LOC)',
+    ],
+    branchName: 'atomik/feat-auth-143',
+    parentBranch: 'atomik/feat-db-142',
+    hunks: [
+      {
+        id: 'p-h3',
+        filePath: 'src/auth/tokenRefresh.ts',
+        moduleScope: 'auth',
+        intent: 'feat' as const,
+        summary: 'add exponential jitter',
+        additions: 18,
+        deletions: 4,
+        diffSnippet:
+          '@@ -1,4 +1,10 @@\n+export const JITTER_MS = 250;\n@@ -20,2 +26,8 @@\n+export function nextRetryDelay() { return JITTER_MS; }',
+      },
+    ],
+    totalAdditions: 18,
+    totalDeletions: 4,
+    totalLoc: 22,
+    reviewMinutes: 2,
+    complianceScore: 100,
+    violations: [],
+    status: 'draft' as const,
+    prNumber: 143,
+    sha: 'abc143',
+    createdAt: '2026-12-02T10:00:00.000Z',
+  },
+];
+
 test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers and replace empty or placeholder hunks', async () => {
   const {
     isPlaceholderDiffSnippet,
     parseUnifiedDiffLines,
     resolveCommitRealHunks,
   } = await import('./atomicEngine');
-  const { INITIAL_PUSHED_STACK } = await import('./seedData');
 
   // Every seeded pushed commit must have non-empty, non-placeholder diff hunks
-  for (const unit of INITIAL_PUSHED_STACK) {
+  for (const unit of TEST_PUSHED_STACK) {
     assert.ok(unit.hunks.length >= 1, `Expected hunks for ${unit.id}`);
     for (const h of unit.hunks) {
       assert.equal(isPlaceholderDiffSnippet(h.diffSnippet), false);
@@ -355,7 +504,7 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
 
   // Test fallback synthesis when a cached commit has empty hunks
   const legacyUnit = {
-    ...INITIAL_PUSHED_STACK[0],
+    ...TEST_PUSHED_STACK[0],
     hunks: [],
   };
   const resolved = resolveCommitRealHunks(legacyUnit);
@@ -367,9 +516,6 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
   const { detectSyntaxLanguage, extractNavigableHunks } = await import(
     './atomicEngine'
   );
-  const { INITIAL_WORKING_TREE_HUNKS, INITIAL_POLICY } = await import(
-    './seedData'
-  );
 
   assert.equal(detectSyntaxLanguage('src/components/ReceiptSummary.tsx'), 'tsx');
   assert.equal(detectSyntaxLanguage('src/db/migrations/004_ledger_idx.sql'), 'sql');
@@ -377,10 +523,10 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
   assert.equal(detectSyntaxLanguage('src/payment/webhookHandler.ts'), 'typescript');
 
   const stagedSlices = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
-    INITIAL_POLICY
+    TEST_WORKING_TREE_HUNKS,
+    DEFAULT_POLICY
   );
-  for (const unit of [...stagedSlices, ...INITIAL_PUSHED_STACK]) {
+  for (const unit of [...stagedSlices, ...TEST_PUSHED_STACK]) {
     const navHunks = extractNavigableHunks(resolveCommitRealHunks(unit));
     assert.ok(
       navHunks.length >= 2,
@@ -398,17 +544,12 @@ test('formatHunkForClipboard and searchStackedCommitsAndHunks format diff patche
     resolveCommitRealHunks,
     searchStackedCommitsAndHunks,
   } = await import('./atomicEngine');
-  const {
-    INITIAL_POLICY,
-    INITIAL_PUSHED_STACK,
-    INITIAL_WORKING_TREE_HUNKS,
-  } = await import('./seedData');
 
   const stagedSlices = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
-    INITIAL_POLICY
+    TEST_WORKING_TREE_HUNKS,
+    DEFAULT_POLICY
   );
-  const allUnits = [...stagedSlices, ...INITIAL_PUSHED_STACK];
+  const allUnits = [...stagedSlices, ...TEST_PUSHED_STACK];
 
   const firstUnit = allUnits[0];
   const firstNavHunk = extractNavigableHunks(resolveCommitRealHunks(firstUnit))[0];
@@ -447,22 +588,16 @@ test('resolveCommitCiCdStatus and scanStackForMergeConflicts compute CI/CD state
     resolveCommitCiCdStatus,
     scanStackForMergeConflicts,
   } = await import('./atomicEngine');
-  const {
-    INITIAL_GITHUB_CONFIG,
-    INITIAL_POLICY,
-    INITIAL_PUSHED_STACK,
-    INITIAL_WORKING_TREE_HUNKS,
-  } = await import('./seedData');
 
   const stagedSlices = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
-    INITIAL_POLICY
+    TEST_WORKING_TREE_HUNKS,
+    DEFAULT_POLICY
   );
-  const allUnits = [...stagedSlices, ...INITIAL_PUSHED_STACK];
+  const allUnits = [...stagedSlices, ...TEST_PUSHED_STACK];
 
   // Verify all 3 CI/CD statuses ('passing', 'pending', 'failing') are represented across the stack
   const statuses = new Set(
-    allUnits.map((u) => resolveCommitCiCdStatus(u, INITIAL_GITHUB_CONFIG).status)
+    allUnits.map((u) => resolveCommitCiCdStatus(u, TEST_GITHUB_CONFIG).status)
   );
   assert.equal(statuses.has('passing'), true);
   assert.equal(statuses.has('pending'), true);
@@ -470,7 +605,7 @@ test('resolveCommitCiCdStatus and scanStackForMergeConflicts compute CI/CD state
 
   // Verify disconnected GitHub config returns pending
   const disconnectedReport = resolveCommitCiCdStatus(stagedSlices[0], {
-    ...INITIAL_GITHUB_CONFIG,
+    ...TEST_GITHUB_CONFIG,
     connected: false,
   });
   assert.equal(disconnectedReport.status, 'pending');
@@ -501,26 +636,23 @@ test('rebaseAndReorderPendingStack, sortStackBySemanticOrder, and buildStackDepe
     rebaseAndReorderPendingStack,
     sortStackBySemanticOrder,
   } = await import('./atomicEngine');
-  const { INITIAL_POLICY, INITIAL_WORKING_TREE_HUNKS } = await import(
-    './seedData'
-  );
 
   const initialStack = sliceHunksIntoAtomicCommits(
-    INITIAL_WORKING_TREE_HUNKS,
-    INITIAL_POLICY
+    TEST_WORKING_TREE_HUNKS,
+    DEFAULT_POLICY
   );
   assert.ok(initialStack.length >= 4);
 
   // Build initial dependency graph and verify clean topological order
   const initialDag = buildStackDependencyGraph(
     initialStack,
-    INITIAL_POLICY.baseBranch
+    DEFAULT_POLICY.baseBranch
   );
   assert.equal(initialDag.nodes.length, initialStack.length);
   assert.equal(initialDag.orderWarningsCount, 0);
   assert.equal(
     initialDag.nodes[0].parentBranch,
-    INITIAL_POLICY.baseBranch
+    DEFAULT_POLICY.baseBranch
   );
   assert.equal(
     initialDag.nodes[1].parentBranch,
@@ -539,19 +671,19 @@ test('rebaseAndReorderPendingStack, sortStackBySemanticOrder, and buildStackDepe
     initialStack,
     fixSliceIdx,
     0,
-    INITIAL_POLICY
+    DEFAULT_POLICY
   );
 
   assert.equal(reorderedStack[0].id, initialStack[fixSliceIdx].id);
   // First commit now branches off main
-  assert.equal(reorderedStack[0].parentBranch, INITIAL_POLICY.baseBranch);
+  assert.equal(reorderedStack[0].parentBranch, DEFAULT_POLICY.baseBranch);
   // Second commit now branches off the new first commit's branch
   assert.equal(reorderedStack[1].parentBranch, reorderedStack[0].branchName);
 
   // Dependency graph detects semantic order violation when fix(payment) precedes refactor(payment) on shared file src/types/payment.ts
   const reorderedDag = buildStackDependencyGraph(
     reorderedStack,
-    INITIAL_POLICY.baseBranch
+    DEFAULT_POLICY.baseBranch
   );
   assert.ok(reorderedDag.orderWarningsCount >= 1);
   assert.ok(reorderedDag.nodes[0].orderWarning);
@@ -561,10 +693,10 @@ test('rebaseAndReorderPendingStack, sortStackBySemanticOrder, and buildStackDepe
   );
 
   // Auto-sort restores clean topological order (refactor -> feat -> fix -> test -> docs)
-  const autoSorted = sortStackBySemanticOrder(reorderedStack, INITIAL_POLICY);
+  const autoSorted = sortStackBySemanticOrder(reorderedStack, DEFAULT_POLICY);
   const sortedDag = buildStackDependencyGraph(
     autoSorted,
-    INITIAL_POLICY.baseBranch
+    DEFAULT_POLICY.baseBranch
   );
   assert.equal(sortedDag.orderWarningsCount, 0);
   assert.equal(autoSorted[0].type, 'refactor');
