@@ -6,6 +6,8 @@ class AiModelsTab extends StatelessWidget {
   final int architectureMode; // 0 = Local CLI, 1 = BYOK
   final ValueChanged<int> onModeChanged;
   final bool isSaving;
+  final bool isLoadingProviders;
+  final List<Map<String, dynamic>> localClis;
   final String? statusMessage;
   final bool isDark;
   final TextEditingController geminiKeyController;
@@ -32,6 +34,8 @@ class AiModelsTab extends StatelessWidget {
     required this.architectureMode,
     required this.onModeChanged,
     required this.isSaving,
+    this.isLoadingProviders = false,
+    this.localClis = const [],
     required this.statusMessage,
     required this.isDark,
     required this.geminiKeyController,
@@ -67,10 +71,11 @@ class AiModelsTab extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           if (architectureMode == 0) ...[
-            _CliCard(
+            _buildCliCard(
+              cliId: 'antigravity',
               icon: Icons.auto_awesome,
               title: 'Google Antigravity (Google AI Pro plan)',
-              statusText: 'Local wrapper · agy CLI',
+              notInstalledHint: 'agy CLI not found on PATH',
               description:
                   'Direct local process wrapper (agy) with an authenticated Google AI Pro plan.',
               palette: palette,
@@ -85,10 +90,11 @@ class AiModelsTab extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            _CliCard(
+            _buildCliCard(
+              cliId: 'claude',
               icon: Icons.terminal_rounded,
               title: 'Claude Code CLI (Claude Pro / Team)',
-              statusText: 'Headless CLI · claude',
+              notInstalledHint: 'install the claude CLI to enable',
               description:
                   'Runs Claude Code in headless, non-interactive mode using your local subscription.',
               palette: palette,
@@ -110,10 +116,11 @@ class AiModelsTab extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 12),
-            _CliCard(
+            _buildCliCard(
+              cliId: 'codex',
               icon: Icons.memory_rounded,
               title: 'OpenAI Codex CLI',
-              statusText: 'Optional wrapper (npm i -g @openai/codex)',
+              notInstalledHint: 'optional wrapper (npm i -g @openai/codex)',
               description: 'Runs the OpenAI Codex CLI using your local subscription.',
               palette: palette,
               actions: [
@@ -274,6 +281,47 @@ class AiModelsTab extends StatelessWidget {
       ),
     );
   }
+  Widget _buildCliCard({
+    required String cliId,
+    required IconData icon,
+    required String title,
+    required String notInstalledHint,
+    required String description,
+    required List<Widget> actions,
+    required SettingsPalette palette,
+  }) {
+    Map<String, dynamic>? cli;
+    for (final item in localClis) {
+      if (item['id']?.toString() == cliId) {
+        cli = item;
+        break;
+      }
+    }
+    final installed = cli?['installed'] == true;
+    final version = cli?['version']?.toString().trim() ?? '';
+    final binaryPath = cli?['binaryPath']?.toString().trim() ?? '';
+
+    final String statusText;
+    if (isLoadingProviders && cli == null) {
+      statusText = 'Status: Checking local CLI...';
+    } else if (installed) {
+      final verPart = version.isNotEmpty ? ' ($version)' : '';
+      final pathPart = binaryPath.isNotEmpty ? ' • $binaryPath' : '';
+      statusText = 'Status: Installed$verPart$pathPart';
+    } else {
+      statusText = 'Status: Not installed · $notInstalledHint';
+    }
+
+    return _CliCard(
+      icon: icon,
+      title: title,
+      statusText: statusText,
+      isInstalled: installed,
+      description: description,
+      actions: actions,
+      palette: palette,
+    );
+  }
 }
 
 class _EngineSwitch extends StatelessWidget {
@@ -347,6 +395,7 @@ class _CliCard extends StatelessWidget {
   final IconData icon;
   final String title;
   final String statusText;
+  final bool isInstalled;
   final String description;
   final List<Widget> actions;
   final SettingsPalette palette;
@@ -355,6 +404,7 @@ class _CliCard extends StatelessWidget {
     required this.icon,
     required this.title,
     required this.statusText,
+    this.isInstalled = false,
     required this.description,
     required this.actions,
     required this.palette,
@@ -396,7 +446,9 @@ class _CliCard extends StatelessWidget {
                       width: 6,
                       height: 6,
                       decoration: BoxDecoration(
-                        color: palette.textTertiary,
+                        color: isInstalled
+                            ? palette.statusReady
+                            : palette.textTertiary,
                         shape: BoxShape.circle,
                       ),
                     ),

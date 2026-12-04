@@ -473,6 +473,8 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           architectureMode: _llmArchitectureMode,
           onModeChanged: (mode) => setState(() => _llmArchitectureMode = mode),
           isSaving: _isSavingLlm,
+          isLoadingProviders: _isLoadingLlmProviders,
+          localClis: _localClis,
           statusMessage: _llmStatusMessage,
           isDark: isDark,
           geminiKeyController: _geminiKeyController,
