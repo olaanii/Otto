@@ -16,8 +16,16 @@ class AntigravityIdentityTab extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final email = user?.email ?? (antigravityData?['user']?['email'] as String? ?? 'olaaniishaambal@gmail.com');
-    final name = user?.fullName ?? (antigravityData?['user']?['name'] as String? ?? 'Olani Shambel');
+    final rawEmail = user?.email.trim().isNotEmpty == true
+        ? user!.email.trim()
+        : (antigravityData?['user']?['email'] as String?)?.trim();
+    final rawName = user?.fullName.trim().isNotEmpty == true
+        ? user!.fullName.trim()
+        : (antigravityData?['user']?['name'] as String?)?.trim();
+    final name = (rawName != null && rawName.isNotEmpty) ? rawName : 'Not connected';
+    final email = (rawEmail != null && rawEmail.isNotEmpty)
+        ? rawEmail
+        : (isConnected ? 'Authenticated session' : 'Sign in to link your Google account');
     final model = antigravityData?['model'] as String? ?? 'Gemini 3.8 Flash (High)';
 
     return SingleChildScrollView(
@@ -42,7 +50,7 @@ class AntigravityIdentityTab extends StatelessWidget {
               const SizedBox(width: 12),
               Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Row(children: [
-                  Text(name, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: isDark ? Colors.white : Colors.black87)),
+                  Flexible(child: Text(name, overflow: TextOverflow.ellipsis, style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14, color: isDark ? Colors.white : Colors.black87))),
                   const SizedBox(width: 8),
                   Container(padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2), decoration: BoxDecoration(color: const Color(0xFF2E7D32), borderRadius: BorderRadius.circular(4)),
                     child: Text(isConnected ? 'CONNECTED' : 'STANDBY', style: const TextStyle(fontSize: 9.5, fontWeight: FontWeight.w800, color: Color(0xFF81C784)))),
@@ -57,12 +65,15 @@ class AntigravityIdentityTab extends StatelessWidget {
             const SizedBox(height: 6),
             _row('Security Standard', 'RFC 8252 Loopback Browser OAuth (Clerk)', isDark),
             const SizedBox(height: 16),
-            Row(children: [
-              FilledButton.icon(onPressed: isSyncing ? null : onSync, icon: const Icon(Icons.sync_rounded, size: 16),
-                label: Text(isSyncing ? 'Syncing...' : 'Sync Subscription'), style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2E7D32))),
-              const SizedBox(width: 10),
-              OutlinedButton.icon(onPressed: onReauthenticate, icon: const Icon(Icons.login_rounded, size: 16), label: const Text('Re-authenticate with Google')),
-            ]),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              children: [
+                FilledButton.icon(onPressed: isSyncing ? null : onSync, icon: const Icon(Icons.sync_rounded, size: 16),
+                  label: Text(isSyncing ? 'Syncing...' : 'Sync Subscription'), style: FilledButton.styleFrom(backgroundColor: const Color(0xFF2E7D32))),
+                OutlinedButton.icon(onPressed: onReauthenticate, icon: const Icon(Icons.login_rounded, size: 16), label: const Text('Re-authenticate with Google')),
+              ],
+            ),
           ]),
         ),
       ]),
@@ -73,7 +84,15 @@ class AntigravityIdentityTab extends StatelessWidget {
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
           Text(label, style: TextStyle(fontSize: 12, color: isDark ? AppColors.zinc400 : AppColors.zinc600)),
-          Text(value, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: isDark ? AppColors.zinc200 : AppColors.zinc800)),
+          const SizedBox(width: 12),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: isDark ? AppColors.zinc200 : AppColors.zinc800),
+            ),
+          ),
         ],
       );
 }

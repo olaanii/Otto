@@ -1,11 +1,15 @@
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
+import * as fs from 'fs';
 import * as http from 'http';
 import * as https from 'https';
+import * as os from 'os';
+import * as path from 'path';
 import {
   AtomicCommitUnit,
   DaemonAnalyzeRequest,
   DaemonAnalyzeResponse,
   DaemonEvent,
+  DaemonLockfile,
   DaemonPushStackRequest,
   DaemonPushStackResponse,
   DiffHunk,
@@ -13,27 +17,184 @@ import {
   WorkspaceState,
 } from './types';
 
-export class OttoDaemonClient {
-  private baseUrl: string = 'http://localhost:3000';
-  private clerkToken: string = '';
+export const DEFAULT_DAEMON_URL = 'http://localhost:3000';
 
-  constructor() {
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
+
+function getVscode(): typeof vscode | undefined {
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    return require('vscode') as typeof vscode;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getDaemonLockfilePath(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  homeDir: string = os.homedir()
+): string {
+  const localAppData = env.LOCALAPPDATA?.trim();
+  if (localAppData) {
+    return path.join(localAppData, 'Otto', 'daemon.json');
+  }
+  if (platform === 'win32') {
+    return path.join(homeDir, 'AppData', 'Local', 'Otto', 'daemon.json');
+  }
+  if (platform === 'darwin') {
+    return path.join(homeDir, 'Library', 'Application Support', 'Otto', 'daemon.json');
+  }
+  const stateDir = env.XDG_RUNTIME_DIR || env.XDG_STATE_HOME || path.join(homeDir, '.local', 'state');
+  return path.join(stateDir, 'otto', 'daemon.json');
+}
+
+export function isDefaultDaemonUrl(rawUrl?: string): boolean {
+  const normalized = (rawUrl || '').trim().replace(/\/+$/, '').toLowerCase();
+  return normalized === '' || normalized === DEFAULT_DAEMON_URL;
+}
+
+export function sanitizeLoopbackUrl(rawUrl?: string): string | null {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    if (!LOOPBACK_HOSTS.has(parsed.hostname.toLowerCase())) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export interface ResolveDaemonConnectionOptions {
+  configuredUrl?: string;
+  lockfilePath?: string;
+  env?: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+  homeDir?: string;
+  readFileSync?: (filePath: string, encoding: BufferEncoding) => string;
+}
+
+export interface ResolvedDaemonConnection {
+  baseUrl: string;
+  nonce: string;
+  usedLockfile: boolean;
+}
+
+export function resolveDaemonConnection(
+  options: ResolveDaemonConnectionOptions = {}
+): ResolvedDaemonConnection {
+  const configured = (options.configuredUrl || DEFAULT_DAEMON_URL).trim().replace(/\/+$/, '');
+  if (!isDefaultDaemonUrl(configured)) {
+    return {
+      baseUrl: configured,
+      nonce: '',
+      usedLockfile: false,
+    };
+  }
+
+  const lockfilePath =
+    options.lockfilePath ||
+    getDaemonLockfilePath(options.env, options.platform, options.homeDir);
+  const readFn = options.readFileSync || fs.readFileSync;
+
+  try {
+    const raw = readFn(lockfilePath, 'utf8');
+    const parsed = JSON.parse(raw) as DaemonLockfile;
+    if (!parsed || typeof parsed !== 'object') {
+      return { baseUrl: DEFAULT_DAEMON_URL, nonce: '', usedLockfile: false };
+    }
+
+    const nonce = typeof parsed.nonce === 'string' ? parsed.nonce.trim() : '';
+    const safeUrl = sanitizeLoopbackUrl(parsed.url);
+    if (safeUrl) {
+      return { baseUrl: safeUrl, nonce, usedLockfile: true };
+    }
+
+    if (
+      typeof parsed.port === 'number' &&
+      Number.isInteger(parsed.port) &&
+      parsed.port >= 1 &&
+      parsed.port <= 65535
+    ) {
+      return {
+        baseUrl: `http://127.0.0.1:${parsed.port}`,
+        nonce,
+        usedLockfile: true,
+      };
+    }
+
+    return {
+      baseUrl: DEFAULT_DAEMON_URL,
+      nonce,
+      usedLockfile: Boolean(nonce),
+    };
+  } catch {
+    return { baseUrl: DEFAULT_DAEMON_URL, nonce: '', usedLockfile: false };
+  }
+}
+
+export interface OttoDaemonClientOptions {
+  baseUrl?: string;
+  clerkToken?: string;
+  daemonNonce?: string;
+  lockfilePath?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export class OttoDaemonClient {
+  private baseUrl: string = DEFAULT_DAEMON_URL;
+  private clerkToken: string = '';
+  private daemonNonce: string = '';
+  private readonly options: OttoDaemonClientOptions;
+
+  constructor(options: OttoDaemonClientOptions = {}) {
+    this.options = options;
     this.refreshConfig();
   }
 
-  public refreshConfig(): void {
-    const config = vscode.workspace.getConfiguration('otto');
-    this.baseUrl = config.get<string>('daemonUrl', 'http://localhost:3000').replace(/\/+$/, '');
-    this.clerkToken = config.get<string>('clerkToken', '').trim();
+  public getBaseUrl(): string {
+    return this.baseUrl;
   }
 
-  private getHeaders(): Record<string, string> {
+  public refreshConfig(): void {
+    const vs = getVscode();
+    const config = vs?.workspace?.getConfiguration?.('otto');
+    const configuredUrl =
+      this.options.baseUrl ??
+      config?.get<string>('daemonUrl', DEFAULT_DAEMON_URL) ??
+      DEFAULT_DAEMON_URL;
+    const resolved = resolveDaemonConnection({
+      configuredUrl,
+      lockfilePath: this.options.lockfilePath,
+      env: this.options.env,
+    });
+
+    this.baseUrl = resolved.baseUrl;
+    this.daemonNonce = this.options.daemonNonce ?? resolved.nonce;
+    this.clerkToken = (
+      this.options.clerkToken ??
+      config?.get<string>('clerkToken', '') ??
+      ''
+    ).trim();
+  }
+
+  public getHeaders(): Record<string, string> {
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
       'User-Agent': 'otto-universal-ide-extension/1.0.0',
     };
     if (this.clerkToken) {
       headers['Authorization'] = `Bearer ${this.clerkToken}`;
+    }
+    if (this.daemonNonce) {
+      headers['X-Otto-Nonce'] = this.daemonNonce;
     }
     return headers;
   }
@@ -146,7 +307,10 @@ export class OttoDaemonClient {
       // Fallback to sync-now endpoint
       const syncRes = await this.request<any>('/api/github/sync-now', {
         method: 'POST',
-        body: { pushStaged: true },
+        body: {
+          pushStaged: true,
+          selectedHunkIds: params.selectedHunkIds,
+        },
       });
       const state: WorkspaceState = syncRes.state;
       return {
@@ -193,18 +357,18 @@ export class OttoDaemonClient {
     onMessage: (event: DaemonEvent) => void,
     onError?: (err: any) => void
   ): () => void {
-    this.refreshConfig();
-    const urlStr = `${this.baseUrl}/api/events`;
-    const url = new URL(urlStr);
-    const isHttps = url.protocol === 'https:';
-    const client = isHttps ? https : http;
-
     let aborted = false;
     let activeReq: http.ClientRequest | null = null;
     let reconnectTimeout: NodeJS.Timeout | null = null;
 
     const connect = () => {
       if (aborted) return;
+
+      this.refreshConfig();
+      const urlStr = `${this.baseUrl}/api/events`;
+      const url = new URL(urlStr);
+      const isHttps = url.protocol === 'https:';
+      const client = isHttps ? https : http;
 
       const reqOptions: http.RequestOptions = {
         protocol: url.protocol,

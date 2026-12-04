@@ -928,7 +928,8 @@ export function searchStackedCommitsAndHunks(
   return results;
 }
 
-export function resolveCommitRealHunks(unit: AtomicCommitUnit): DiffHunk[] {
+export function resolveCommitRealHunks(unit?: AtomicCommitUnit | null): DiffHunk[] {
+  if (!unit) return [];
   if (Array.isArray(unit.hunks) && unit.hunks.length > 0) {
     return unit.hunks.map((hunk) => {
       if (!isPlaceholderDiffSnippet(hunk.diffSnippet)) {

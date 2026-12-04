@@ -12,6 +12,9 @@ coverage/
 .npm-cache/
 *.exe
 *.exe~
+*.vsix
 Otto.cmd
 package-lock.json
+ide_extension/out/
+ide_extension/node_modules/
 

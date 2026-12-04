@@ -1,40 +1,26 @@
-import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
+import 'core/platform/daemon_supervisor.dart';
+import 'core/platform/tray_service.dart';
 import 'core/platform/window_manager_service.dart';
 
-Future<void> _ensureDaemonRunning() async {
-  try {
-    final client = HttpClient();
-    client.connectionTimeout = const Duration(milliseconds: 400);
-    final req = await client.getUrl(Uri.parse('http://localhost:3000/api/antigravity/status'));
-    final resp = await req.close();
-    if (resp.statusCode == 200) return;
-  } catch (_) {}
-
-  final candidates = [
-    r'C:\Users\olani\Desktop\olani\Otto\Otto.exe',
-    r'..\..\..\..\Otto.exe',
-  ];
-  for (final path in candidates) {
-    if (File(path).existsSync()) {
-      try {
-        await Process.start(
-          path,
-          ['--daemon-only'],
-          mode: ProcessStartMode.detached,
-          workingDirectory: File(path).parent.path,
-        );
-        break;
-      } catch (_) {}
-    }
-  }
-}
-
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  _ensureDaemonRunning().ignore();
+
+  // Resolve daemon lockfile (%LOCALAPPDATA%\Otto\daemon.json) and supervise
+  // the bundled Otto.exe daemon if not already running.
+  await DaemonSupervisor.instance.ensureRunning(
+    startupTimeout: const Duration(seconds: 3),
+  );
+
+  // Initialize Windows system tray menu before window setup so close-to-tray
+  // knows whether tray integration is active.
+  await TrayService.instance.initialize(
+    onOpenOtto: WindowManagerService.instance.showAndFocus,
+    onRestartDaemon: DaemonSupervisor.instance.restartDaemon,
+    onQuit: WindowManagerService.instance.quitApplication,
+  );
 
   // Initialize desktop window customizations (frameless design for Moonjar custom titlebar)
   await WindowManagerService.instance.initializeDesktopWindow();

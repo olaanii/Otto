@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -15,22 +16,32 @@ type DiscoveredProject struct {
 	LastUpdated string `json:"lastUpdated,omitempty"`
 }
 
+func discoveredPathKey(clean string) string {
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(clean)
+	}
+	return clean
+}
+
 // DiscoverAgentProjects scans the local system for projects started in connected agents.
 func (s *DaemonServer) DiscoverAgentProjects(agentID string) []DiscoveredProject {
-	var results []DiscoveredProject
+	results := make([]DiscoveredProject, 0)
 	seen := make(map[string]bool)
 
 	addProject := func(id, name, path string) {
+		if strings.TrimSpace(path) == "" {
+			return
+		}
 		clean := filepath.Clean(path)
-		lower := strings.ToLower(clean)
-		if seen[lower] {
+		key := discoveredPathKey(clean)
+		if seen[key] {
 			return
 		}
 		fi, err := os.Stat(clean)
 		if err != nil || !fi.IsDir() {
 			return
 		}
-		seen[lower] = true
+		seen[key] = true
 		isGit := false
 		if _, gErr := os.Stat(filepath.Join(clean, ".git")); gErr == nil {
 			isGit = true
@@ -45,10 +56,13 @@ func (s *DaemonServer) DiscoverAgentProjects(agentID string) []DiscoveredProject
 	}
 
 	homeDir, _ := os.UserHomeDir()
-	appData := os.Getenv("APPDATA")
+	configDir := os.Getenv("APPDATA")
+	if configDir == "" {
+		configDir, _ = os.UserConfigDir()
+	}
 
 	// 1. Claude Projects
-	if agentID == "" || agentID == "claude" {
+	if (agentID == "" || agentID == "claude") && homeDir != "" {
 		claudeDir := filepath.Join(homeDir, ".claude", "projects")
 		if entries, err := os.ReadDir(claudeDir); err == nil {
 			for _, e := range entries {
@@ -63,15 +77,17 @@ func (s *DaemonServer) DiscoverAgentProjects(agentID string) []DiscoveredProject
 
 	// 2. Antigravity Worktrees
 	if agentID == "" || agentID == "antigravity" {
-		agDir := filepath.Join(homeDir, ".gemini", "antigravity", "worktrees")
-		if entries, err := os.ReadDir(agDir); err == nil {
-			for _, e := range entries {
-				if e.IsDir() {
-					subDir := filepath.Join(agDir, e.Name())
-					if subEntries, sErr := os.ReadDir(subDir); sErr == nil {
-						for _, se := range subEntries {
-							if se.IsDir() {
-								addProject("antigravity", "Google Antigravity", filepath.Join(subDir, se.Name()))
+		if homeDir != "" {
+			agDir := filepath.Join(homeDir, ".gemini", "antigravity", "worktrees")
+			if entries, err := os.ReadDir(agDir); err == nil {
+				for _, e := range entries {
+					if e.IsDir() {
+						subDir := filepath.Join(agDir, e.Name())
+						if subEntries, sErr := os.ReadDir(subDir); sErr == nil {
+							for _, se := range subEntries {
+								if se.IsDir() {
+									addProject("antigravity", "Google Antigravity", filepath.Join(subDir, se.Name()))
+								}
 							}
 						}
 					}
@@ -86,14 +102,18 @@ func (s *DaemonServer) DiscoverAgentProjects(agentID string) []DiscoveredProject
 	}
 
 	// 3. VS Code / Cursor / Codex
-	if agentID == "" || agentID == "codex" || agentID == "vscode" || agentID == "cursor" {
-		cursorDb := filepath.Join(appData, "Cursor", "User", "globalStorage", "state.vscdb")
-		for _, p := range ExtractPathsFromVscDb(cursorDb) {
-			addProject("cursor", "Cursor IDE", p)
+	if configDir != "" {
+		if agentID == "" || agentID == "codex" || agentID == "cursor" {
+			cursorDb := filepath.Join(configDir, "Cursor", "User", "globalStorage", "state.vscdb")
+			for _, p := range ExtractPathsFromVscDb(cursorDb) {
+				addProject("cursor", "Cursor IDE", p)
+			}
 		}
-		codeDb := filepath.Join(appData, "Code", "User", "globalStorage", "state.vscdb")
-		for _, p := range ExtractPathsFromVscDb(codeDb) {
-			addProject("vscode", "VS Code Copilot", p)
+		if agentID == "" || agentID == "codex" || agentID == "vscode" {
+			codeDb := filepath.Join(configDir, "Code", "User", "globalStorage", "state.vscdb")
+			for _, p := range ExtractPathsFromVscDb(codeDb) {
+				addProject("vscode", "VS Code Copilot", p)
+			}
 		}
 	}
 
