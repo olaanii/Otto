@@ -41,6 +41,9 @@ func TestDecodeClaudeProjectPath(t *testing.T) {
 
 func TestDecodeClaudeProjectPathWithSpaces(t *testing.T) {
 	base := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(base); err == nil {
+		base = resolved
+	}
 	// Create both an ambiguous shorter prefix ("my") and a space-containing path ("my files").
 	if err := os.MkdirAll(filepath.Join(base, "my", "other"), 0755); err != nil {
 		t.Fatal(err)
