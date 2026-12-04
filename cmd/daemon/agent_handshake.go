@@ -4,19 +4,12 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
-	"runtime"
 	"strings"
 )
 
 // focusOttoDesktopWindow brings the Otto desktop app into active OS foreground focus.
 func focusOttoDesktopWindow() {
-	go func() {
-		if runtime.GOOS == "windows" {
-			_ = hiddenCommand("powershell", "-NoProfile", "-NonInteractive", "-Command", "$w=New-Object -ComObject WScript.Shell; $w.AppActivate('Otto'); $w.AppActivate('otto_frontend')").Run()
-		} else if runtime.GOOS == "darwin" {
-			_ = hiddenCommand("osascript", "-e", `tell application "Otto" to activate`).Run()
-		}
-	}()
+	go focusOttoWindowPlatform()
 }
 
 // RegisterAgentHandshakeEndpoints registers /agents/authorize and confirmation routes.

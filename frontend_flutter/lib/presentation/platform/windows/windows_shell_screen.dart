@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,19 +19,51 @@ import '../../widgets/hud/floating_hud_card.dart';
 import '../../screens/clerk_sign_in_screen.dart';
 import '../../screens/settings_dialog.dart';
 import 'windows_agent_card.dart';
-import 'windows_agent_connector.dart';
 import 'windows_command_bar.dart';
 import 'windows_content_dialog.dart';
 import 'windows_fluent_theme.dart';
 import 'windows_navigation_view.dart';
+import 'windows_session_launcher.dart';
+import 'windows_session_sidebar.dart';
 import 'windows_title_bar.dart';
+
+/// Validates that an external browser URL uses an HTTP or HTTPS scheme.
+bool isSafeExternalHttpUrl(String url) {
+  final uri = Uri.tryParse(url.trim());
+  return uri != null && (uri.scheme == 'https' || uri.scheme == 'http');
+}
+
+/// Resolves the destination GitHub Pull Request or repository URL.
+String resolvePullRequestUrl({
+  String? prUrl,
+  int? prNumber,
+  String? owner,
+  String? repo,
+}) {
+  if (prUrl != null && isSafeExternalHttpUrl(prUrl)) {
+    return prUrl.trim();
+  }
+  final cleanOwner = (owner ?? '').trim();
+  final cleanRepo = (repo ?? '').trim();
+  if (cleanOwner.isNotEmpty && cleanRepo.isNotEmpty) {
+    final baseRepo =
+        'https://github.com/${Uri.encodeComponent(cleanOwner)}/${Uri.encodeComponent(cleanRepo)}';
+    if (prNumber != null && prNumber > 0) {
+      return '$baseRepo/pull/$prNumber';
+    }
+    return baseRepo;
+  }
+  return 'https://github.com';
+}
 
 /// Complete Windows 11 Fluent Desktop Workspace screen.
 /// Implements authentic Fluent Design System 2 guidelines (Mica, Acrylic,
 /// Segoe UI Variable typography, CommandBar, NavigationView, ContentDialogs),
 /// integrating diff viewing, stacked PR tree, rebase playground, and agent swimlanes.
 class WindowsShellScreen extends ConsumerStatefulWidget {
-  const WindowsShellScreen({super.key});
+  final bool initialSessionLauncher;
+
+  const WindowsShellScreen({super.key, this.initialSessionLauncher = false});
 
   @override
   ConsumerState<WindowsShellScreen> createState() => _WindowsShellScreenState();
@@ -41,27 +74,22 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   bool _isAutoPilot = false;
   bool _isOpeningRepo = false;
   String _searchFilter = '';
+  late bool _isSessionLauncher = widget.initialSessionLauncher;
+  bool _isLauncherSidebarOpen = true;
+  String? _selectedSessionId;
+  String? _selectedBaseBranch;
 
-  // Figma Windows 11 Flow States
-  int _stackedPrSubView = 0; // 0 = Stacked PRs (Figma 90:633), 1 = Working changes (Figma 90:707), 2 = Sync and recovery (Figma 90:969)
+  // Workspace & view states
+  int _stackedPrSubView = 0; // 0 = Stacked PRs, 1 = Working changes, 2 = Sync and recovery
   int _selectedBranchIndex = 0;
-  final Set<String> _checkedFiles = <String>{};
   int _selectedWorkingCommitIndex = 0;
-  String? _selectedAgentId; // null = grid (Figma 90:1036), or agent name for detail (Figma 90:1141)
-  bool _showSyncBanner = false; // Figma Sync and recovery (90:969)
-  String _selectedRebaseRow = 'c04d8a1'; // Figma Rebase playground active row
-  final Map<String, String> _rebaseActions = {
-    'a1f3c2d': 'pick',
-    '7b2e9f0': 'squash',
-    'c04d8a1': 'pick',
-    'e5a0b77': 'reword',
-    '9d2c4e8': 'drop',
-  };
-  bool _permReadRepos = true;
-  bool _permCreateBranches = true;
-  bool _permOpenPrs = false;
-  bool _permRunAgentTasks = true;
-  bool _agentAutoPilot = false;
+  String? _selectedAgentId;
+  bool _showSyncBanner = false;
+  String? _selectedRebaseRow;
+  final Map<String, String> _rebaseActions = {};
+  String? _githubOwner;
+  String? _githubRepo;
+  DateTime? _lastSyncedAt;
 
   // Quick commit controllers
   final TextEditingController _summaryController = TextEditingController();
@@ -69,6 +97,57 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   String _selectedCommitType = 'feat';
   bool _isGeneratingAiCommit = false;
   bool _isCommitting = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshDaemonSyncMeta());
+  }
+
+  Future<void> _refreshDaemonSyncMeta() async {
+    try {
+      final client = ref.read(apiClientProvider);
+      final resp = await client.get<Map<String, dynamic>>(ApiEndpoints.syncStatus);
+      final data = resp.data;
+      if (data != null && mounted) {
+        final owner = (data['owner'] as String?)?.trim();
+        final repo = (data['repo'] as String?)?.trim();
+        final rawSynced = (data['lastSyncedAt'] as String?)?.trim();
+        final parsedSynced = (rawSynced != null && rawSynced.isNotEmpty)
+            ? DateTime.tryParse(rawSynced)
+            : null;
+        setState(() {
+          if (owner != null && owner.isNotEmpty) _githubOwner = owner;
+          if (repo != null && repo.isNotEmpty) _githubRepo = repo;
+          if (parsedSynced != null) _lastSyncedAt = parsedSynced;
+        });
+      }
+    } catch (_) {}
+  }
+
+  String _formatRelativeTime(DateTime timestamp) {
+    final diff = DateTime.now().difference(timestamp);
+    if (diff.inSeconds < 45) return 'Just now';
+    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
+    if (diff.inHours < 24) return '${diff.inHours}h ago';
+    return '${diff.inDays}d ago';
+  }
+
+  String _deriveUserInitials({String? githubUser, String? fullName}) {
+    final gh = (githubUser ?? '').trim();
+    if (gh.isNotEmpty) {
+      return gh.substring(0, gh.length >= 2 ? 2 : 1).toUpperCase();
+    }
+    final name = (fullName ?? '').trim();
+    if (name.isNotEmpty) {
+      final parts = name.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+      if (parts.length >= 2) {
+        return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
+      }
+      return name.substring(0, name.length >= 2 ? 2 : 1).toUpperCase();
+    }
+    return 'OT';
+  }
 
   @override
   void dispose() {
@@ -139,6 +218,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           : (workspace.stackGraph.commits.isNotEmpty
               ? workspace.stackGraph.commits.first
               : null);
+      if (mounted) {
+        setState(() => _lastSyncedAt = DateTime.now());
+      }
+      await _refreshDaemonSyncMeta();
       _showFluentInfoBar(
         message: 'Successfully pushed ${workspace.stackGraph.commits.length} atomic commits to GitHub!',
       );
@@ -148,11 +231,25 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
   Future<void> _openPullRequest(Map<String, dynamic> branch) async {
     final commit = branch['commit'] as AtomicCommitUnit?;
-    final prNum = commit?.prNumber;
-    String url = 'https://github.com';
-    if (prNum != null && prNum > 0) {
-      url = 'https://github.com/pulls';
+    if (_githubOwner == null || _githubRepo == null) {
+      await _refreshDaemonSyncMeta();
     }
+    final workspace = ref.read(workspaceProvider);
+    final owner = (_githubOwner?.isNotEmpty == true)
+        ? _githubOwner
+        : workspace.githubUser;
+    final repo = (_githubRepo?.isNotEmpty == true)
+        ? _githubRepo
+        : (workspace.repositoryName != 'Otto' && workspace.repositoryName.isNotEmpty
+            ? workspace.repositoryName
+            : null);
+
+    final url = resolvePullRequestUrl(
+      prUrl: branch['prUrl'] as String?,
+      prNumber: commit?.prNumber,
+      owner: owner,
+      repo: repo,
+    );
     await _openExternalBrowser(url);
   }
 
@@ -199,6 +296,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           _selectedWorkingCommitIndex = 0;
         });
         await ref.read(workspaceProvider.notifier).refreshWorkspace();
+        await _refreshDaemonSyncMeta();
         final isNew = res.data?['isNewRepo'] == true;
         _showFluentInfoBar(
           message: isNew
@@ -476,6 +574,14 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<WorkspaceState>(workspaceProvider, (prev, next) {
+      final prevIds = prev?.stackGraph.commits.map((c) => c.id).join(',');
+      final nextIds = next.stackGraph.commits.map((c) => c.id).join(',');
+      if (prevIds != nextIds && !ref.read(rebaseCanvasProvider).isDirty) {
+        ref.read(rebaseCanvasProvider.notifier).reset();
+      }
+    });
+
     final workspace = ref.watch(workspaceProvider);
     final diffState = ref.watch(diffViewerProvider);
     final hudState = ref.watch(hotkeyHudProvider);
@@ -538,10 +644,14 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           children: [
             Column(
               children: [
-                // 1. Windows 11 Titlebar (Figma node 211:249)
+                // 1. Windows 11 Titlebar (Figma node 211:249 / 210:422)
                 WindowsTitleBar(
                   title: 'Otto',
                   subtitle: 'Windows 11 Fluent Workspace • ${workspace.repositoryName.isNotEmpty ? "${workspace.repositoryName} • " : ""}${workspace.currentBranch}',
+                  isSessionLauncher: _isSessionLauncher,
+                  onModeChanged: (v) => setState(() => _isSessionLauncher = v),
+                  onToggleSidebar: () => setState(() => _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
+                  sessionTitle: _selectedSessionId == null ? 'New stack session' : workspace.stackGraph.commits.where((c) => c.id == _selectedSessionId).firstOrNull?.summary,
                   onOpenRepository: _handleOpenRepository,
                   onCommandSearch: () => ref.read(hotkeyHudProvider.notifier).toggleHud(),
                   onBack: () {
@@ -550,14 +660,17 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   onForward: () {
                     if (_selectedTabIndex < navItems.length - 1) setState(() => _selectedTabIndex++);
                   },
-                  userInitials: workspace.githubUser != null && workspace.githubUser!.isNotEmpty
-                      ? workspace.githubUser!.substring(0, workspace.githubUser!.length >= 2 ? 2 : 1).toUpperCase()
-                      : 'OS',
+                  userInitials: _deriveUserInitials(
+                    githubUser: workspace.githubUser,
+                    fullName: authState.session?.fullName,
+                  ),
                 ),
 
-                // 2. Main Navigation Rail + Workspace Canvas
+                // 2. Main Navigation Rail + Workspace Canvas (or Session Launcher)
                 Expanded(
-                  child: Row(
+                  child: _isSessionLauncher
+                      ? _buildSessionLauncherBody(workspace, llmState, authState)
+                      : Row(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       // Left: Fluent NavigationView
@@ -740,6 +853,52 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     );
   }
 
+  Widget _buildSessionLauncherBody(WorkspaceState workspace, LlmSelectorState llmState, AuthState authState) {
+    final user = (authState.session?.fullName.isNotEmpty ?? false) ? authState.session!.fullName : (workspace.githubUser ?? 'Local user');
+    final sessions = [
+      for (final c in workspace.stackGraph.commits)
+        LauncherSessionItem(id: c.id, title: c.summary, subtitle: '${workspace.repositoryName} · ${c.branchName}', isRunning: llmState.isRefining && _selectedSessionId == c.id, timeLabel: c.isPushed ? 'Pushed' : 'Local'),
+    ];
+    final adds = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.additions);
+    final dels = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.deletions);
+    final seen = <String>{};
+    final readyRepos = <LauncherRepoStatus>[
+      if (workspace.repositoryPath.isNotEmpty && seen.add(workspace.repositoryPath))
+        LauncherRepoStatus(name: workspace.repositoryName, path: workspace.repositoryPath, changeCount: workspace.uncommittedDiffs.length, additions: adds, deletions: dels),
+      for (final p in workspace.recentWorkspaces)
+        if (seen.add(p)) LauncherRepoStatus(name: p.split(RegExp(r'[\\/]')).lastWhere((s) => s.isNotEmpty, orElse: () => p), path: p),
+    ];
+    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      if (_isLauncherSidebarOpen)
+        WindowsSessionSidebar(
+          userName: user, selectedSessionId: _selectedSessionId, sessions: sessions,
+          onNewSession: () => setState(() { _selectedSessionId = null; _selectedBaseBranch = null; }),
+          onSelectSession: (s) { setState(() { _selectedSessionId = s.id; _isSessionLauncher = false; _selectedTabIndex = 0; }); ref.read(workspaceProvider.notifier).selectCommit(s.id); },
+          onOpenRules: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+          onOpenSettings: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+          onAccountTap: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+          onMoreAction: (a) { if (a == 'more') _handleOpenRepository(); },
+        ),
+      Expanded(child: WindowsSessionLauncher(
+        selectedRepo: workspace.repositoryPath.isNotEmpty ? workspace.repositoryName : null,
+        selectedBranch: _selectedBaseBranch,
+        recentRepos: workspace.recentWorkspaces,
+        branches: {workspace.currentBranch, 'main', 'master', 'develop'}.where((b) => b.isNotEmpty).toList(),
+        readyRepos: readyRepos,
+        activeModelName: llmState.selectedProvider.name,
+        availableModels: llmState.providers.map((p) => p.name).toList(),
+        isAutoEnabled: _isAutoPilot,
+        onSelectRepo: _openRepositoryPath,
+        onSelectBranch: (b) => setState(() => _selectedBaseBranch = b),
+        onSliceRepo: (r) async { if (r.path != workspace.repositoryPath) await _openRepositoryPath(r.path); setState(() { _isSessionLauncher = false; _selectedTabIndex = 0; _stackedPrSubView = 1; }); },
+        onBrowseFolder: _handleOpenRepository,
+        onSelectModel: (n) { final m = llmState.providers.where((p) => p.name == n).firstOrNull; if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m); },
+        onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
+        onSubmitPrompt: (p) { setState(() => _isSessionLauncher = false); ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p); },
+      )),
+    ]);
+  }
+
   /// Primary workspace view for Tab 0 (Figma 90:633, 90:707 & 90:969).
   Widget _buildStackedPrAndDiffView({
     required BuildContext context,
@@ -754,10 +913,21 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       2 => 'Sync',
       _ => 'Stacked PRs',
     };
+    final pendingSyncCount = workspace.stackGraph.commits
+        .where((c) => c.status != CommitStatus.merged && c.status != CommitStatus.pushed)
+        .length;
+    final syncSubtitle = workspace.isLoading
+        ? 'Syncing workspace...'
+        : (workspace.errorMessage != null && workspace.errorMessage!.isNotEmpty
+            ? 'Sync error: ${workspace.errorMessage}'
+            : (_lastSyncedAt != null
+                ? 'Last synced ${_formatRelativeTime(_lastSyncedAt!)} · $pendingSyncCount pending'
+                : '${workspace.isGithubConnected ? 'GitHub connected' : 'Local workspace'} · $pendingSyncCount pending'));
+
     final subtitle = switch (_stackedPrSubView) {
       0 => '${workspace.currentBranch} · ${workspace.stackGraph.commits.length} branches · graph valid',
       1 => '${diffs.length} files (${stagedHunks.length} hunks) · review before committing',
-      2 => 'Last attempt 2 minutes ago',
+      2 => syncSubtitle,
       _ => '',
     };
 
@@ -816,71 +986,90 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           ],
 
           // Header with Title, Subtitle and Subview Switcher
-          Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Expanded(
-                child: Column(
+          LayoutBuilder(
+            builder: (context, headerConstraints) {
+              final switcher = SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Container(
+                  height: 32,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF2B2B2B),
+                    borderRadius: BorderRadius.circular(6),
+                    border: Border.all(color: const Color(0xFF3A3A3A)),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      _subViewButton(
+                        label: 'Stacked PRs',
+                        isSelected: _stackedPrSubView == 0,
+                        onTap: () => setState(() => _stackedPrSubView = 0),
+                      ),
+                      _subViewButton(
+                        label: 'Working changes',
+                        isSelected: _stackedPrSubView == 1,
+                        onTap: () => setState(() => _stackedPrSubView = 1),
+                      ),
+                      _subViewButton(
+                        label: 'Sync & recovery',
+                        isSelected: _stackedPrSubView == 2,
+                        onTap: () => setState(() => _stackedPrSubView = 2),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+
+              final headingColumn = Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: const TextStyle(
+                      fontFamily: FluentTypography.fontFamily,
+                      fontSize: 24,
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(
+                      fontFamily: FluentTypography.fontFamily,
+                      fontSize: 13,
+                      fontWeight: FontWeight.w400,
+                      color: Color(0xFFB3B3B3),
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              );
+
+              if (headerConstraints.maxWidth < 680) {
+                return Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      title,
-                      style: const TextStyle(
-                        fontFamily: FluentTypography.fontFamily,
-                        fontSize: 24,
-                        fontWeight: FontWeight.w600,
-                        color: Colors.white,
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                    const SizedBox(height: 4),
-                    Text(
-                      subtitle,
-                      style: const TextStyle(
-                        fontFamily: FluentTypography.fontFamily,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w400,
-                        color: Color(0xFFB3B3B3),
-                      ),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
+                    headingColumn,
+                    const SizedBox(height: 10),
+                    switcher,
                   ],
-                ),
-              ),
-              const SizedBox(width: 12),
-              // Subview Switcher: Stacked PRs vs Working Changes vs Sync & recovery
-              Container(
-                height: 32,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF2B2B2B),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: const Color(0xFF3A3A3A)),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    _subViewButton(
-                      label: 'Stacked PRs',
-                      isSelected: _stackedPrSubView == 0,
-                      onTap: () => setState(() => _stackedPrSubView = 0),
-                    ),
-                    _subViewButton(
-                      label: 'Working changes',
-                      isSelected: _stackedPrSubView == 1,
-                      onTap: () => setState(() => _stackedPrSubView = 1),
-                    ),
-                    _subViewButton(
-                      label: 'Sync & recovery',
-                      isSelected: _stackedPrSubView == 2,
-                      onTap: () => setState(() => _stackedPrSubView = 2),
-                    ),
-                  ],
-                ),
-              ),
-            ],
+                );
+              }
+
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(child: headingColumn),
+                  const SizedBox(width: 12),
+                  switcher,
+                ],
+              );
+            },
           ),
 
           const SizedBox(height: 16),
@@ -956,71 +1145,74 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
     if (commits.isEmpty) {
       return Center(
-        child: Container(
-          constraints: const BoxConstraints(maxWidth: 480),
-          padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 48),
-          decoration: BoxDecoration(
-            color: const Color(0xFF2B2B2B),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFF3A3A3A)),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 56,
-                height: 56,
-                decoration: BoxDecoration(
-                  color: const Color(0xFF353538),
-                  borderRadius: BorderRadius.circular(28),
-                  border: Border.all(color: const Color(0xFF4A4A4A)),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.symmetric(vertical: 12),
+          child: Container(
+            constraints: const BoxConstraints(maxWidth: 480),
+            padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 32),
+            decoration: BoxDecoration(
+              color: const Color(0xFF2B2B2B),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFF3A3A3A)),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  width: 56,
+                  height: 56,
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF353538),
+                    borderRadius: BorderRadius.circular(28),
+                    border: Border.all(color: const Color(0xFF4A4A4A)),
+                  ),
+                  child: const Icon(
+                    Icons.account_tree_outlined,
+                    size: 28,
+                    color: Color(0xFF60CDFF),
+                  ),
                 ),
-                child: const Icon(
-                  Icons.account_tree_outlined,
-                  size: 28,
-                  color: Color(0xFF60CDFF),
+                const SizedBox(height: 18),
+                const Text(
+                  'No stacked commits yet. Changes will appear here as you work.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontFamily: FluentTypography.fontFamily,
+                    fontSize: 15,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                    letterSpacing: -0.2,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 18),
-              const Text(
-                'No stacked commits yet. Changes will appear here as you work.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontFamily: FluentTypography.fontFamily,
-                  fontSize: 15,
-                  fontWeight: FontWeight.w600,
-                  color: Colors.white,
-                  letterSpacing: -0.2,
+                const SizedBox(height: 8),
+                const Text(
+                  'Make code edits or let your active IDE agent generate changes. Otto will automatically slice diffs into atomic commits (≤80 LOC) and build your stack.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(
+                    fontFamily: FluentTypography.fontFamily,
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w400,
+                    color: Color(0xFFB3B3B3),
+                    height: 1.4,
+                  ),
                 ),
-              ),
-              const SizedBox(height: 8),
-              const Text(
-                'Make code edits or let your active IDE agent generate changes. Otto will automatically slice diffs into atomic commits (≤80 LOC) and build your stack.',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                  fontFamily: FluentTypography.fontFamily,
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w400,
-                  color: Color(0xFFB3B3B3),
-                  height: 1.4,
+                const SizedBox(height: 20),
+                FluentButton(
+                  onPressed: () => ref.read(workspaceProvider.notifier).refreshWorkspace(),
+                  style: FluentButtonStyle.accent,
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(Icons.refresh_rounded, size: 14, color: Colors.white),
+                      SizedBox(width: 6),
+                      Text('Check Workspace Changes'),
+                    ],
+                  ),
                 ),
-              ),
-              const SizedBox(height: 20),
-              FluentButton(
-                onPressed: () => ref.read(workspaceProvider.notifier).refreshWorkspace(),
-                style: FluentButtonStyle.accent,
-                height: 32,
-                padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Icon(Icons.refresh_rounded, size: 14, color: Colors.white),
-                    SizedBox(width: 6),
-                    Text('Check Workspace Changes'),
-                  ],
-                ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
       );
@@ -2079,16 +2271,16 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     );
   }
 
-  /// Exact Windows 11 Rebase Playground View (Figma 90:799).
-    Widget _buildRebasePlaygroundView({
+  /// Windows 11 Rebase Playground View wired to rebaseCanvasProvider.
+  Widget _buildRebasePlaygroundView({
     required BuildContext context,
     required WorkspaceState workspace,
     required RebaseCanvasState rebaseState,
     required bool isDark,
   }) {
-    final commits = workspace.stackGraph.commits;
+    final stackCommits = workspace.stackGraph.commits;
 
-    if (commits.isEmpty) {
+    if (stackCommits.isEmpty) {
       return Container(
         color: const Color(0xFF202020),
         padding: const EdgeInsets.all(24),
@@ -2147,6 +2339,16 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       );
     }
 
+    final commitMap = {for (final c in stackCommits) c.id: c};
+    final orderedCommits = rebaseState.orderedCommitIds.isNotEmpty
+        ? [
+            for (final id in rebaseState.orderedCommitIds)
+              if (commitMap.containsKey(id)) commitMap[id]!,
+            for (final c in stackCommits)
+              if (!rebaseState.orderedCommitIds.contains(c.id)) c,
+          ]
+        : stackCommits;
+
     return Container(
       color: const Color(0xFF202020),
       padding: const EdgeInsets.all(24),
@@ -2164,7 +2366,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           ),
           const SizedBox(height: 4),
           Text(
-            '${commits.length} commits in stack · Drag to reorder · choose an action per commit',
+            '${orderedCommits.length} commits in stack · Drag to reorder · choose an action per commit',
             style: const TextStyle(
               fontFamily: FluentTypography.fontFamily,
               fontSize: 13,
@@ -2172,6 +2374,33 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               color: Color(0xFFB3B3B3),
             ),
           ),
+          if (!rebaseState.isValid && rebaseState.errorMessage != null) ...[
+            const SizedBox(height: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+              decoration: BoxDecoration(
+                color: const Color(0xFF442726),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: const Color(0xFFFF8A80)),
+              ),
+              child: Row(
+                children: [
+                  const Icon(Icons.warning_amber_rounded, color: Color(0xFFFF8A80), size: 16),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      rebaseState.errorMessage!,
+                      style: const TextStyle(
+                        fontFamily: FluentTypography.fontFamily,
+                        fontSize: 12,
+                        color: Color(0xFFFFB4AB),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
           const SizedBox(height: 16),
 
           Expanded(
@@ -2182,19 +2411,40 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 borderRadius: BorderRadius.circular(8),
                 border: Border.all(color: const Color(0xFF3A3A3A)),
               ),
-              child: ListView(
-                children: [
-                  for (final c in commits) ...[
-                    _buildRebaseRow(
+              child: ReorderableListView.builder(
+                buildDefaultDragHandles: false,
+                itemCount: orderedCommits.length,
+                proxyDecorator: (child, index, animation) {
+                  return Material(
+                    color: Colors.transparent,
+                    elevation: 6,
+                    borderRadius: BorderRadius.circular(8),
+                    child: child,
+                  );
+                },
+                onReorder: (oldIndex, newIndex) {
+                  final notifier = ref.read(rebaseCanvasProvider.notifier);
+                  if (ref.read(rebaseCanvasProvider).orderedCommitIds.length != orderedCommits.length) {
+                    notifier.reset();
+                  }
+                  notifier.reorderCommit(oldIndex, newIndex);
+                },
+                itemBuilder: (context, index) {
+                  final c = orderedCommits[index];
+                  return Padding(
+                    key: ValueKey<String>(c.id),
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: _buildRebaseRow(
+                      commitId: c.id,
+                      index: index,
                       sha: c.id.length > 7 ? c.id.substring(0, 7) : c.id,
                       title: c.summary,
                       dep: c.branchName.isNotEmpty ? 'Branch: ${c.branchName}' : null,
                       isSelected: _selectedRebaseRow == c.id,
                       onTap: () => setState(() => _selectedRebaseRow = c.id),
                     ),
-                    const SizedBox(height: 8),
-                  ],
-                ],
+                  );
+                },
               ),
             ),
           ),
@@ -2204,21 +2454,35 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
+              if (rebaseState.isDirty) ...[
+                FluentButton(
+                  onPressed: rebaseState.isRebasing
+                      ? null
+                      : () => ref.read(rebaseCanvasProvider.notifier).reset(),
+                  style: FluentButtonStyle.standard,
+                  height: 32,
+                  padding: const EdgeInsets.symmetric(horizontal: 14),
+                  child: const Text('Reset order'),
+                ),
+                const SizedBox(width: 10),
+              ],
               FluentButton(
-                onPressed: () async {
-                  final ok = await ref.read(rebaseCanvasProvider.notifier).executeRebase();
-                  if (ok) {
-                    await ref.read(workspaceProvider.notifier).refreshWorkspace();
-                    _showFluentInfoBar(message: 'Stack rebase validated and executed successfully.');
-                  } else {
-                    final err = ref.read(rebaseCanvasProvider).errorMessage ?? 'Rebase failed';
-                    _showFluentInfoBar(message: 'Rebase error: $err');
-                  }
-                },
+                onPressed: (!rebaseState.isValid || rebaseState.isRebasing)
+                    ? null
+                    : () async {
+                        final ok = await ref.read(rebaseCanvasProvider.notifier).executeRebase();
+                        if (ok) {
+                          await ref.read(workspaceProvider.notifier).refreshWorkspace();
+                          _showFluentInfoBar(message: 'Stack rebase validated and executed successfully.');
+                        } else {
+                          final err = ref.read(rebaseCanvasProvider).errorMessage ?? 'Rebase failed';
+                          _showFluentInfoBar(message: 'Rebase error: $err', isError: true);
+                        }
+                      },
                 style: FluentButtonStyle.accent,
                 height: 32,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: const Text('Apply rebase'),
+                child: Text(rebaseState.isRebasing ? 'Applying...' : 'Apply rebase'),
               ),
             ],
           ),
@@ -2228,110 +2492,126 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   Widget _buildRebaseRow({
+    required String commitId,
+    required int index,
     required String sha,
     required String title,
     String? dep,
     required bool isSelected,
     required VoidCallback onTap,
   }) {
-    final action = _rebaseActions[sha] ?? 'pick';
+    final action = _rebaseActions[commitId] ?? 'pick';
 
-    return GestureDetector(
-      onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-        decoration: BoxDecoration(
-          color: isSelected ? const Color(0xFF2A2A2E) : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-          border: Border.all(
-            color: isSelected ? const Color(0xFF60CDFF) : Colors.transparent,
-          ),
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: isSelected ? const Color(0xFF2A2A2E) : const Color(0xFF242424),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(
+          color: isSelected ? const Color(0xFF60CDFF) : const Color(0xFF333333),
         ),
-        child: Row(
-          children: [
-            // Custom Grip Handle (Figma 90:835)
-            Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                for (int i = 0; i < 4; i++) ...[
-                  Container(
-                    width: 3,
-                    height: 2,
-                    margin: const EdgeInsets.symmetric(vertical: 1),
-                    color: const Color(0xFF8A8A8A),
-                  ),
-                ],
-              ],
-            ),
-            const SizedBox(width: 12),
-
-            // Commit SHA & Title
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    '$sha  $title',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontFamily: FluentTypography.monoFamily,
-                      fontSize: 13,
-                      fontWeight: FontWeight.w500,
-                      color: Colors.white,
-                    ),
-                  ),
-                  if (dep != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      dep,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontFamily: FluentTypography.fontFamily,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w400,
-                        color: Color(0xFFFCE100),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: ReorderableDragStartListener(
+              index: index,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.grab,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: onTap,
+                  child: Row(
+                    children: [
+                      // Custom Grip Handle
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (int i = 0; i < 4; i++) ...[
+                            Container(
+                              width: 3,
+                              height: 2,
+                              margin: const EdgeInsets.symmetric(vertical: 1),
+                              color: const Color(0xFF8A8A8A),
+                            ),
+                          ],
+                        ],
                       ),
-                    ),
-                  ],
-                ],
-              ),
-            ),
+                      const SizedBox(width: 12),
 
-            // ComboBox action
-            Container(
-              height: 32,
-              width: 160,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: const Color(0xFF3A3A3A),
-                borderRadius: BorderRadius.circular(4),
-                border: Border.all(color: const Color(0xFF484848)),
-              ),
-              child: DropdownButtonHideUnderline(
-                child: DropdownButton<String>(
-                  value: action,
-                  dropdownColor: const Color(0xFF2B2B2B),
-                  style: const TextStyle(
-                    fontFamily: FluentTypography.fontFamily,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w400,
-                    color: Colors.white,
+                      // Commit SHA & Title
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '$sha  $title',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontFamily: FluentTypography.monoFamily,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w500,
+                                color: Colors.white,
+                              ),
+                            ),
+                            if (dep != null) ...[
+                              const SizedBox(height: 2),
+                              Text(
+                                dep,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  fontFamily: FluentTypography.fontFamily,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w400,
+                                  color: Color(0xFFFCE100),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
-                  items: ['pick', 'squash', 'reword', 'drop']
-                      .map((act) => DropdownMenuItem(value: act, child: Text(act)))
-                      .toList(),
-                  onChanged: (val) {
-                    if (val != null) {
-                      setState(() => _rebaseActions[sha] = val);
-                    }
-                  },
                 ),
               ),
             ),
-          ],
-        ),
+          ),
+          const SizedBox(width: 12),
+
+          // ComboBox action
+          Container(
+            height: 32,
+            width: 160,
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: BoxDecoration(
+              color: const Color(0xFF3A3A3A),
+              borderRadius: BorderRadius.circular(4),
+              border: Border.all(color: const Color(0xFF484848)),
+            ),
+            child: DropdownButtonHideUnderline(
+              child: DropdownButton<String>(
+                value: action,
+                dropdownColor: const Color(0xFF2B2B2B),
+                style: const TextStyle(
+                  fontFamily: FluentTypography.fontFamily,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w400,
+                  color: Colors.white,
+                ),
+                items: ['pick', 'squash', 'reword', 'drop']
+                    .map((act) => DropdownMenuItem(value: act, child: Text(act)))
+                    .toList(),
+                onChanged: (val) {
+                  if (val != null) {
+                    setState(() => _rebaseActions[commitId] = val);
+                  }
+                },
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -2514,8 +2794,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     );
   }
 
-  /// Figma Connected Agent Detail View (90:1141).
+  /// Connected Agent Detail View.
   Widget _buildFigmaConnectedAgentDetail(BuildContext context, String agentName) {
+    final policy = ref.watch(workspaceProvider).guardrailPolicy;
+    final authSession = ref.watch(authStateProvider).session;
     return LayoutBuilder(
       builder: (context, constraints) {
         final isCompact = constraints.maxWidth < 720;
@@ -2540,18 +2822,21 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-                            _buildDetailRow('Account', ref.watch(authStateProvider).session?.email ?? 'Local Workspace'),
+              _buildDetailRow('Account', authSession?.email ?? 'Local Workspace'),
               const SizedBox(height: 8),
-              _buildDetailRow('Plan', ref.watch(authStateProvider).session != null ? 'Pro' : 'Community'),
+              _buildDetailRow('Plan', authSession != null ? 'Pro' : 'Community'),
               const SizedBox(height: 8),
-              _buildDetailRow('Last synced', 'Just now'),
+              _buildDetailRow(
+                'Last synced',
+                _lastSyncedAt != null ? _formatRelativeTime(_lastSyncedAt!) : 'Not synced yet',
+              ),
               const SizedBox(height: 8),
-              _buildDetailRow('Credentials', ref.watch(authStateProvider).session != null ? 'Authenticated (Google)' : 'Disconnected'),
+              _buildDetailRow('Credentials', authSession != null ? 'Authenticated (Google)' : 'Disconnected'),
             ],
           ),
         );
 
-        final permissionsCard = Container(
+        final policyCard = Container(
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: const Color(0xFF2B2B2B),
@@ -2562,7 +2847,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               const Text(
-                'Permissions',
+                'Guardrails',
                 style: TextStyle(
                   fontFamily: FluentTypography.fontFamily,
                   fontSize: 14,
@@ -2570,11 +2855,15 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   color: Colors.white,
                 ),
               ),
-              const SizedBox(height: 10),
-              _buildPermissionSwitchRow('Read repositories', _permReadRepos, (val) => setState(() => _permReadRepos = val)),
-              _buildPermissionSwitchRow('Create branches', _permCreateBranches, (val) => setState(() => _permCreateBranches = val)),
-              _buildPermissionSwitchRow('Open pull requests', _permOpenPrs, (val) => setState(() => _permOpenPrs = val)),
-              _buildPermissionSwitchRow('Run agent tasks', _permRunAgentTasks, (val) => setState(() => _permRunAgentTasks = val)),
+              const SizedBox(height: 12),
+              _buildDetailRow('Max LOC / commit', '${policy.maxLocPerCommit} LOC'),
+              const SizedBox(height: 8),
+              _buildDetailRow('Max files / commit', '${policy.maxFilesPerCommit} files'),
+              const SizedBox(height: 8),
+              _buildDetailRow(
+                'Conventional commits',
+                policy.enforceConventionalCommits ? 'Enforced' : 'Optional',
+              ),
             ],
           ),
         );
@@ -2602,8 +2891,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     ),
                   ),
                   FluentToggleSwitch(
-                    value: _agentAutoPilot,
-                    onChanged: (val) => setState(() => _agentAutoPilot = val),
+                    value: _isAutoPilot,
+                    onChanged: (val) => setState(() => _isAutoPilot = val),
                   ),
                 ],
               ),
@@ -2730,7 +3019,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     ? [
                         accountCard,
                         const SizedBox(height: 12),
-                        permissionsCard,
+                        policyCard,
                         const SizedBox(height: 12),
                         autopilotCard,
                         const SizedBox(height: 12),
@@ -2742,7 +3031,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                           children: [
                             Expanded(child: accountCard),
                             const SizedBox(width: 12),
-                            Expanded(child: permissionsCard),
+                            Expanded(child: policyCard),
                           ],
                         ),
                         const SizedBox(height: 12),
@@ -2792,30 +3081,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           ),
         ),
       ],
-    );
-  }
-
-  Widget _buildPermissionSwitchRow(String label, bool value, ValueChanged<bool> onChanged) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(
-              fontFamily: FluentTypography.fontFamily,
-              fontSize: 12,
-              fontWeight: FontWeight.w400,
-              color: Colors.white,
-            ),
-          ),
-          FluentToggleSwitch(
-            value: value,
-            onChanged: onChanged,
-          ),
-        ],
-      ),
     );
   }
 

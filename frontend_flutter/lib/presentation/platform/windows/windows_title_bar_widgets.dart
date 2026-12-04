@@ -103,3 +103,47 @@ class CommandSearchPill extends StatelessWidget {
     );
   }
 }
+
+/// Compact Studio vs Session Launcher mode switch pill (Figma node 210:447).
+class TitleModeSwitch extends StatelessWidget {
+  final bool isSessionLauncher;
+  final ValueChanged<bool> onChanged;
+
+  const TitleModeSwitch({super.key, required this.isSessionLauncher, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      width: 68,
+      height: 22,
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(color: const Color(0xFF2B2B2B), borderRadius: BorderRadius.circular(6)),
+      child: Row(
+        children: [
+          _modeTab(Icons.layers_outlined, 'Studio Workspace', !isSessionLauncher, () => onChanged(false)),
+          _modeTab(Icons.terminal_rounded, 'Session Launcher', isSessionLauncher, () => onChanged(true)),
+        ],
+      ),
+    );
+  }
+
+  Widget _modeTab(IconData icon, String tooltip, bool active, VoidCallback onTap) {
+    return Tooltip(
+      message: tooltip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(4),
+        child: Container(
+          width: 32,
+          height: 18,
+          decoration: BoxDecoration(
+            color: active ? const Color(0xFF3A3A3A) : Colors.transparent,
+            borderRadius: BorderRadius.circular(4),
+          ),
+          alignment: Alignment.center,
+          child: Icon(icon, size: 14, color: active ? Colors.white : const Color(0xFF8A8A8A)),
+        ),
+      ),
+    );
+  }
+}

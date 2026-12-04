@@ -131,12 +131,12 @@ export const OttoQuickInstallModal: React.FC<OttoQuickInstallModalProps> = ({
               <div className="space-y-3">
                 <div className="bg-zinc-900 rounded-xl p-3.5 text-zinc-100 font-mono text-xs">
                   <div className="flex items-center justify-between pb-2 mb-2 border-b border-zinc-800 text-[11px] text-zinc-400">
-                    <span>CLI One-Liner (Auto-installs into detected IDEs)</span>
+                    <span>Windows CLI Install (PowerShell / CMD)</span>
                     <button
                       type="button"
                       onClick={() =>
                         copySnippet(
-                          'code --install-extension ide_extension/otto-ide-extension.vsix || cursor --install-extension ide_extension/otto-ide-extension.vsix',
+                          'code --install-extension ide_extension\\otto-ide-extension.vsix',
                           'cli-install'
                         )
                       }
@@ -153,9 +153,9 @@ export const OttoQuickInstallModal: React.FC<OttoQuickInstallModalProps> = ({
                       )}
                     </button>
                   </div>
-                  <code>code --install-extension ide_extension/otto-ide-extension.vsix</code>
-                  <div className="text-zinc-500 text-[11px] mt-1"># For Cursor: cursor --install-extension ide_extension/otto-ide-extension.vsix</div>
-                  <div className="text-zinc-500 text-[11px]"># For Windsurf: windsurf --install-extension ide_extension/otto-ide-extension.vsix</div>
+                  <code>code --install-extension ide_extension\otto-ide-extension.vsix</code>
+                  <div className="text-zinc-500 text-[11px] mt-1"># For Cursor: cursor --install-extension ide_extension\otto-ide-extension.vsix</div>
+                  <div className="text-zinc-500 text-[11px]"># For Windsurf: windsurf --install-extension ide_extension\otto-ide-extension.vsix</div>
                 </div>
 
                 {/* Build from source instructions */}
@@ -166,7 +166,7 @@ export const OttoQuickInstallModal: React.FC<OttoQuickInstallModalProps> = ({
                       type="button"
                       onClick={() =>
                         copySnippet(
-                          'cd ide_extension && npm install && npm run compile',
+                          'cd ide_extension; npm install; npm run compile',
                           'npm-compile'
                         )
                       }
@@ -177,7 +177,7 @@ export const OttoQuickInstallModal: React.FC<OttoQuickInstallModalProps> = ({
                     </button>
                   </div>
                   <code className="block font-mono bg-white p-2 rounded border border-zinc-200 text-zinc-800">
-                    cd ide_extension && npm install && npm run compile
+                    cd ide_extension; npm install; npm run compile
                   </code>
                 </div>
               </div>
@@ -302,17 +302,17 @@ export const OttoQuickInstallModal: React.FC<OttoQuickInstallModalProps> = ({
                   Native Go Daemon (Ultra-Low Latency &lt;4ms Engine)
                 </h4>
                 <p className="text-xs text-zinc-600">
-                  Written in pure Go with zero external dependencies. Watches file systems via kernel inotify/FSEvents, executes fast AST diff slicing, and verifies Clerk JWT auth headers.
+                  Written in pure Go with zero external dependencies. Watches local Git workspaces via native OS file-system notifications, executes fast AST diff slicing, and verifies Clerk JWT auth headers.
                 </p>
               </div>
 
               <div className="space-y-3">
                 <div className="bg-zinc-900 rounded-xl p-3.5 text-zinc-100 font-mono text-xs">
                   <div className="flex items-center justify-between pb-2 mb-2 border-b border-zinc-800 text-[11px] text-zinc-400">
-                    <span>Run Native Go Daemon</span>
+                    <span>Run Native Go Daemon (Windows)</span>
                     <button
                       type="button"
-                      onClick={() => copySnippet('go run cmd/daemon/main.go', 'go-run')}
+                      onClick={() => copySnippet('Otto.exe --daemon-only', 'go-run')}
                       className="inline-flex items-center gap-1 hover:text-white transition-colors cursor-pointer"
                     >
                       {copiedKey === 'go-run' ? (
@@ -326,9 +326,12 @@ export const OttoQuickInstallModal: React.FC<OttoQuickInstallModalProps> = ({
                       )}
                     </button>
                   </div>
-                  <code>go run cmd/daemon/main.go</code>
-                  <div className="text-emerald-400 text-[11px] mt-2">
-                    # Output: 🐙 Otto Native Go Daemon listening on http://localhost:3000
+                  <code>Otto.exe --daemon-only</code>
+                  <div className="text-zinc-400 text-[11px] mt-1.5">
+                    # From source: go run ./cmd/daemon
+                  </div>
+                  <div className="text-emerald-400 text-[11px] mt-1.5">
+                    # Output: Otto Native Go Daemon listening on http://127.0.0.1:3000
                   </div>
                 </div>
 

@@ -41,7 +41,10 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   bool _isSyncingAntigravity = false;
 
   // LLM Providers
-  int _llmArchitectureMode = 0; // 0 = Local CLI ($0 Cost), 1 = BYOK
+  int _llmArchitectureMode = 0; // 0 = Local CLI Subscriptions ($0 Cost), 1 = Bring Your Own Key (BYOK)
+  bool _isLoadingLlmProviders = true;
+  List<Map<String, dynamic>> _localClis = const [];
+  List<Map<String, dynamic>> _providers = const [];
   final _geminiKeyController = TextEditingController();
   final _anthropicKeyController = TextEditingController();
   final _openaiKeyController = TextEditingController();
@@ -132,10 +135,45 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
 
   Future<void> _fetchLlmProviders() async {
     try {
-      await ref
-          .read(apiClientProvider)
-          .get<Map<String, dynamic>>(ApiEndpoints.providers);
+      final client = ref.read(apiClientProvider);
+      final resp = await client.get<Map<String, dynamic>>(ApiEndpoints.providers);
+      final data = resp.data;
+      if (data != null && (data['ok'] == true || data['localClis'] != null || data['providers'] != null)) {
+        final rawClis = data['localClis'] as List<dynamic>? ?? const [];
+        final rawProviders = data['providers'] as List<dynamic>? ?? const [];
+        if (mounted) {
+          setState(() {
+            _localClis = rawClis
+                .whereType<Map<dynamic, dynamic>>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+            _providers = rawProviders
+                .whereType<Map<dynamic, dynamic>>()
+                .map((e) => Map<String, dynamic>.from(e))
+                .toList();
+            _isLoadingLlmProviders = false;
+          });
+        }
+        return;
+      }
     } catch (_) {}
+    if (mounted) {
+      setState(() => _isLoadingLlmProviders = false);
+    }
+  }
+
+  Map<String, dynamic>? _findLocalCli(String id) {
+    for (final cli in _localClis) {
+      if (cli['id']?.toString() == id) return cli;
+    }
+    return null;
+  }
+
+  Map<String, dynamic>? _findProvider(String id) {
+    for (final prov in _providers) {
+      if (prov['id']?.toString() == id) return prov;
+    }
+    return null;
   }
 
   Future<void> _connectGithub({required String method}) async {

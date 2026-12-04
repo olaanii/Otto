@@ -31,6 +31,9 @@ import {
   IdeAgentProfile,
 } from './src/types/git';
 
+const DEV_SANDBOX_BANNER =
+  '[DEV SANDBOX] Otto Express dev server (non-production; use Otto.exe Go daemon for production)';
+
 interface PersistedState {
   connectedUser: { email: string; name: string; authProvider: string; avatarUrl?: string } | null;
   policy: GuardrailPolicy;
@@ -42,10 +45,133 @@ interface PersistedState {
   promptStream: AntigravityPromptEvent[];
   dailyCadence: DailyCadenceDay[];
   daemonActive: boolean;
+  antigravity?: unknown;
+  recentWorkspaces?: string[];
+  llmKeys?: Record<string, string>;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), '.data');
 const STATE_FILE = path.join(DATA_DIR, 'atomik-state.json');
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function isLoopbackOrigin(origin: string): boolean {
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host === 'localhost' || host === '127.0.0.1' || host === '[::1]' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+function sanitizeGitHubConfig(
+  cfg: GitHubConnectionConfig & Record<string, unknown>
+): GitHubConnectionConfig {
+  const mode: GitHubConnectionConfig['mode'] =
+    cfg.mode === 'github_rest_api' ? 'github_rest_api' : 'simulated_git_ledger';
+  return {
+    owner: typeof cfg.owner === 'string' ? cfg.owner : '',
+    repo: typeof cfg.repo === 'string' ? cfg.repo : '',
+    defaultBranch: typeof cfg.defaultBranch === 'string' && cfg.defaultBranch ? cfg.defaultBranch : 'main',
+    connected: Boolean(cfg.connected),
+    ...(typeof cfg.lastSyncedAt === 'string' ? { lastSyncedAt: cfg.lastSyncedAt } : {}),
+    mode,
+  };
+}
+
+function sanitizeStateForClient(state: PersistedState): Omit<PersistedState, 'llmKeys'> {
+  const safeProfiles = (state.ideProfiles || []).map((profile) => {
+    const copy = { ...profile } as IdeAgentProfile & { handshakeToken?: string };
+    delete copy.handshakeToken;
+    return copy;
+  });
+
+  return {
+    connectedUser: state.connectedUser ?? null,
+    policy: state.policy,
+    githubConfig: sanitizeGitHubConfig(
+      (state.githubConfig || INITIAL_GITHUB_CONFIG) as GitHubConnectionConfig & Record<string, unknown>
+    ),
+    ideProfiles: safeProfiles,
+    workingTreeHunks: state.workingTreeHunks || [],
+    stagedAtomicStack: state.stagedAtomicStack || [],
+    pushedStack: state.pushedStack || [],
+    promptStream: state.promptStream || [],
+    dailyCadence: state.dailyCadence || [],
+    daemonActive: Boolean(state.daemonActive),
+    ...(state.antigravity !== undefined ? { antigravity: state.antigravity } : {}),
+    ...(Array.isArray(state.recentWorkspaces) ? { recentWorkspaces: state.recentWorkspaces } : {}),
+  };
+}
+
+function extractSafePolicyUpdate(
+  input: Record<string, unknown>,
+  current: GuardrailPolicy
+): GuardrailPolicy {
+  const next: GuardrailPolicy = { ...current };
+  if (typeof input.maxLocPerCommit === 'number' && Number.isInteger(input.maxLocPerCommit) && input.maxLocPerCommit >= 1 && input.maxLocPerCommit <= 5000) {
+    next.maxLocPerCommit = input.maxLocPerCommit;
+  }
+  if (typeof input.maxFilesPerCommit === 'number' && Number.isInteger(input.maxFilesPerCommit) && input.maxFilesPerCommit >= 1 && input.maxFilesPerCommit <= 100) {
+    next.maxFilesPerCommit = input.maxFilesPerCommit;
+  }
+  if (typeof input.enforceConventionalCommits === 'boolean') {
+    next.enforceConventionalCommits = input.enforceConventionalCommits;
+  }
+  if (typeof input.isolateBrainstormingDocs === 'boolean') {
+    next.isolateBrainstormingDocs = input.isolateBrainstormingDocs;
+  }
+  if (typeof input.requireTestsForFeatFix === 'boolean') {
+    next.requireTestsForFeatFix = input.requireTestsForFeatFix;
+  }
+  if (typeof input.autoCommitCadenceMinutes === 'number' && Number.isInteger(input.autoCommitCadenceMinutes) && input.autoCommitCadenceMinutes >= 0 && input.autoCommitCadenceMinutes <= 1440) {
+    next.autoCommitCadenceMinutes = input.autoCommitCadenceMinutes;
+  }
+  if (typeof input.autoPushToGitHub === 'boolean') {
+    next.autoPushToGitHub = input.autoPushToGitHub;
+  }
+  if (typeof input.branchPrefix === 'string') {
+    next.branchPrefix = input.branchPrefix.trim().slice(0, 64);
+  }
+  if (typeof input.baseBranch === 'string' && input.baseBranch.trim().length > 0) {
+    next.baseBranch = input.baseBranch.trim().slice(0, 128);
+  }
+  return next;
+}
+
+function extractSafeGitHubMetadataUpdate(
+  input: Record<string, unknown>,
+  current: GitHubConnectionConfig
+): GitHubConnectionConfig {
+  const next: GitHubConnectionConfig = sanitizeGitHubConfig(
+    current as GitHubConnectionConfig & Record<string, unknown>
+  );
+  if (typeof input.owner === 'string') {
+    next.owner = input.owner.trim().slice(0, 100);
+  }
+  if (typeof input.repo === 'string') {
+    next.repo = input.repo.trim().slice(0, 100);
+  }
+  if (typeof input.defaultBranch === 'string' && input.defaultBranch.trim().length > 0) {
+    next.defaultBranch = input.defaultBranch.trim().slice(0, 128);
+  }
+  if (typeof input.connected === 'boolean') {
+    next.connected = input.connected;
+  }
+  if (typeof input.lastSyncedAt === 'string') {
+    next.lastSyncedAt = input.lastSyncedAt.slice(0, 64);
+  }
+  if (input.mode === 'simulated_git_ledger' || input.mode === 'github_rest_api') {
+    next.mode = input.mode;
+  }
+  return next;
+}
 
 function loadOrInitializeState(): PersistedState {
   try {
@@ -55,7 +181,8 @@ function loadOrInitializeState(): PersistedState {
       if (parsed && parsed.policy && Array.isArray(parsed.workingTreeHunks)) {
         return {
           ...parsed,
-          ideProfiles: parsed.ideProfiles || INITIAL_IDE_PROFILES,
+          ideProfiles: Array.isArray(parsed.ideProfiles) ? parsed.ideProfiles : INITIAL_IDE_PROFILES,
+          promptStream: Array.isArray(parsed.promptStream) ? parsed.promptStream : [],
           dailyCadence: ensureThirtyDayCadence(parsed.dailyCadence),
           pushedStack: ensurePushedStackItems(parsed.pushedStack),
         };
@@ -115,8 +242,48 @@ function getGenAIClient(): GoogleGenAI | null {
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const rawPort = process.env.PORT ? Number(process.env.PORT) : 3000;
+  const PORT = Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535 ? rawPort : 3000;
   const HOST = process.env.HOST || '127.0.0.1';
+
+  app.use((req, res, next) => {
+    res.setHeader('X-Otto-Environment', 'dev-sandbox');
+    res.setHeader('X-Otto-Notice', DEV_SANDBOX_BANNER);
+
+    const origin = req.headers.origin;
+    if (origin) {
+      if (!isLoopbackOrigin(origin)) {
+        res.status(403).json({
+          error: 'Forbidden: CORS restricted to loopback origins (localhost, 127.0.0.1, [::1])',
+          _devSandbox: DEV_SANDBOX_BANNER,
+        });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+      if (req.method === 'OPTIONS') {
+        res.status(204).end();
+        return;
+      }
+    }
+    next();
+  });
+
+  app.use('/api', (_req, res, next) => {
+    const originalJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (isPlainObject(body)) {
+        return originalJson({
+          ...body,
+          _devSandbox: DEV_SANDBOX_BANNER,
+        });
+      }
+      return originalJson(body);
+    }) as express.Response['json'];
+    next();
+  });
 
   app.use(express.json({ limit: '2mb' }));
 
@@ -141,7 +308,7 @@ async function startServer() {
   }
 
   app.get('/api/state', (_req, res) => {
-    res.json(appState);
+    res.json(sanitizeStateForClient(appState));
   });
 
   const ALLOWED_STATE_KEYS: ReadonlyArray<keyof PersistedState> = [
@@ -158,10 +325,25 @@ async function startServer() {
   ];
 
   app.post('/api/state', (req, res) => {
-    const body = (req.body && typeof req.body === 'object' ? req.body : {}) as Record<string, unknown>;
+    if (!isPlainObject(req.body)) {
+      res.status(400).json({ error: 'Invalid state payload: expected JSON object' });
+      return;
+    }
+
+    const body = req.body;
     const sanitizedUpdate: Partial<PersistedState> = {};
     for (const key of ALLOWED_STATE_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(body, key) && body[key] !== undefined) {
+      if (!Object.prototype.hasOwnProperty.call(body, key) || body[key] === undefined) {
+        continue;
+      }
+      if (key === 'policy' && isPlainObject(body.policy)) {
+        sanitizedUpdate.policy = extractSafePolicyUpdate(body.policy, appState.policy);
+      } else if (key === 'githubConfig' && isPlainObject(body.githubConfig)) {
+        sanitizedUpdate.githubConfig = extractSafeGitHubMetadataUpdate(
+          body.githubConfig,
+          appState.githubConfig
+        );
+      } else {
         (sanitizedUpdate as Record<string, unknown>)[key] = body[key];
       }
     }
@@ -170,8 +352,9 @@ async function startServer() {
       ...sanitizedUpdate,
     };
     saveState(appState);
-    broadcastSseEvent('workspace_changed', appState);
-    res.json(appState);
+    const sanitized = sanitizeStateForClient(appState);
+    broadcastSseEvent('workspace_changed', sanitized);
+    res.json(sanitized);
   });
 
   app.post('/api/reset', (_req, res) => {
@@ -179,8 +362,9 @@ async function startServer() {
       fs.unlinkSync(STATE_FILE);
     }
     appState = loadOrInitializeState();
-    broadcastSseEvent('workspace_changed', appState);
-    res.json(appState);
+    const sanitized = sanitizeStateForClient(appState);
+    broadcastSseEvent('workspace_changed', sanitized);
+    res.json(sanitized);
   });
 
   // Antigravity 1-Click & Google Sign-In Connect Endpoint
@@ -240,7 +424,7 @@ async function startServer() {
       ok: true,
       connected: true,
       antigravity: antigravitySession,
-      ideProfiles: appState.ideProfiles,
+      ideProfiles: sanitizeStateForClient(appState).ideProfiles,
     });
   });
 
@@ -260,7 +444,7 @@ async function startServer() {
         docIsolation: true,
       },
       user: appState.connectedUser,
-      ideProfiles: appState.ideProfiles,
+      ideProfiles: sanitizeStateForClient(appState).ideProfiles,
     });
   });
 
@@ -347,7 +531,7 @@ async function startServer() {
     };
 
     saveState(appState);
-    broadcastSseEvent('workspace_changed', appState);
+    broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
 
     res.json({
       ok: true,
@@ -454,10 +638,11 @@ async function startServer() {
     }
 
     saveState(appState);
-    broadcastSseEvent('workspace_changed', appState);
+    broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
+    const sanitizedState = sanitizeStateForClient(appState);
     res.json({
       ok: true,
-      state: appState,
+      state: sanitizedState,
       syncedAt: new Date().toISOString(),
     });
   });
@@ -497,7 +682,7 @@ async function startServer() {
     appState.stagedAtomicStack = [];
     appState.pushedStack = [...newlyPushed.reverse(), ...appState.pushedStack];
     saveState(appState);
-    broadcastSseEvent('workspace_changed', appState);
+    broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
 
     res.json({
       ok: true,
@@ -535,7 +720,7 @@ async function startServer() {
       if (splitPair) {
         appState.stagedAtomicStack.splice(targetIdx, 1, splitPair[0], splitPair[1]);
         saveState(appState);
-        broadcastSseEvent('workspace_changed', appState);
+        broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
         res.json({ ok: true, commits: splitPair, stack: appState.stagedAtomicStack });
         return;
       }
@@ -624,7 +809,7 @@ async function startServer() {
     if (!ai || baseStack.length === 0) {
       appState.stagedAtomicStack = baseStack;
       saveState(appState);
-      broadcastSseEvent('workspace_changed', appState);
+      broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
       res.json({
         stack: baseStack,
         engine: 'deterministic-ast-slicer',
@@ -689,7 +874,7 @@ async function startServer() {
 
       appState.stagedAtomicStack = refinedStack;
       saveState(appState);
-      broadcastSseEvent('workspace_changed', appState);
+      broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
       res.json({
         stack: refinedStack,
         engine: 'gemini-3.8-flash',
@@ -699,7 +884,7 @@ async function startServer() {
       console.warn('Gemini refinement fallback used:', err);
       appState.stagedAtomicStack = baseStack;
       saveState(appState);
-      broadcastSseEvent('workspace_changed', appState);
+      broadcastSseEvent('workspace_changed', sanitizeStateForClient(appState));
       res.json({
         stack: baseStack,
         engine: 'deterministic-ast-slicer',
@@ -726,7 +911,7 @@ async function startServer() {
   }
 
   app.listen(PORT, HOST, () => {
-    console.log(`AtomikGit server listening on http://${HOST}:${PORT}`);
+    console.log(`${DEV_SANDBOX_BANNER} listening on http://${HOST}:${PORT}`);
   });
 }
 

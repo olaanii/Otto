@@ -1,4 +1,7 @@
+import 'package:flutter/foundation.dart';
+
 import '../../core/constants/api_endpoints.dart';
+import '../../core/errors/exceptions.dart';
 import '../../core/network/api_client.dart';
 import '../../domain/models/diff_hunk.dart';
 import '../../domain/models/llm_provider_config.dart';
@@ -6,6 +9,10 @@ import '../../domain/models/llm_provider_config.dart';
 abstract class IDaemonRestDataSource {
   Future<Map<String, dynamic>> getWorkspaceState();
   Future<String> getRawDiff();
+  Future<Map<String, dynamic>> analyzeDiff({
+    String? baseRef,
+    bool staged = false,
+  });
   Future<Map<String, dynamic>> createCommit({
     required String summary,
     String? description,
@@ -39,23 +46,162 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
 
   DaemonRestDataSource(this.apiClient);
 
+  /// Extracts the first matching list of JSON maps across candidate [keys],
+  /// checking top-level fields first and an optional nested `state` object.
+  static List<Map<String, dynamic>> extractMapList(
+    dynamic source,
+    List<String> keys,
+  ) {
+    if (source is! Map) return const [];
+    final map = Map<String, dynamic>.from(source);
+    for (final key in keys) {
+      final value = map[key];
+      if (value is List) {
+        return value
+            .whereType<Map<dynamic, dynamic>>()
+            .map((e) => Map<String, dynamic>.from(e))
+            .toList();
+      }
+    }
+    final nestedState = map['state'];
+    if (nestedState is Map) {
+      return extractMapList(nestedState, keys);
+    }
+    return const [];
+  }
+
   @override
   Future<Map<String, dynamic>> getWorkspaceState() async {
     final response = await apiClient.get<Map<String, dynamic>>(
       ApiEndpoints.state,
     );
-    return response.data ?? {};
+    return response.data ?? <String, dynamic>{};
+  }
+
+  @override
+  Future<Map<String, dynamic>> analyzeDiff({
+    String? baseRef,
+    bool staged = false,
+  }) async {
+    final payload = <String, dynamic>{
+      if (baseRef != null && baseRef.isNotEmpty) 'base_ref': baseRef,
+      if (staged) 'staged': true,
+    };
+
+    try {
+      final response = await apiClient.post<dynamic>(
+        ApiEndpoints.analyzeDiff,
+        data: payload,
+      );
+      return _normalizeAnalyzeResponse(response.data);
+    } on ServerException catch (e) {
+      if (e.statusCode != 404 && e.statusCode != 405 && e.statusCode != 501) {
+        rethrow;
+      }
+      final fallbackResponse = await apiClient.get<dynamic>(
+        ApiEndpoints.analyzeDiff,
+      );
+      return _normalizeAnalyzeResponse(fallbackResponse.data);
+    }
+  }
+
+  Map<String, dynamic> _normalizeAnalyzeResponse(dynamic data) {
+    if (data is String) {
+      final trimmed = data.trimLeft().toLowerCase();
+      if (trimmed.startsWith('<!doctype') || trimmed.startsWith('<html')) {
+        return <String, dynamic>{};
+      }
+      return <String, dynamic>{'diff': data};
+    }
+    if (data is Map) {
+      return Map<String, dynamic>.from(data);
+    }
+    return <String, dynamic>{};
   }
 
   @override
   Future<String> getRawDiff() async {
-    final response = await apiClient.get<dynamic>(
-      ApiEndpoints.analyzeDiff,
-    );
-    if (response.data is String) {
-      return response.data as String;
+    final data = await analyzeDiff();
+    final directDiff = data['diff'];
+    if (directDiff is String && directDiff.trim().isNotEmpty) {
+      return directDiff;
     }
-    return response.data?['diff'] as String? ?? '';
+    final report = data['report'];
+    if (report is Map) {
+      return _reconstructUnifiedDiffFromReport(Map<String, dynamic>.from(report));
+    }
+    if (directDiff is String) {
+      return directDiff;
+    }
+    return '';
+  }
+
+  String _reconstructUnifiedDiffFromReport(Map<String, dynamic> report) {
+    final rawFiles = report['files'];
+    if (rawFiles is! List || rawFiles.isEmpty) return '';
+
+    final buffer = StringBuffer();
+    for (final rawFile in rawFiles) {
+      if (rawFile is! Map) continue;
+      final file = Map<String, dynamic>.from(rawFile);
+      if (file['is_binary'] == true) continue;
+
+      final oldPath =
+          (file['old_path'] ?? file['oldPath'] ?? file['new_path'] ?? file['newPath'] ?? '')
+              .toString();
+      final newPath =
+          (file['new_path'] ?? file['newPath'] ?? file['old_path'] ?? file['oldPath'] ?? '')
+              .toString();
+      if (oldPath.isEmpty && newPath.isEmpty) continue;
+
+      final status = (file['status'] ?? 'modified').toString().toLowerCase();
+      buffer.writeln('diff --git a/$oldPath b/$newPath');
+      if (status == 'added') {
+        buffer.writeln('new file mode 100644');
+        buffer.writeln('--- /dev/null');
+        buffer.writeln('+++ b/$newPath');
+      } else if (status == 'deleted') {
+        buffer.writeln('deleted file mode 100644');
+        buffer.writeln('--- a/$oldPath');
+        buffer.writeln('+++ /dev/null');
+      } else {
+        buffer.writeln('--- a/$oldPath');
+        buffer.writeln('+++ b/$newPath');
+      }
+
+      final rawHunks = file['hunks'];
+      if (rawHunks is! List) continue;
+      for (final rawHunk in rawHunks) {
+        if (rawHunk is! Map) continue;
+        final hunk = Map<String, dynamic>.from(rawHunk);
+        final header = (hunk['header'] ?? '').toString();
+        if (header.startsWith('@@ ')) {
+          buffer.writeln(header);
+        } else {
+          final oldStart = hunk['old_start'] ?? 1;
+          final oldLines = hunk['old_lines'] ?? 0;
+          final newStart = hunk['new_start'] ?? 1;
+          final newLines = hunk['new_lines'] ?? 0;
+          buffer.writeln('@@ -$oldStart,$oldLines +$newStart,$newLines @@');
+        }
+
+        final rawLines = hunk['lines'];
+        if (rawLines is! List) continue;
+        for (final rawLine in rawLines) {
+          if (rawLine is! Map) continue;
+          final line = Map<String, dynamic>.from(rawLine);
+          final lineType = (line['type'] ?? ' ').toString();
+          final prefix = switch (lineType) {
+            '+' || 'addition' => '+',
+            '-' || 'deletion' => '-',
+            _ => ' ',
+          };
+          final content = (line['content'] ?? '').toString();
+          buffer.writeln('$prefix$content');
+        }
+      }
+    }
+    return buffer.toString();
   }
 
   @override
@@ -66,6 +212,12 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     String? scope,
     required List<DiffHunk> hunks,
   }) async {
+    final scopePart = (scope != null && scope.isNotEmpty) ? '($scope)' : '';
+    final header = '$type$scopePart: $summary';
+    final fullMessage = (description != null && description.trim().isNotEmpty)
+        ? '$header\n\n${description.trim()}'
+        : header;
+
     final response = await apiClient.post<Map<String, dynamic>>(
       ApiEndpoints.createCommit,
       data: {
@@ -73,10 +225,12 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
         'description': description,
         'type': type,
         'scope': scope,
+        'message': fullMessage,
+        'hunkIds': hunks.map((h) => h.id).toList(),
         'hunks': hunks.map((h) => h.toJson()).toList(),
       },
     );
-    return response.data ?? {};
+    return response.data ?? <String, dynamic>{};
   }
 
   @override
@@ -88,13 +242,16 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       ApiEndpoints.splitCommit,
       data: {
         'commit_id': commitId,
+        'commitId': commitId,
         'partitions': partitionedHunks
             .map((list) => list.map((h) => h.toJson()).toList())
             .toList(),
       },
     );
-    final list = response.data?['commits'] as List<dynamic>? ?? [];
-    return list.whereType<Map<String, dynamic>>().toList();
+    return extractMapList(
+      response.data,
+      const ['commits', 'slices', 'units', 'stack', 'stagedAtomicStack'],
+    );
   }
 
   @override
@@ -103,7 +260,7 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       ApiEndpoints.rebase,
       data: {'ordered_commit_ids': orderedCommitIds},
     );
-    return response.data ?? {};
+    return response.data ?? <String, dynamic>{};
   }
 
   @override
@@ -116,6 +273,8 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       data: {
         'commit_ids': commitIds,
         'open_draft_prs': openDraftPrs,
+        'draft': openDraftPrs,
+        'create_prs': true,
       },
     );
   }
@@ -126,9 +285,9 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       final response = await apiClient.get<Map<String, dynamic>>(
         ApiEndpoints.providers,
       );
-      final list = response.data?['providers'] as List<dynamic>? ?? [];
-      return list.whereType<Map<String, dynamic>>().toList();
-    } catch (_) {
+      return extractMapList(response.data, const ['providers']);
+    } catch (e) {
+      debugPrint('Failed to fetch LLM providers: $e');
       return [];
     }
   }
@@ -143,19 +302,30 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       ApiEndpoints.refineStack,
       data: {
         'provider_id': provider.id,
+        'preferred_model':
+            provider.modelId.isNotEmpty ? provider.modelId : provider.id,
         'additional_context': additionalContext,
+        'prompt': additionalContext,
         'diffs': diffs
             .map((f) => {
                   'filePath': f.filePath,
                   'hunks': f.hunks.map((h) => h.toJson()).toList(),
                 })
             .toList(),
+        'hunks': diffs.expand((d) => d.hunks).map((h) => h.toJson()).toList(),
       },
     );
-    final list = (response.data?['refined_commits'] ??
-            response.data?['stack']) as List<dynamic>? ??
-        [];
-    return list.whereType<Map<String, dynamic>>().toList();
+    return extractMapList(
+      response.data,
+      const [
+        'refined_commits',
+        'stack',
+        'commits',
+        'stagedAtomicStack',
+        'stagedSlices',
+        'active_stack',
+      ],
+    );
   }
 
   @override
@@ -164,12 +334,51 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     required LlmProviderConfig provider,
   }) async {
     final response = await apiClient.post<Map<String, dynamic>>(
-      '/llm/commit-message',
+      ApiEndpoints.llmCommitMessage,
       data: {
         'provider_id': provider.id,
         'hunks': hunks.map((h) => h.toJson()).toList(),
       },
     );
-    return response.data ?? {};
+    final data = response.data ?? <String, dynamic>{};
+    if (data['summary'] is String && (data['summary'] as String).isNotEmpty) {
+      return data;
+    }
+
+    final rawHeader =
+        (data['conventionalHeader'] ?? data['title'] ?? '').toString().trim();
+    if (rawHeader.isEmpty) {
+      return data;
+    }
+
+    final parsed = _parseConventionalHeader(rawHeader);
+    final bullets = data['bodyBullets'] is List
+        ? (data['bodyBullets'] as List).map((e) => e.toString()).join('\n')
+        : null;
+
+    return <String, dynamic>{
+      ...data,
+      'type': data['type'] ?? parsed.type,
+      if (data['scope'] != null || parsed.scope != null)
+        'scope': data['scope'] ?? parsed.scope,
+      'summary': parsed.summary,
+      if (data['description'] != null || bullets != null)
+        'description': data['description'] ?? bullets ?? '',
+    };
+  }
+
+  ({String type, String? scope, String summary}) _parseConventionalHeader(
+    String header,
+  ) {
+    final match =
+        RegExp(r'^([a-zA-Z]+)(?:\(([^)]+)\))?:\s*(.+)$').firstMatch(header);
+    if (match != null) {
+      return (
+        type: match.group(1) ?? 'feat',
+        scope: match.group(2),
+        summary: match.group(3) ?? header,
+      );
+    }
+    return (type: 'feat', scope: null, summary: header);
   }
 }

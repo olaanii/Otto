@@ -27,12 +27,20 @@ class AntigravityIdentityTab extends StatelessWidget {
   Widget build(BuildContext context) {
     final palette = SettingsPalette(isDark);
     final nestedUser = antigravityData?['user'] as Map<String, dynamic>?;
-    final displayName = user?.fullName ??
-        (nestedUser?['name'] as String?) ??
-        (isConnected ? 'Connected' : 'Not connected');
-    final displayEmail = user?.email ??
-        (nestedUser?['email'] as String?) ??
-        'Sign in to link your Google account';
+    final rawName = user?.fullName.trim().isNotEmpty == true
+        ? user!.fullName.trim()
+        : (nestedUser?['name'] as String?)?.trim();
+    final rawEmail = user?.email.trim().isNotEmpty == true
+        ? user!.email.trim()
+        : (nestedUser?['email'] as String?)?.trim();
+    final displayName = (rawName != null && rawName.isNotEmpty)
+        ? rawName
+        : (isConnected ? 'Connected' : 'Not connected');
+    final displayEmail = (rawEmail != null && rawEmail.isNotEmpty)
+        ? rawEmail
+        : (isConnected
+            ? 'Authenticated session'
+            : 'Sign in to link your Google account');
     final model = antigravityData?['model'] as String? ?? 'Gemini 3.8 Flash (High)';
     final avatarLetter = displayName.isNotEmpty && displayName != 'Not connected'
         ? displayName[0].toUpperCase()

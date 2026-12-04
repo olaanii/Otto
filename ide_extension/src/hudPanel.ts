@@ -1,6 +1,62 @@
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
+import * as crypto from 'crypto';
 import { AtomicCommitUnit, DiffHunk, WorkspaceState } from './types';
 import { OttoDaemonClient } from './daemonClient';
+
+function getVscode(): typeof vscode {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  return require('vscode') as typeof vscode;
+}
+
+export function generateCspNonce(): string {
+  return crypto.randomBytes(16).toString('hex');
+}
+
+export function escapeHtml(value: unknown): string {
+  if (value === null || value === undefined) {
+    return '';
+  }
+  return String(value)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function normalizeSelectedHunkIds(selectedHunkIds: unknown): string[] | undefined {
+  if (!Array.isArray(selectedHunkIds)) {
+    return undefined;
+  }
+  const seen = new Set<string>();
+  const normalized: string[] = [];
+  for (const item of selectedHunkIds) {
+    if (typeof item === 'string') {
+      const trimmed = item.trim();
+      if (trimmed && !seen.has(trimmed)) {
+        seen.add(trimmed);
+        normalized.push(trimmed);
+      }
+    }
+  }
+  return normalized;
+}
+
+export function filterSelectedHunks(
+  hunks: readonly DiffHunk[],
+  selectedHunkIds?: readonly string[]
+): DiffHunk[] {
+  if (!selectedHunkIds) {
+    return [...hunks];
+  }
+  const allowed = new Set(
+    selectedHunkIds
+      .filter((id): id is string => typeof id === 'string')
+      .map((id) => id.trim())
+      .filter(Boolean)
+  );
+  return hunks.filter((h) => allowed.has(h.id));
+}
 
 export class OttoHudPanel {
   public static currentPanel: OttoHudPanel | undefined;
@@ -10,20 +66,21 @@ export class OttoHudPanel {
   private disposables: vscode.Disposable[] = [];
 
   public static createOrShow(extensionUri: vscode.Uri, daemonClient: OttoDaemonClient): OttoHudPanel {
-    const column = vscode.window.activeTextEditor
-      ? vscode.window.activeTextEditor.viewColumn
+    const vs = getVscode();
+    const column = vs.window.activeTextEditor
+      ? vs.window.activeTextEditor.viewColumn
       : undefined;
 
     if (OttoHudPanel.currentPanel) {
-      OttoHudPanel.currentPanel.panel.reveal(column || vscode.ViewColumn.Beside);
+      OttoHudPanel.currentPanel.panel.reveal(column || vs.ViewColumn.Beside);
       OttoHudPanel.currentPanel.refresh();
       return OttoHudPanel.currentPanel;
     }
 
-    const panel = vscode.window.createWebviewPanel(
+    const panel = vs.window.createWebviewPanel(
       'ottoHud',
       'Otto Atomic Slicer HUD',
-      column || vscode.ViewColumn.Beside,
+      column || vs.ViewColumn.Beside,
       {
         enableScripts: true,
         retainContextWhenHidden: true,
@@ -40,6 +97,7 @@ export class OttoHudPanel {
     extensionUri: vscode.Uri,
     daemonClient: OttoDaemonClient
   ) {
+    const vs = getVscode();
     this.panel = panel;
     this.extensionUri = extensionUri;
     this.daemonClient = daemonClient;
@@ -50,13 +108,19 @@ export class OttoHudPanel {
 
     this.panel.webview.onDidReceiveMessage(
       async (message) => {
+        if (!message || typeof message !== 'object') {
+          return;
+        }
         switch (message.command) {
           case 'refresh':
             await this.refresh();
             break;
 
           case 'commitAndPush':
-            await this.handleCommitAndPush(message.commitId);
+            await this.handleCommitAndPush(
+              typeof message.commitId === 'string' ? message.commitId : undefined,
+              normalizeSelectedHunkIds(message.selectedHunkIds)
+            );
             break;
 
           case 'refineAi':
@@ -72,14 +136,7 @@ export class OttoHudPanel {
             break;
 
           case 'openSettings':
-            vscode.commands.executeCommand('workbench.action.openSettings', 'otto');
-            break;
-
-          case 'copyToken':
-            if (message.token) {
-              await vscode.env.clipboard.writeText(message.token);
-              vscode.window.showInformationMessage('Otto: Clerk token copied to clipboard.');
-            }
+            vs.commands.executeCommand('workbench.action.openSettings', 'otto');
             break;
         }
       },
@@ -93,74 +150,86 @@ export class OttoHudPanel {
 
   public async refresh(): Promise<void> {
     try {
+      const vs = getVscode();
       const state = await this.daemonClient.getState();
-      const config = vscode.workspace.getConfiguration('otto');
-      const clerkToken = config.get<string>('clerkToken', '');
-      const daemonUrl = config.get<string>('daemonUrl', 'http://localhost:3000');
+      const config = vs.workspace.getConfiguration('otto');
+      const hasClerkSession = Boolean(config.get<string>('clerkToken', '').trim());
+      const daemonUrl = this.daemonClient.getBaseUrl();
 
       this.panel.webview.postMessage({
         command: 'setState',
         state,
         daemonUrl,
-        clerkToken,
+        hasClerkSession,
         isHealthy: true,
       });
     } catch (err: any) {
       this.panel.webview.postMessage({
         command: 'setError',
-        message: err.message || 'Cannot reach Otto Go daemon',
+        message: err?.message || 'Cannot reach Otto Go daemon',
         isHealthy: false,
       });
     }
   }
 
-  private async handleCommitAndPush(commitId?: string): Promise<void> {
+  private async handleCommitAndPush(commitId?: string, selectedHunkIds?: string[]): Promise<void> {
+    const vs = getVscode();
+    if (selectedHunkIds !== undefined && selectedHunkIds.length === 0) {
+      vs.window.showWarningMessage('Otto: Select at least one diff hunk to commit and push.');
+      return;
+    }
+
     try {
-      vscode.window.showInformationMessage('Otto: Committing & pushing atomic stack to GitHub...');
+      vs.window.showInformationMessage('Otto: Committing & pushing atomic stack to GitHub...');
       const res = await this.daemonClient.pushStack({
         commitIds: commitId ? [commitId] : undefined,
+        selectedHunkIds,
         pushAll: !commitId,
       });
-      vscode.window.showInformationMessage(
+      vs.window.showInformationMessage(
         `Otto: Successfully pushed ${res.pushedCount} atomic PR${res.pushedCount === 1 ? '' : 's'} (PR #${res.latestPrNumber})!`
       );
       await this.refresh();
+      vs.commands.executeCommand('otto.syncNow');
     } catch (err: any) {
-      vscode.window.showErrorMessage(`Otto push failed: ${err.message}`);
+      vs.window.showErrorMessage(`Otto push failed: ${err?.message || err}`);
     }
   }
 
   private async handleRefineAi(): Promise<void> {
+    const vs = getVscode();
     try {
-      vscode.window.showInformationMessage('Otto: Refining Conventional Commit headers with Gemini...');
+      vs.window.showInformationMessage('Otto: Refining Conventional Commit headers with Gemini...');
       const state = await this.daemonClient.getState();
       await this.daemonClient.refineStack(state.workingTreeHunks, state.policy);
-      vscode.window.showInformationMessage('Otto: Commit headers refined to Conventional Commits standards.');
+      vs.window.showInformationMessage('Otto: Commit headers refined to Conventional Commits standards.');
       await this.refresh();
     } catch (err: any) {
-      vscode.window.showErrorMessage(`Otto AI refinement failed: ${err.message}`);
+      vs.window.showErrorMessage(`Otto AI refinement failed: ${err?.message || err}`);
     }
   }
 
   private async handleSyncNow(): Promise<void> {
+    const vs = getVscode();
     try {
       await this.daemonClient.syncNow();
-      vscode.window.showInformationMessage('Otto: GitHub stack synchronization complete.');
+      vs.window.showInformationMessage('Otto: GitHub stack synchronization complete.');
       await this.refresh();
     } catch (err: any) {
-      vscode.window.showErrorMessage(`Otto sync failed: ${err.message}`);
+      vs.window.showErrorMessage(`Otto sync failed: ${err?.message || err}`);
     }
   }
 
   private async handleToggleDaemon(): Promise<void> {
+    const vs = getVscode();
     try {
       const res = await this.daemonClient.toggleDaemon();
-      vscode.window.showInformationMessage(
+      vs.window.showInformationMessage(
         `Otto Auto-Pilot Daemon is now ${res.daemonActive ? 'ACTIVE (zero-click slicing)' : 'PAUSED'}.`
       );
       await this.refresh();
     } catch (err: any) {
-      vscode.window.showErrorMessage(`Otto toggle failed: ${err.message}`);
+      vs.window.showErrorMessage(`Otto toggle failed: ${err?.message || err}`);
     }
   }
 
@@ -180,11 +249,13 @@ export class OttoHudPanel {
   }
 
   private getHtmlForWebview(): string {
+    const nonce = generateCspNonce();
     return /* html */ `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-${nonce}'; connect-src http://127.0.0.1:* http://localhost:*;">
   <title>Otto Atomic Slicer HUD</title>
   <style>
     :root {
@@ -301,12 +372,17 @@ export class OttoHudPanel {
       gap: 6px;
     }
 
+    button:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
     .btn-primary {
       background: var(--accent);
       color: white;
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       background: var(--accent-hover);
       box-shadow: 0 2px 8px rgba(99, 102, 241, 0.3);
     }
@@ -317,7 +393,7 @@ export class OttoHudPanel {
       border: 1px solid var(--card-border);
     }
 
-    .btn-secondary:hover {
+    .btn-secondary:hover:not(:disabled) {
       background: rgba(255, 255, 255, 0.14);
     }
 
@@ -376,6 +452,7 @@ export class OttoHudPanel {
     .type-test { background: #10b981; color: white; }
     .type-docs { background: #f59e0b; color: white; }
     .type-chore { background: #6b7280; color: white; }
+    .type-perf { background: #0ea5e9; color: white; }
 
     .commit-input {
       width: 100%;
@@ -505,9 +582,9 @@ export class OttoHudPanel {
       </div>
     </div>
     <div class="header-actions">
-      <div id="daemonBadge" class="badge-pill active">⚡ Auto-Pilot Active</div>
-      <button class="btn-secondary btn-sm" onclick="sendMessage('refresh')">↻ Refresh</button>
-      <button class="btn-secondary btn-sm" onclick="sendMessage('toggleDaemon')">Toggle Daemon</button>
+      <div id="daemonBadge" class="badge-pill">⏳ Connecting...</div>
+      <button type="button" class="btn-secondary btn-sm" data-command="refresh">↻ Refresh</button>
+      <button type="button" class="btn-secondary btn-sm" data-command="toggleDaemon">Toggle Daemon</button>
     </div>
   </div>
 
@@ -517,36 +594,36 @@ export class OttoHudPanel {
       <div class="section-title-row">
         <span class="section-title">Current Atomic Commit Candidate</span>
         <div style="display: flex; gap: 6px;">
-          <button class="btn-secondary btn-sm" onclick="sendMessage('refineAi')">✨ Refine with Gemini</button>
+          <button type="button" class="btn-secondary btn-sm" data-command="refineAi">✨ Refine with Gemini</button>
         </div>
       </div>
 
       <div class="commit-header-block">
         <div>
-          <span id="commitTypeBadge" class="commit-type-badge type-feat">feat</span>
-          <span id="commitScope" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">auth</span>
+          <span id="commitTypeBadge" class="commit-type-badge type-chore">...</span>
+          <span id="commitScope" style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">(connecting)</span>
         </div>
-        <input id="commitTitleInput" class="commit-input" value="feat(auth): add PKCE challenge verifier exchange" />
+        <input id="commitTitleInput" class="commit-input" value="Connecting to Otto daemon..." readonly />
         <div class="compliance-meter">
-          <span>LOC Threshold: <strong id="locCount">52 LOC</strong> (Max: 80 LOC)</span>
-          <span class="score-badge">🛡️ Senior Guardrails: 100% Compliant</span>
+          <span>LOC Threshold: <strong id="locCount">-- LOC</strong> (Max: 80 LOC)</span>
+          <span id="complianceBadge" class="score-badge">⏳ Waiting for daemon...</span>
         </div>
       </div>
 
       <!-- Action Buttons -->
       <div style="display: flex; gap: 8px; margin-bottom: 12px;">
-        <button class="btn-primary" style="flex: 1; justify-content: center; padding: 8px;" onclick="sendMessage('commitAndPush')">
+        <button id="commitAndPushBtn" type="button" class="btn-primary" style="flex: 1; justify-content: center; padding: 8px;" data-command="commitAndPush">
           ⚡ Commit & Push Stack to GitHub
         </button>
-        <button class="btn-secondary" onclick="sendMessage('syncNow')">
+        <button type="button" class="btn-secondary" data-command="syncNow">
           Sync Remote Stack
         </button>
       </div>
 
       <!-- Diff Hunks Accordion -->
-      <div class="section-title" style="margin-bottom: 8px;">Included Diff Hunks (<span id="hunkCount">1</span>)</div>
+      <div class="section-title" style="margin-bottom: 8px;">Included Diff Hunks (<span id="hunkCount">0</span>)</div>
       <div id="hunksContainer">
-        <!-- Rendered dynamically -->
+        <div class="empty-state">Connecting to Otto daemon...</div>
       </div>
     </div>
 
@@ -554,43 +631,103 @@ export class OttoHudPanel {
     <div class="section-card">
       <div class="section-title-row">
         <span class="section-title">Stacked PRs on GitHub</span>
-        <span id="pushedPrCount" class="badge-pill">3 Open PRs</span>
+        <span id="pushedPrCount" class="badge-pill">0 PRs</span>
       </div>
       <div id="pushedStackContainer" class="stack-queue-list">
-        <!-- Rendered dynamically -->
+        <div class="empty-state">Connecting to Otto daemon...</div>
       </div>
     </div>
 
-    <!-- Clerk Auth & Daemon Connection Telemetry -->
+    <!-- Auth & Daemon Connection Telemetry -->
     <div class="clerk-info">
       <div>
-        <span>🔒 <strong>Clerk Auth:</strong> Verified Session</span>
+        <span>🔒 <strong>Session:</strong> <span id="clerkAuthStatus">Checking connection...</span></span>
         <span id="clerkTokenPreview" style="margin-left: 6px; font-family: var(--font-mono); color: var(--accent);"></span>
       </div>
       <div style="display: flex; gap: 6px;">
-        <button class="btn-secondary btn-sm" onclick="sendMessage('openSettings')">⚙️ Settings</button>
+        <button type="button" class="btn-secondary btn-sm" data-command="openSettings">⚙️ Settings</button>
       </div>
     </div>
   </div>
 
-  <script>
+  <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
+    const ALLOWED_TYPES = new Set(['feat', 'fix', 'refactor', 'test', 'docs', 'chore', 'perf']);
+    let currentCandidate = null;
+    let selectedHunkIds = new Set();
 
     function sendMessage(command, payload = {}) {
       vscode.postMessage({ command, ...payload });
     }
 
-    window.addEventListener('message', event => {
+    document.addEventListener('click', (event) => {
+      const target = event.target instanceof Element ? event.target.closest('button[data-command]') : null;
+      if (!target) return;
+      const command = target.getAttribute('data-command');
+      if (!command) return;
+
+      if (command === 'commitAndPush') {
+        sendMessage('commitAndPush', {
+          commitId: currentCandidate ? currentCandidate.id : undefined,
+          selectedHunkIds: currentCandidate ? Array.from(selectedHunkIds) : undefined,
+        });
+        return;
+      }
+
+      sendMessage(command);
+    });
+
+    document.getElementById('hunksContainer').addEventListener('change', (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || !target.classList.contains('hunk-checkbox')) {
+        return;
+      }
+      const index = Number(target.dataset.hunkIndex);
+      const hunkId = target.dataset.hunkId || '';
+      toggleHunkSelection(index, hunkId);
+    });
+
+    window.addEventListener('message', (event) => {
       const msg = event.data;
+      if (!msg || typeof msg !== 'object') return;
       if (msg.command === 'setState') {
-        renderState(msg.state, msg.daemonUrl, msg.clerkToken);
+        renderState(msg.state, msg.daemonUrl, Boolean(msg.hasClerkSession));
       } else if (msg.command === 'setError') {
-        document.getElementById('daemonBadge').className = 'badge-pill paused';
-        document.getElementById('daemonBadge').textContent = '⚠️ Daemon Offline';
+        const daemonBadge = document.getElementById('daemonBadge');
+        daemonBadge.className = 'badge-pill paused';
+        daemonBadge.textContent = '⚠️ Daemon Offline';
+        if (!currentCandidate) {
+          document.getElementById('commitTitleInput').value = 'Otto daemon offline';
+          document.getElementById('complianceBadge').textContent = '⚠️ Disconnected';
+          document.getElementById('hunksContainer').innerHTML =
+            '<div class="empty-state">' + escapeHtml(msg.message || 'Cannot reach Otto daemon') + '</div>';
+          document.getElementById('pushedStackContainer').innerHTML =
+            '<div class="empty-state">Waiting for Otto daemon connection...</div>';
+        }
       }
     });
 
-    function renderState(state, daemonUrl, clerkToken) {
+    function updateSelectionSummary() {
+      const commitBtn = document.getElementById('commitAndPushBtn');
+      if (!currentCandidate) {
+        document.getElementById('locCount').textContent = '0 LOC';
+        document.getElementById('hunkCount').textContent = '0';
+        commitBtn.disabled = false;
+        return;
+      }
+      const hunks = Array.isArray(currentCandidate.hunks) ? currentCandidate.hunks : [];
+      let selectedLoc = 0;
+      for (const h of hunks) {
+        if (selectedHunkIds.has(String(h.id || ''))) {
+          selectedLoc += (Number(h.additions) || 0) + (Number(h.deletions) || 0);
+        }
+      }
+      document.getElementById('locCount').textContent = selectedLoc + ' LOC';
+      document.getElementById('hunkCount').textContent = selectedHunkIds.size + ' / ' + hunks.length;
+      commitBtn.disabled = hunks.length > 0 && selectedHunkIds.size === 0;
+    }
+
+    function renderState(state, daemonUrl, hasClerkSession) {
       if (!state) return;
 
       // Daemon status
@@ -605,76 +742,109 @@ export class OttoHudPanel {
 
       // Candidate commit unit
       const candidate = (state.stagedAtomicStack && state.stagedAtomicStack[0]) || null;
+      currentCandidate = candidate;
       if (candidate) {
-        document.getElementById('commitTypeBadge').textContent = candidate.type;
-        document.getElementById('commitTypeBadge').className = 'commit-type-badge type-' + candidate.type;
-        document.getElementById('commitScope').textContent = '(' + candidate.scope + ')';
-        document.getElementById('commitTitleInput').value = candidate.conventionalHeader;
-        document.getElementById('locCount').textContent = candidate.totalLoc + ' LOC';
-        document.getElementById('hunkCount').textContent = (candidate.hunks || []).length;
+        const safeType = ALLOWED_TYPES.has(candidate.type) ? candidate.type : 'chore';
+        const hunks = Array.isArray(candidate.hunks) ? candidate.hunks : [];
+        selectedHunkIds = new Set(hunks.map((h, i) => String(h.id || ('hunk-' + i))));
+
+        document.getElementById('commitTypeBadge').textContent = safeType;
+        document.getElementById('commitTypeBadge').className = 'commit-type-badge type-' + safeType;
+        document.getElementById('commitScope').textContent = '(' + String(candidate.scope || 'core') + ')';
+        const titleInput = document.getElementById('commitTitleInput');
+        titleInput.readOnly = false;
+        titleInput.value = String(candidate.conventionalHeader || '');
+        const score = Number.isFinite(Number(candidate.complianceScore)) ? Number(candidate.complianceScore) : 100;
+        document.getElementById('complianceBadge').textContent = '🛡️ Senior Guardrails: ' + score + '% Compliant';
 
         // Render hunks with interactive inclusion checkboxes
-        const hunksHtml = (candidate.hunks || []).map((h, i) => \`
-          <div class="hunk-item" id="hunk-row-\${i}">
-            <div class="hunk-header">
-              <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
-                <input type="checkbox" checked id="chk-hunk-\${i}" onchange="toggleHunkSelection(\${i}, \${h.additions + h.deletions})" />
-                <span class="hunk-file">\${escapeHtml(h.filePath)}</span>
-              </label>
-              <span class="hunk-stats">
-                <span class="stat-add">+\${h.additions}</span>
-                <span class="stat-del">-\${h.deletions}</span>
-              </span>
+        const hunksHtml = hunks.map((h, i) => {
+          const idx = Number(i);
+          const additions = Number(h.additions) || 0;
+          const deletions = Number(h.deletions) || 0;
+          const hunkId = String(h.id || ('hunk-' + idx));
+          return \`
+            <div class="hunk-item" id="hunk-row-\${idx}">
+              <div class="hunk-header">
+                <label style="display: flex; align-items: center; gap: 8px; cursor: pointer;">
+                  <input type="checkbox" checked class="hunk-checkbox" id="chk-hunk-\${idx}" data-hunk-index="\${idx}" data-hunk-id="\${escapeHtml(hunkId)}" data-hunk-loc="\${additions + deletions}" />
+                  <span class="hunk-file">\${escapeHtml(h.filePath || '')}</span>
+                </label>
+                <span class="hunk-stats">
+                  <span class="stat-add">+\${additions}</span>
+                  <span class="stat-del">-\${deletions}</span>
+                </span>
+              </div>
+              <div class="hunk-snippet">\${escapeHtml(h.diffSnippet || h.summary || '')}</div>
             </div>
-            <div class="hunk-snippet">\${escapeHtml(h.diffSnippet || h.summary)}</div>
-          </div>
-        \`).join('');
+          \`;
+        }).join('');
         document.getElementById('hunksContainer').innerHTML = hunksHtml || '<div class="empty-state">No hunks in current slice</div>';
+        updateSelectionSummary();
       } else {
-        document.getElementById('commitTitleInput').value = 'No uncommitted changes in worktree';
-        document.getElementById('locCount').textContent = '0 LOC';
-        document.getElementById('hunkCount').textContent = '0';
+        selectedHunkIds = new Set();
+        document.getElementById('commitTypeBadge').textContent = 'clean';
+        document.getElementById('commitTypeBadge').className = 'commit-type-badge type-test';
+        document.getElementById('commitScope').textContent = '(worktree)';
+        const titleInput = document.getElementById('commitTitleInput');
+        titleInput.readOnly = true;
+        titleInput.value = 'No uncommitted changes in worktree';
+        document.getElementById('complianceBadge').textContent = '🛡️ Senior Guardrails: Ready';
         document.getElementById('hunksContainer').innerHTML = '<div class="empty-state">Working tree clean. Changes from your coding agent will appear here automatically.</div>';
+        updateSelectionSummary();
       }
 
       // Pushed Stack
       const pushed = state.pushedStack || [];
       document.getElementById('pushedPrCount').textContent = pushed.length + ' PRs';
-      const pushedHtml = pushed.slice(0, 5).map(pr => \`
-        <div class="stack-row">
-          <div>
-            <strong style="color: var(--accent);">PR #\${pr.prNumber || 142}</strong>
-            <span style="margin-left: 6px;">\${escapeHtml(pr.title)}</span>
+      const pushedHtml = pushed.slice(0, 5).map((pr) => {
+        const prNumber = Number.isFinite(Number(pr.prNumber)) ? Number(pr.prNumber) : 142;
+        const additions = Number(pr.totalAdditions) || 0;
+        const deletions = Number(pr.totalDeletions) || 0;
+        return \`
+          <div class="stack-row">
+            <div>
+              <strong style="color: var(--accent);">PR #\${prNumber}</strong>
+              <span style="margin-left: 6px;">\${escapeHtml(pr.title || '')}</span>
+            </div>
+            <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">
+              +\${additions}/-\${deletions} LOC
+            </span>
           </div>
-          <span style="font-family: var(--font-mono); font-size: 11px; color: var(--text-muted);">
-            +\${pr.totalAdditions}/-\${pr.totalDeletions} LOC
-          </span>
-        </div>
-      \`).join('');
+        \`;
+      }).join('');
       document.getElementById('pushedStackContainer').innerHTML = pushedHtml || '<div class="empty-state">No pushed PRs yet</div>';
 
-      // Clerk preview
-      const preview = clerkToken ? 'Token: ' + clerkToken.slice(0, 8) + '...' : 'Default Sandbox Profile';
-      document.getElementById('clerkTokenPreview').textContent = preview;
+      // Auth & Daemon status (never expose clerkToken in DOM)
+      document.getElementById('clerkAuthStatus').textContent = hasClerkSession
+        ? 'Verified Extension Host Session'
+        : 'Local Daemon Mode';
+      document.getElementById('clerkTokenPreview').textContent = daemonUrl ? String(daemonUrl) : '';
     }
 
-    function toggleHunkSelection(index, loc) {
+    function toggleHunkSelection(index, hunkId) {
       const chk = document.getElementById('chk-hunk-' + index);
       const row = document.getElementById('hunk-row-' + index);
       if (chk && row) {
-        if (!chk.checked) {
-          row.style.opacity = '0.4';
-        } else {
+        if (chk.checked) {
+          if (hunkId) selectedHunkIds.add(hunkId);
           row.style.opacity = '1.0';
+        } else {
+          if (hunkId) selectedHunkIds.delete(hunkId);
+          row.style.opacity = '0.4';
         }
+        updateSelectionSummary();
       }
     }
 
-    function escapeHtml(text) {
-      if (!text) return '';
-      const div = document.createElement('div');
-      div.textContent = text;
-      return div.innerHTML;
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
     }
   </script>
 </body>

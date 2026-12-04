@@ -9,7 +9,12 @@ import {
   sliceHunksIntoAtomicCommits,
   splitAtomicCommit,
 } from './atomicEngine';
-import { DiffHunk, GuardrailPolicy } from '../types/git';
+import {
+  AtomicCommitUnit,
+  DiffHunk,
+  GitHubConnectionConfig,
+  GuardrailPolicy,
+} from '../types/git';
 
 const DEFAULT_POLICY: GuardrailPolicy = {
   maxLocPerCommit: 120,
@@ -320,13 +325,13 @@ test('centralized hotkeyManager serializes keyboard events, matches shortcuts, a
   assert.ok(cursorExport.includes('"hostIde": "cursor"'));
 });
 
-const TEST_GITHUB_CONFIG = {
+const TEST_GITHUB_CONFIG: GitHubConnectionConfig = {
   owner: 'acme',
   repo: 'otto-payments',
   defaultBranch: 'main',
   connected: true,
   lastSyncedAt: 'Just now',
-  mode: 'simulated_git_ledger' as const,
+  mode: 'simulated_git_ledger',
 };
 
 const TEST_WORKING_TREE_HUNKS: DiffHunk[] = [
@@ -387,10 +392,10 @@ const TEST_WORKING_TREE_HUNKS: DiffHunk[] = [
   },
 ];
 
-const TEST_PUSHED_STACK = [
+const TEST_PUSHED_STACK: AtomicCommitUnit[] = [
   {
     id: 'pushed-142',
-    type: 'feat' as const,
+    type: 'feat',
     scope: 'db',
     title: 'add idempotency key index',
     conventionalHeader: 'feat(db): add idempotency key index',
@@ -405,7 +410,7 @@ const TEST_PUSHED_STACK = [
         id: 'p-h1',
         filePath: 'src/db/schema.ts',
         moduleScope: 'db',
-        intent: 'feat' as const,
+        intent: 'feat',
         summary: 'add idempotencyKey column',
         additions: 14,
         deletions: 2,
@@ -415,7 +420,7 @@ const TEST_PUSHED_STACK = [
         id: 'p-h2',
         filePath: 'src/db/migrations/004_ledger_idx.sql',
         moduleScope: 'db',
-        intent: 'feat' as const,
+        intent: 'feat',
         summary: 'create unique index',
         additions: 10,
         deletions: 0,
@@ -428,14 +433,14 @@ const TEST_PUSHED_STACK = [
     reviewMinutes: 2,
     complianceScore: 100,
     violations: [],
-    status: 'merged' as const,
+    status: 'merged',
     prNumber: 142,
     sha: 'abc142',
     createdAt: '2026-12-01T10:00:00.000Z',
   },
   {
     id: 'pushed-143',
-    type: 'feat' as const,
+    type: 'feat',
     scope: 'auth',
     title: 'add token refresh jitter',
     conventionalHeader: 'feat(auth): add token refresh jitter',
@@ -449,7 +454,7 @@ const TEST_PUSHED_STACK = [
         id: 'p-h3',
         filePath: 'src/auth/tokenRefresh.ts',
         moduleScope: 'auth',
-        intent: 'feat' as const,
+        intent: 'feat',
         summary: 'add exponential jitter',
         additions: 18,
         deletions: 4,
@@ -463,7 +468,7 @@ const TEST_PUSHED_STACK = [
     reviewMinutes: 2,
     complianceScore: 100,
     violations: [],
-    status: 'draft' as const,
+    status: 'draft',
     prNumber: 143,
     sha: 'abc143',
     createdAt: '2026-12-02T10:00:00.000Z',
@@ -477,7 +482,7 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
     resolveCommitRealHunks,
   } = await import('./atomicEngine');
 
-  // Every seeded pushed commit must have non-empty, non-placeholder diff hunks
+  // Every fixture pushed commit must have non-empty, non-placeholder diff hunks
   for (const unit of TEST_PUSHED_STACK) {
     assert.ok(unit.hunks.length >= 1, `Expected hunks for ${unit.id}`);
     for (const h of unit.hunks) {
@@ -535,6 +540,12 @@ test('parseUnifiedDiffLines and resolveCommitRealHunks parse exact line numbers 
     assert.equal(navHunks[0].hunkIndex, 1);
     assert.equal(navHunks[1].hunkIndex, 2);
   }
+});
+
+test('resolveCommitRealHunks safely returns [] when unit is undefined or null', async () => {
+  const { resolveCommitRealHunks } = await import('./atomicEngine');
+  assert.deepEqual(resolveCommitRealHunks(undefined as any), []);
+  assert.deepEqual(resolveCommitRealHunks(null as any), []);
 });
 
 test('formatHunkForClipboard and searchStackedCommitsAndHunks format diff patches and find commits or hunks across stacked PRs', async () => {

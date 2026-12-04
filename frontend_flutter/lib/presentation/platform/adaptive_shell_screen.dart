@@ -6,7 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/constants/colors.dart';
 import 'android/android_shell_screen.dart';
-import 'ios_shell_screen.dart';
+import 'ios/ios_shell_screen.dart';
 import 'linux_shell_screen.dart';
 import 'macos_shell_screen.dart';
 import 'platform_override_provider.dart';

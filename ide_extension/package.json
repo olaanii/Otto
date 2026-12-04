@@ -118,6 +118,7 @@
     "compile": "tsc -p ./",
     "watch": "tsc -watch -p ./",
     "pretest": "npm run compile",
+    "test": "bun test src/daemonClient.test.ts",
     "package": "vsce package"
   },
   "devDependencies": {

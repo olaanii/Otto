@@ -2,12 +2,18 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
+
+	"github.com/otto-git/otto/internal/git"
 )
+
+const cliProbeTimeout = 3 * time.Second
 
 type CliToolInfo struct {
 	ID           string `json:"id"`
@@ -18,44 +24,88 @@ type CliToolInfo struct {
 	Subscription string `json:"subscription"`
 }
 
-// DetectLocalClis identifies installed coding agent CLIs for $0 subscription usage.
-func DetectLocalClis() []CliToolInfo {
-	home, _ := os.UserHomeDir()
-	localAppData := os.Getenv("LOCALAPPDATA")
-	if localAppData == "" && home != "" {
-		localAppData = filepath.Join(home, "AppData", "Local")
-	}
+type cliToolSpec struct {
+	id            string
+	name          string
+	sub           string
+	lookPathNames []string
+	fallbacks     []string
+}
 
-	var agFallbacks []string
-	if localAppData != "" {
-		agFallbacks = append(agFallbacks, filepath.Join(localAppData, "agy", "bin", "agy.exe"))
+func isExecutableFile(path string) bool {
+	if strings.TrimSpace(path) == "" {
+		return false
 	}
-	if home != "" {
-		agFallbacks = append(agFallbacks, filepath.Join(home, ".gemini", "bin", "agy.exe"))
+	fi, err := os.Stat(path)
+	if err != nil || fi.IsDir() {
+		return false
 	}
+	if runtime.GOOS != "windows" {
+		return fi.Mode()&0111 != 0
+	}
+	return true
+}
 
+func buildCliToolSpecs(homeDir, localAppData string) []cliToolSpec {
+	var agyFallbacks []string
 	var claudeFallbacks []string
-	if home != "" {
-		claudeFallbacks = append(claudeFallbacks, filepath.Join(home, ".local", "bin", "claude.exe"))
+
+	if runtime.GOOS == "windows" {
+		if localAppData != "" {
+			agyFallbacks = append(agyFallbacks, filepath.Join(localAppData, "agy", "bin", "agy.exe"))
+		}
+		if homeDir != "" {
+			agyFallbacks = append(agyFallbacks, filepath.Join(homeDir, ".gemini", "bin", "agy.exe"))
+			claudeFallbacks = append(claudeFallbacks, filepath.Join(homeDir, ".local", "bin", "claude.exe"))
+		}
+	} else if homeDir != "" {
+		agyFallbacks = append(agyFallbacks,
+			filepath.Join(homeDir, ".gemini", "bin", "agy"),
+			filepath.Join(homeDir, ".local", "bin", "agy"),
+		)
+		claudeFallbacks = append(claudeFallbacks, filepath.Join(homeDir, ".local", "bin", "claude"))
 	}
 
-	tools := []struct {
-		id, name, sub string
-		fallbacks     []string
-	}{
-		{"antigravity", "Google Antigravity", "Google AI Pro Plan ($0 token fees)", agFallbacks},
-		{"claude", "Claude Code", "Claude Pro / Team Subscription", claudeFallbacks},
-		{"codex", "OpenAI Codex CLI", "OpenAI Subscription", nil},
+	return []cliToolSpec{
+		{
+			id:            "antigravity",
+			name:          "Google Antigravity",
+			sub:           "Google AI Pro Plan ($0 token fees)",
+			lookPathNames: []string{"agy", "antigravity"},
+			fallbacks:     agyFallbacks,
+		},
+		{
+			id:            "claude",
+			name:          "Claude Code",
+			sub:           "Claude Pro / Team Subscription",
+			lookPathNames: []string{"claude"},
+			fallbacks:     claudeFallbacks,
+		},
+		{
+			id:            "codex",
+			name:          "OpenAI Codex CLI",
+			sub:           "OpenAI Subscription",
+			lookPathNames: []string{"codex"},
+		},
 	}
+}
 
-	var results []CliToolInfo
-	for _, t := range tools {
-		binPath, err := exec.LookPath(t.id)
-		if err != nil {
+func detectLocalClis(homeDir, localAppData string, lookPath func(string) (string, error)) []CliToolInfo {
+	specs := buildCliToolSpecs(homeDir, localAppData)
+	results := make([]CliToolInfo, 0, len(specs))
+
+	for _, t := range specs {
+		binPath := ""
+		for _, cmdName := range t.lookPathNames {
+			if p, err := lookPath(cmdName); err == nil && p != "" {
+				binPath = p
+				break
+			}
+		}
+		if binPath == "" {
 			for _, fb := range t.fallbacks {
-				if _, statErr := exec.LookPath(fb); statErr == nil || filepath.IsAbs(fb) {
+				if isExecutableFile(fb) {
 					binPath = fb
-					err = nil
 					break
 				}
 			}
@@ -64,7 +114,7 @@ func DetectLocalClis() []CliToolInfo {
 		info := CliToolInfo{
 			ID:           t.id,
 			Name:         t.name,
-			Installed:    err == nil && binPath != "",
+			Installed:    binPath != "",
 			BinaryPath:   binPath,
 			Subscription: t.sub,
 		}
@@ -76,19 +126,44 @@ func DetectLocalClis() []CliToolInfo {
 	return results
 }
 
+// DetectLocalClis identifies installed coding agent CLIs for $0 subscription usage.
+func DetectLocalClis() []CliToolInfo {
+	homeDir, _ := os.UserHomeDir()
+	localAppData := os.Getenv("LOCALAPPDATA")
+	return detectLocalClis(homeDir, localAppData, exec.LookPath)
+}
+
+func testCliBinary(ctx context.Context, c CliToolInfo) (bool, string) {
+	if !c.Installed || c.BinaryPath == "" {
+		return false, "CLI tool not found on system PATH"
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, cliProbeTimeout)
+	defer cancel()
+
+	start := time.Now()
+	cmd := exec.CommandContext(probeCtx, c.BinaryPath, "--version")
+	git.HideWindow(cmd)
+	out, err := cmd.Output()
+	lat := time.Since(start).Round(time.Millisecond)
+	ver := strings.TrimSpace(string(out))
+	if err == nil && ver != "" {
+		return true, strings.Split(strings.ReplaceAll(ver, "\r\n", "\n"), "\n")[0]
+	}
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+		return false, "CLI tool binary not found at " + c.BinaryPath
+	}
+	if ctx.Err() != nil {
+		return false, ctx.Err().Error()
+	}
+	return true, c.Name + " ready (" + c.Subscription + ") [" + lat.String() + "]"
+}
+
 // TestCliConnection executes a lightweight version or readiness check for a local CLI.
 func TestCliConnection(ctx context.Context, cliID string) (bool, string) {
-	clis := DetectLocalClis()
-	for _, c := range clis {
+	for _, c := range DetectLocalClis() {
 		if c.ID == cliID && c.Installed {
-			start := time.Now()
-			out, err := hiddenCommandContext(ctx, "cmd", "/c", c.ID, "--version").Output()
-			lat := time.Since(start).Milliseconds()
-			ver := strings.TrimSpace(string(out))
-			if err == nil && ver != "" {
-				return true, strings.Split(ver, "\n")[0]
-			}
-			return true, c.Name + " ready (" + c.Subscription + ")" + " [" + time.Duration(lat).String() + "]"
+			return testCliBinary(ctx, c)
 		}
 	}
 	return false, "CLI tool not found on system PATH"
