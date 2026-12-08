@@ -205,6 +205,7 @@ type DaemonServer struct {
 	httpClient      *http.Client
 	clerkMiddleware *auth.ClerkMiddleware
 	listenPort      int
+	linkedAgents    []AgentAccountBinding
 }
 
 func hiddenCmd(name string, args ...string) *exec.Cmd {
@@ -1285,6 +1286,7 @@ func (s *DaemonServer) issueLocalSessionLocked(email, name, provider, avatar, ex
 func (s *DaemonServer) clearSessionsLocked() {
 	s.sessions = make(map[string]localSession)
 	s.activeSession = ""
+	s.linkedAgents = nil
 }
 
 func (s *DaemonServer) applyConnectedUserLocked(email, name, provider, avatar string) {
@@ -1296,18 +1298,39 @@ func (s *DaemonServer) applyConnectedUserLocked(email, name, provider, avatar st
 		AvatarURL:    avatar,
 	}
 	s.antigravity.ConnectedAt = time.Now().UTC().Format(time.RFC3339)
-	found := false
+	s.linkedAgents = DiscoverAgentAccounts(email)
+
+	matchedByID := make(map[string]AgentAccountBinding, len(s.linkedAgents))
+	for _, b := range s.linkedAgents {
+		if b.EmailMatched || (b.AgentID == "antigravity" && strings.EqualFold(provider, "google")) {
+			b.Connected = b.Installed || b.AgentID == "antigravity"
+		}
+		matchedByID[b.AgentID] = b
+		if b.AgentID == "claude" && b.EmailMatched && b.Connected {
+			s.antigravity.ActiveAgent = "claude"
+		}
+	}
+
+	foundAntigravity := false
 	for i := range s.state.IdeProfiles {
-		if s.state.IdeProfiles[i].ID == "antigravity" {
+		id := s.state.IdeProfiles[i].ID
+		if b, ok := matchedByID[id]; ok && (b.EmailMatched || (id == "antigravity" && strings.EqualFold(provider, "google"))) {
+			s.state.IdeProfiles[i].Connected = true
+			s.state.IdeProfiles[i].Status = "watching_realtime"
+			if b.Model != "" {
+				s.state.IdeProfiles[i].Model = b.Model
+			}
+		}
+		if id == "antigravity" {
 			s.state.IdeProfiles[i].Connected = true
 			s.state.IdeProfiles[i].Status = "watching_realtime"
 			if s.antigravity.Model != "" {
 				s.state.IdeProfiles[i].Model = s.antigravity.Model
 			}
-			found = true
+			foundAntigravity = true
 		}
 	}
-	if !found {
+	if !foundAntigravity {
 		s.state.IdeProfiles = append(s.state.IdeProfiles, IdeAgentProfile{
 			ID:        "antigravity",
 			Name:      "Google Antigravity",
@@ -2305,6 +2328,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		sess := s.issueLocalSessionLocked(email, name, provider, avatar, idToken)
 		s.saveStateLocked()
 		userCopy := s.antigravity.User
+		linkedAgents := append([]AgentAccountBinding(nil), s.linkedAgents...)
 		s.mu.Unlock()
 
 		s.broadcastEvent("auth_success", userCopy)
@@ -2321,6 +2345,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 					"sessionToken": sess.Token,
 					"jwt":          sess.JWT,
 					"expiresAt":    sess.ExpiresAt.Format(time.RFC3339),
+					"linkedAgents": linkedAgents,
 				},
 			})
 			return
@@ -2390,6 +2415,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		s.saveStateLocked()
 		ghConnected := s.state.GitHubConfig.Connected
 		userCopy := s.antigravity.User
+		linkedAgents := append([]AgentAccountBinding(nil), s.linkedAgents...)
 		s.mu.Unlock()
 
 		s.broadcastEvent("auth_success", userCopy)
@@ -2406,6 +2432,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 				"jwt":               sess.JWT,
 				"expiresAt":         sess.ExpiresAt.Format(time.RFC3339),
 				"isGithubConnected": ghConnected,
+				"linkedAgents":      linkedAgents,
 			},
 		})
 	}))
@@ -2423,6 +2450,10 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			sess = s.issueLocalSessionLocked(ag.User.Email, ag.User.Name, ag.User.AuthProvider, ag.User.AvatarURL, "")
 			hasSess = true
 		}
+		if len(s.linkedAgents) == 0 && ag.Connected && ag.User.Email != "" {
+			s.linkedAgents = DiscoverAgentAccounts(ag.User.Email)
+		}
+		linkedAgents := append([]AgentAccountBinding(nil), s.linkedAgents...)
 		s.mu.Unlock()
 
 		if !ag.Connected || ag.User.Email == "" || !hasSess {
@@ -2449,6 +2480,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 				"expiresAt":         sess.ExpiresAt.Format(time.RFC3339),
 				"isGithubConnected": ghConnected,
 				"githubUsername":    ghOwner,
+				"linkedAgents":      linkedAgents,
 			},
 		})
 	}))
@@ -2983,7 +3015,76 @@ func findAvailablePort(preferredPort string) string {
 	return preferredPort
 }
 
+func loadDotEnvFromPath(path string) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		trimmed = strings.TrimPrefix(trimmed, "export ")
+		eq := strings.IndexByte(trimmed, '=')
+		if eq <= 0 {
+			continue
+		}
+		key := strings.TrimSpace(trimmed[:eq])
+		val := strings.TrimSpace(trimmed[eq+1:])
+		if len(val) >= 2 && ((val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'')) {
+			val = val[1 : len(val)-1]
+		}
+		if key != "" && os.Getenv(key) == "" {
+			_ = os.Setenv(key, val)
+		}
+	}
+}
+
+func loadDotEnvFiles() {
+	candidates := make([]string, 0, 10)
+	if cwd, err := os.Getwd(); err == nil && cwd != "" {
+		dir := cwd
+		for i := 0; i < 6; i++ {
+			candidates = append(candidates, filepath.Join(dir, ".env"))
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	if exe, err := os.Executable(); err == nil && exe != "" {
+		dir := filepath.Dir(exe)
+		for i := 0; i < 6; i++ {
+			candidates = append(candidates, filepath.Join(dir, ".env"))
+			parent := filepath.Dir(dir)
+			if parent == dir {
+				break
+			}
+			dir = parent
+		}
+	}
+	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" {
+		candidates = append(candidates, filepath.Join(localAppData, "Otto", ".env"))
+	}
+	if homeDir, err := os.UserHomeDir(); err == nil && homeDir != "" {
+		candidates = append(candidates, filepath.Join(homeDir, ".config", "otto", ".env"))
+	}
+
+	seen := make(map[string]bool, len(candidates))
+	for _, p := range candidates {
+		clean := filepath.Clean(p)
+		if seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		loadDotEnvFromPath(clean)
+	}
+}
+
 func main() {
+	loadDotEnvFiles()
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = findAvailablePort(defaultPortStr)

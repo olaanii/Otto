@@ -70,7 +70,57 @@ type incomingDiffLine struct {
 
 type incomingDiffHunk struct {
 	DiffHunk
-	Lines []incomingDiffLine `json:"lines,omitempty"`
+	Header string             `json:"header,omitempty"`
+	Lines  []incomingDiffLine `json:"lines,omitempty"`
+}
+
+func inferIntentFromPathAndLines(filePath string, lines []incomingDiffLine, additions, deletions int) CommitType {
+	lowerPath := strings.ToLower(filePath)
+	switch {
+	case strings.HasSuffix(lowerPath, "_test.go") ||
+		strings.HasSuffix(lowerPath, "_test.dart") ||
+		strings.Contains(lowerPath, ".test.") ||
+		strings.Contains(lowerPath, "/test/"):
+		return "test"
+	case strings.HasSuffix(lowerPath, ".md") || strings.HasPrefix(lowerPath, "docs/"):
+		return "docs"
+	}
+	for _, l := range lines {
+		c := strings.ToLower(l.Content)
+		if strings.Contains(c, "fix") || strings.Contains(c, "bug") || strings.Contains(c, "error") || strings.Contains(c, "panic") {
+			return "fix"
+		}
+	}
+	if deletions > additions && additions > 0 {
+		return "refactor"
+	}
+	return "feat"
+}
+
+func formatLinesAsSnippet(header string, lines []incomingDiffLine) string {
+	var sb strings.Builder
+	if h := strings.TrimSpace(header); h != "" {
+		sb.WriteString(h)
+		sb.WriteByte('\n')
+	}
+	for _, l := range lines {
+		t := strings.ToLower(strings.TrimSpace(l.Type))
+		prefix := " "
+		switch t {
+		case "addition", "+":
+			prefix = "+"
+		case "deletion", "-":
+			prefix = "-"
+		case "hunkheader", "fileheader":
+			sb.WriteString(l.Content)
+			sb.WriteByte('\n')
+			continue
+		}
+		sb.WriteString(prefix)
+		sb.WriteString(l.Content)
+		sb.WriteByte('\n')
+	}
+	return strings.TrimRight(sb.String(), "\n")
 }
 
 func normalizeIncomingHunk(in incomingDiffHunk) DiffHunk {
@@ -86,11 +136,14 @@ func normalizeIncomingHunk(in incomingDiffHunk) DiffHunk {
 		}
 	}
 	h.FilePath = filepath.ToSlash(strings.TrimSpace(h.FilePath))
+	if strings.TrimSpace(h.DiffSnippet) == "" && (strings.TrimSpace(in.Header) != "" || len(in.Lines) > 0) {
+		h.DiffSnippet = formatLinesAsSnippet(in.Header, in.Lines)
+	}
 	if h.ModuleScope == "" && h.FilePath != "" {
 		h.ModuleScope = git.ExtractModuleScope(h.FilePath)
 	}
 	if h.Intent == "" {
-		h.Intent = "feat"
+		h.Intent = inferIntentFromPathAndLines(h.FilePath, in.Lines, h.Additions, h.Deletions)
 	}
 	return h
 }
@@ -112,6 +165,14 @@ func gitHubAPIBaseURL() string {
 
 func (s *DaemonServer) buildConfiguredLLMGatewayLocked() *llm.Gateway {
 	gw := llm.NewGateway()
+
+	// Register email-matched / connected local agent CLI harnesses first so
+	// inference automatically routes through the user's authenticated agent (e.g. Claude).
+	for _, agent := range s.linkedAgents {
+		if agent.Installed && (agent.Connected || agent.EmailMatched) {
+			gw.RegisterProvider(NewCliHarnessProvider(agent))
+		}
+	}
 
 	if key := s.getLlmKeyLocked("gemini"); key != "" {
 		model := s.getLlmConfigValueLocked("gemini_model", "GEMINI_MODEL", "gemini-2.5-flash")
@@ -341,6 +402,63 @@ func cleanJSONBlock(content string) string {
 	return strings.TrimSpace(trimmed)
 }
 
+func extractHunkContextSymbol(snippet string) string {
+	for _, rawLine := range strings.Split(snippet, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if strings.HasPrefix(line, "@@") {
+			if idx := strings.LastIndex(line, "@@"); idx != -1 && idx+2 < len(line) {
+				ctx := strings.TrimSpace(line[idx+2:])
+				if ctx != "" {
+					return ctx
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func buildCommitPromptContext(ctx context.Context, hunks []DiffHunk, targetDir string) string {
+	const maxTotalChars = 6000
+	var sb strings.Builder
+	hasSnippets := false
+
+	for _, h := range hunks {
+		fmt.Fprintf(&sb, "File: %s (+%d/-%d, scope: %s, intent: %s)\n",
+			h.FilePath, h.Additions, h.Deletions, h.ModuleScope, h.Intent)
+		if snippet := strings.TrimSpace(h.DiffSnippet); snippet != "" {
+			hasSnippets = true
+			remaining := maxTotalChars - sb.Len()
+			if remaining <= 120 {
+				break
+			}
+			if len(snippet) > remaining {
+				snippet = snippet[:remaining] + "\n... [truncated]"
+			}
+			sb.WriteString("```diff\n")
+			sb.WriteString(snippet)
+			sb.WriteString("\n```\n")
+		}
+	}
+
+	if !hasSnippets && strings.TrimSpace(targetDir) != "" {
+		for _, args := range [][]string{{"-C", targetDir, "diff", "--cached"}, {"-C", targetDir, "diff"}} {
+			out, err := hiddenCmdContext(ctx, "git", args...).Output()
+			if err == nil && len(bytes.TrimSpace(out)) > 0 {
+				raw := string(out)
+				if len(raw) > maxTotalChars {
+					raw = raw[:maxTotalChars] + "\n... [truncated]"
+				}
+				sb.WriteString("\nLive git diff:\n```diff\n")
+				sb.WriteString(raw)
+				sb.WriteString("\n```\n")
+				break
+			}
+		}
+	}
+
+	return strings.TrimSpace(sb.String())
+}
+
 func deterministicCommitMessageFromHunks(hunks []DiffHunk) (commitType, scope, summary, header string, bullets []string) {
 	commitType = "feat"
 	scope = "core"
@@ -364,13 +482,20 @@ func deterministicCommitMessageFromHunks(hunks []DiffHunk) (commitType, scope, s
 		}
 		if strings.TrimSpace(first.Summary) != "" {
 			summary = strings.TrimSpace(first.Summary)
+		} else if sym := extractHunkContextSymbol(first.DiffSnippet); sym != "" {
+			summary = fmt.Sprintf("refine %s in %s", sym, filepath.Base(first.FilePath))
+			if len(summary) > 64 {
+				summary = summary[:64]
+			}
 		} else if first.FilePath != "" {
 			summary = "update " + filepath.Base(first.FilePath)
 		}
 		header = slicer.FormatHeader(commitType, scope, summary)
 		bullets = []string{
-			fmt.Sprintf("Update %s with %d additions and %d deletions", filepath.Base(first.FilePath), first.Additions, first.Deletions),
-			"Enforce <= 80 LOC single-responsibility guardrail",
+			fmt.Sprintf("Modify %s (+%d/-%d LOC) in %s scope", filepath.Base(first.FilePath), first.Additions, first.Deletions, scope),
+		}
+		if len(hunks) > 1 {
+			bullets = append(bullets, fmt.Sprintf("Coordinate changes across %d staged hunks", len(hunks)))
 		}
 		return commitType, scope, summary, header, bullets
 	}
@@ -1389,18 +1514,44 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		agConnected := s.antigravity.Connected && s.antigravity.User.Email != ""
 		agEmail := s.antigravity.User.Email
 		agName := s.antigravity.User.Name
+		linkedAgents := append([]AgentAccountBinding(nil), s.linkedAgents...)
 		s.mu.RUnlock()
+
+		if len(linkedAgents) == 0 && agConnected {
+			linkedAgents = DiscoverAgentAccounts(agEmail)
+		}
+		matchedAgentMap := make(map[string]AgentAccountBinding, len(linkedAgents))
+		for _, a := range linkedAgents {
+			matchedAgentMap[a.AgentID] = a
+		}
+		claudeMatched := matchedAgentMap["claude"]
+		agMatched := matchedAgentMap["antigravity"]
 
 		providers := []map[string]any{
 			{
 				"id":           "antigravity",
 				"name":         "Google Antigravity (Pro Subscription)",
 				"provider":     "google_antigravity",
-				"isConfigured": agConnected,
+				"isConfigured": agConnected || agMatched.Connected,
+				"isDefault":    agConnected && !claudeMatched.EmailMatched,
 				"model":        "Gemini 3.8 Flash (High)",
 				"email":        agEmail,
 				"userName":     agName,
+				"authMatched":  agMatched.EmailMatched,
+				"matchedEmail": agMatched.AccountEmail,
 				"plan":         "Google AI Pro Plan ($0 token fees)",
+			},
+			{
+				"id":           "claude",
+				"name":         "Claude Code (Account Harness)",
+				"provider":     "anthropic_cli",
+				"isConfigured": claudeMatched.Connected || anthropicKey != "",
+				"isDefault":    claudeMatched.EmailMatched && claudeMatched.Installed,
+				"model":        "claude-code-cli",
+				"email":        claudeMatched.AccountEmail,
+				"authMatched":  claudeMatched.EmailMatched,
+				"matchedEmail": claudeMatched.AccountEmail,
+				"plan":         claudeMatched.Subscription,
 			},
 			{
 				"id":           "gemini",
@@ -1413,7 +1564,9 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 				"id":           "anthropic",
 				"name":         "Anthropic Claude 3.5 Sonnet",
 				"provider":     "anthropic",
-				"isConfigured": anthropicKey != "",
+				"isConfigured": anthropicKey != "" || claudeMatched.Connected,
+				"authMatched":  claudeMatched.EmailMatched,
+				"matchedEmail": claudeMatched.AccountEmail,
 				"model":        "claude-3-5-sonnet-20241022",
 			},
 			{
@@ -1450,9 +1603,10 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"ok":        true,
-			"providers": providers,
-			"localClis": DetectLocalClis(),
+			"ok":           true,
+			"providers":    providers,
+			"localClis":    DetectLocalClis(),
+			"linkedAgents": linkedAgents,
 		})
 	}))
 
@@ -1533,6 +1687,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		gw := s.buildConfiguredLLMGatewayLocked()
 		agUser := s.antigravity.User
 		agModel := s.antigravity.Model
+		targetDir := s.antigravity.WorktreePath
 		s.mu.RUnlock()
 
 		preferred := mapPreferredProviderID(body.ProviderID)
@@ -1545,21 +1700,21 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		subscription := "Google AI Pro Plan ($0 token fees)"
 		fallbackUsed := true
 
-		if len(hunks) > 0 {
-			var hunkLines []string
-			for _, h := range hunks {
-				hunkLines = append(hunkLines, fmt.Sprintf("- %s (+%d/-%d, scope:%s, intent:%s, summary:%s)", h.FilePath, h.Additions, h.Deletions, h.ModuleScope, h.Intent, h.Summary))
-			}
-			llmCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+		promptContext := buildCommitPromptContext(r.Context(), hunks, targetDir)
+		if promptContext != "" {
+			llmCtx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
 			resp, err := gw.GenerateWithFallback(llmCtx, preferred, llm.CompletionRequest{
 				Messages: []llm.Message{
 					{
-						Role:    "system",
-						Content: `Generate a Conventional Commit 1.0 message as JSON: {"type":"feat|fix|refactor|test|docs|chore|perf","scope":"scope","summary":"imperative lowercase <=50 chars","bullets":["bullet1","bullet2"]}`,
+						Role: "system",
+						Content: `You are a senior software engineer writing a Conventional Commit 1.0 message from a git diff.
+Analyze the actual added/removed code lines, symbols, and behavior changes. Never write vague summaries like "update file.ext".
+Respond ONLY with valid JSON:
+{"type":"feat|fix|refactor|test|docs|chore|perf","scope":"short_module_scope","summary":"imperative lowercase summary <=60 chars without trailing period","bullets":["concise technical bullet 1","concise technical bullet 2"]}`,
 					},
 					{
 						Role:    "user",
-						Content: "Hunks:\n" + strings.Join(hunkLines, "\n"),
+						Content: "Staged diff context:\n" + promptContext,
 					},
 				},
 				Temperature: 0.2,
