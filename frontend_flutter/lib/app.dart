@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'dart:ui';
 
+import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/platform/daemon_supervisor.dart';
@@ -8,6 +10,10 @@ import 'core/platform/hotkey_service.dart';
 import 'core/platform/tray_service.dart';
 import 'core/platform/window_manager_service.dart';
 import 'core/theme/app_theme.dart';
+import 'presentation/platform/android/android_shell_screen.dart';
+import 'presentation/platform/ios/ios_shell_screen.dart';
+import 'presentation/platform/linux_shell_screen.dart';
+import 'presentation/platform/macos_shell_screen.dart';
 import 'presentation/platform/windows/windows_shell_screen.dart';
 import 'presentation/providers/auth_state_provider.dart';
 import 'presentation/providers/hotkey_hud_provider.dart';
@@ -91,20 +97,80 @@ class _OttoAppState extends ConsumerState<OttoApp> {
       navigatorKey: _navigatorKey,
       title: 'Otto - Atomic PR & Git Stacking',
       debugShowCheckedModeBanner: false,
-      theme: AppTheme.lightTheme.copyWith(platform: TargetPlatform.windows),
-      darkTheme: AppTheme.darkTheme.copyWith(platform: TargetPlatform.windows),
+      theme: AppTheme.lightTheme.copyWith(platform: defaultTargetPlatform),
+      darkTheme: AppTheme.darkTheme.copyWith(platform: defaultTargetPlatform),
       themeMode: ThemeMode.dark,
       routes: {
-        '/workspace': (_) => const WindowsShellScreen(initialSessionLauncher: true),
-        '/hud': (_) => const HudOverlayWindow(),
+        '/workspace': (_) => authState.isAuthenticated
+            ? _buildNativePlatformShell()
+            : const ClerkSignInScreen(),
+        '/hud': (_) => authState.isAuthenticated
+            ? const HudOverlayWindow()
+            : const ClerkSignInScreen(),
         '/sign-in': (_) => const ClerkSignInScreen(),
       },
-      // Local-first desktop flow: launch directly into Session Launcher without a forced
-      // login gate or fabricated user session; authenticated state flows from
-      // [authState] when the user signs in via `/sign-in`.
-      home: authState.status == AuthStatus.authenticated && !authState.isAuthenticated
-          ? const ClerkSignInScreen()
-          : const WindowsShellScreen(initialSessionLauncher: true),
+      // Strict fail-closed auth gate: never enter the application shell
+      // unless the user holds a verified, non-expired session.
+      home: _buildHome(authState),
+    );
+  }
+
+  Widget _buildHome(AuthState authState) {
+    if (authState.isAuthenticated) {
+      return _buildNativePlatformShell();
+    }
+    if (authState.status == AuthStatus.initial ||
+        (authState.status == AuthStatus.authenticating && authState.session == null)) {
+      return const _AuthBootstrapScreen();
+    }
+    return const ClerkSignInScreen();
+  }
+
+  Widget _buildNativePlatformShell() {
+    return switch (defaultTargetPlatform) {
+      TargetPlatform.windows => const WindowsShellScreen(initialSessionLauncher: true),
+      TargetPlatform.macOS => const MacosShellScreen(),
+      TargetPlatform.linux => const LinuxShellScreen(),
+      TargetPlatform.iOS => const CupertinoTheme(
+          data: CupertinoThemeData(),
+          child: IosShellScreen(),
+        ),
+      TargetPlatform.android || TargetPlatform.fuchsia => const AndroidShellScreen(),
+    };
+  }
+}
+
+class _AuthBootstrapScreen extends StatelessWidget {
+  const _AuthBootstrapScreen();
+
+  @override
+  Widget build(BuildContext context) {
+    return const Scaffold(
+      backgroundColor: Color(0xFF0B0E14),
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 32,
+              height: 32,
+              child: CircularProgressIndicator(
+                strokeWidth: 2.5,
+                color: Color(0xFF60CDFF),
+              ),
+            ),
+            SizedBox(height: 16),
+            Text(
+              'Verifying Otto session...',
+              style: TextStyle(
+                color: Color(0xFF94A3B8),
+                fontSize: 13,
+                fontWeight: FontWeight.w500,
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

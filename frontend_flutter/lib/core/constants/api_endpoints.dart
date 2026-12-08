@@ -101,7 +101,8 @@ class ApiEndpoints {
   static const String antigravityStatus = '/api/antigravity/status';
   static const String antigravitySignout = '/api/antigravity/signout';
 
-  // Legacy aliases kept for reference — not used by ClerkAuthDataSource
+  // Clerk & RFC 8252 PKCE OAuth Auth Endpoints
+  static const String authLogin = '/auth/login';
   static const String clerkVerify = '/auth/clerk-verify';
   static const String clerkSession = '/auth/session';
   static const String clerkSignOut = '/auth/signout';

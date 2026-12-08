@@ -5,6 +5,7 @@ import '../../domain/models/diff_hunk.dart';
 import '../../domain/models/llm_provider_config.dart';
 import '../../domain/repositories/i_llm_repository.dart';
 import '../../domain/usecases/refine_stack_with_ai_usecase.dart';
+import 'auth_state_provider.dart';
 import 'workspace_provider.dart';
 
 final llmRepositoryProvider = Provider<ILlmRepository>((ref) {
@@ -73,10 +74,25 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
   Future<void> loadProviders() async {
     try {
       final list = await _llmRepository.getProviders();
-      final defaultProv = list.firstWhere(
-        (p) => p.isDefault,
-        orElse: () => list.first,
-      );
+      if (list.isEmpty) return;
+
+      final matchedAgent = _ref.read(authStateProvider).session?.primaryMatchedAgent;
+      LlmProviderConfig? matchedProv;
+      if (matchedAgent != null) {
+        for (final p in list) {
+          if (p.id == matchedAgent.agentId ||
+              (matchedAgent.agentId == 'claude' && p.id == 'anthropic')) {
+            matchedProv = p;
+            break;
+          }
+        }
+      }
+
+      final defaultProv = matchedProv ??
+          list.firstWhere(
+            (p) => p.isDefault,
+            orElse: () => list.first,
+          );
       state = state.copyWith(providers: list, selectedProvider: defaultProv);
     } catch (_) {}
   }
