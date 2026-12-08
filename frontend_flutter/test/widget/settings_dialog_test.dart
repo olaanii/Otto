@@ -108,34 +108,34 @@ void main() {
     });
   }
 
-  testWidgets('renders header, all 4 tabs, and Antigravity Identity by default',
+  testWidgets('renders header, all 4 tabs, and LLM Providers & BYOK by default',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
     await tester.pumpWidget(buildHarness(workspaceNotifier: ws));
     await tester.pump();
 
-    expect(find.text('Settings & Integrations'), findsOneWidget);
-    expect(find.text('Antigravity Identity'), findsOneWidget);
-    expect(find.text('AI Models'), findsOneWidget);
-    expect(find.text('GitHub'), findsOneWidget);
-    expect(find.text('Guardrails'), findsOneWidget);
+    expect(find.text('Settings & Profile'), findsOneWidget);
+    expect(find.text('Preferences'), findsOneWidget);
+    expect(find.text('LLM Providers & BYOK'), findsOneWidget);
+    expect(find.text('Atomic Guardrails'), findsOneWidget);
+    expect(find.text('GitHub & Clerk Auth'), findsOneWidget);
+    expect(find.text('Daemon (:3000)'), findsOneWidget);
 
-    expect(find.text('Google Antigravity identity & subscription'), findsOneWidget);
-    expect(find.text('Not connected'), findsOneWidget);
-    expect(find.text('STANDBY'), findsOneWidget);
-    expect(find.text('Sync subscription'), findsOneWidget);
-    expect(find.text('Re-authenticate with Google'), findsOneWidget);
+    expect(find.text('LLM Gateway (Optional AI Refinement)'), findsOneWidget);
+    expect(find.text('Deterministic Guardrails (\$0 Token Cost)'), findsOneWidget);
+    expect(find.text('Max LOC per commit'), findsOneWidget);
+    expect(find.text('Max files per commit'), findsOneWidget);
   });
 
-  testWidgets('switches to AI Models tab and toggles CLI / BYOK modes',
+  testWidgets('switches to Daemon (:3000) tab and toggles CLI / BYOK modes',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
     await tester.pumpWidget(buildHarness(workspaceNotifier: ws));
     await tester.pump();
 
-    await tester.tap(find.text('AI Models'));
+    await tester.tap(find.text('Daemon (:3000)'));
     await tester.pumpAndSettle();
 
     expect(find.text('Dual-engine AI architecture'), findsOneWidget);
@@ -151,14 +151,14 @@ void main() {
     expect(find.text('Local Ollama Endpoint (100% Free / Offline)'), findsOneWidget);
   });
 
-  testWidgets('switches to GitHub tab, toggles token visibility, shows scopes',
+  testWidgets('switches to GitHub & Clerk Auth tab, toggles token visibility, shows scopes',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
     await tester.pumpWidget(buildHarness(workspaceNotifier: ws));
     await tester.pump();
 
-    await tester.tap(find.text('GitHub'));
+    await tester.tap(find.text('GitHub & Clerk Auth'));
     await tester.pumpAndSettle();
 
     expect(find.text('Connect your GitHub account'), findsOneWidget);
@@ -179,15 +179,15 @@ void main() {
     expect(fieldAfter.obscureText, isFalse);
   });
 
-  testWidgets('switches to Guardrails tab and saves updated policy',
+  testWidgets('switches to Atomic Guardrails tab and saves updated policy',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
     await tester.pumpWidget(buildHarness(workspaceNotifier: ws));
     await tester.pump();
 
-    await tester.ensureVisible(find.text('Guardrails'));
-    await tester.tap(find.text('Guardrails'));
+    await tester.ensureVisible(find.text('Atomic Guardrails'));
+    await tester.tap(find.text('Atomic Guardrails'));
     await tester.pumpAndSettle();
 
     expect(find.text('Atomic commit guardrails (Otto protocol)'), findsOneWidget);

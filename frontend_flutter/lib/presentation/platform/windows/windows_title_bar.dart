@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:window_manager/window_manager.dart';
 import '../../../core/platform/window_manager_service.dart';
 import 'windows_fluent_theme.dart';
@@ -23,6 +24,7 @@ class WindowsTitleBar extends StatefulWidget implements PreferredSizeWidget {
   final bool isSessionLauncher;
   final ValueChanged<bool>? onModeChanged;
   final String? sessionTitle;
+  final ValueChanged<String>? onMenuAction;
 
   const WindowsTitleBar({
     super.key,
@@ -37,9 +39,10 @@ class WindowsTitleBar extends StatefulWidget implements PreferredSizeWidget {
     this.onCommandSearch,
     this.onToggleSidebar,
     this.userInitials = 'OS',
-    this.isSessionLauncher = false,
+    this.isSessionLauncher = true,
     this.onModeChanged,
     this.sessionTitle,
+    this.onMenuAction,
   });
 
   @override
@@ -97,131 +100,133 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
   Widget build(BuildContext context) {
     return Container(
       height: widget.height,
-      decoration: const BoxDecoration(
-        color: Color(0xFF1B1B1B),
-        border: Border(
-          bottom: BorderSide(
-            color: Color(0xFF3A3A3A),
-            width: 1,
-          ),
-        ),
-      ),
+      color: OttoColors.windowBg,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final isNarrow = constraints.maxWidth < 950;
           final isVeryNarrow = constraints.maxWidth < 650;
 
           return Row(
             children: [
-              // Left: Otto Logo & Navigation Controls (Figma node 211:249)
+              // Left: Otto Logo & Titlebar Controls (Figma 254:181 / 254:310)
               Padding(
-                padding: const EdgeInsets.only(left: 11.0, right: 6.0),
+                padding: const EdgeInsets.only(left: 11.0, right: 5.0),
                 child: widget.leading ??
-                    Image.asset(
-                      'assets/images/otto_logo.png',
+                    SvgPicture.asset(
+                      'assets/icons/otto_logo.svg',
                       width: 23,
                       height: 24,
                       fit: BoxFit.contain,
-                      errorBuilder: (_, __, ___) => Container(
-                        width: 23,
-                        height: 24,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFF60CDFF),
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                      ),
                     ),
               ),
 
-              if (widget.title != 'Otto') ...[
-                Text(
-                  widget.title,
-                  style: const TextStyle(color: Colors.white, fontSize: 12, fontWeight: FontWeight.w500),
+              PopupMenuButton<String>(
+                tooltip: 'Menu',
+                offset: const Offset(0, 26),
+                color: OttoColors.surface,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(OttoRadii.chip),
+                  side: const BorderSide(color: OttoColors.border),
                 ),
-                const SizedBox(width: 6),
-              ],
-              if (widget.subtitle != null) ...[
-                Flexible(
-                  child: Text(
-                    widget.subtitle!,
-                    style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 11),
-                    overflow: TextOverflow.ellipsis,
-                    maxLines: 1,
+                onSelected: (value) {
+                  if (value == 'open') {
+                    widget.onOpenRepository?.call();
+                  } else {
+                    widget.onMenuAction?.call(value);
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'open', child: Text('Open Repository...', style: TextStyle(fontSize: 12))),
+                  PopupMenuItem(value: 'launcher', child: Text('New Stack Session', style: TextStyle(fontSize: 12))),
+                  PopupMenuItem(value: 'stacks', child: Text('Stacked PRs', style: TextStyle(fontSize: 12))),
+                  PopupMenuItem(value: 'diffs', child: Text('Working Changes & Diffs', style: TextStyle(fontSize: 12))),
+                  PopupMenuItem(value: 'rebase', child: Text('Rebase Playground', style: TextStyle(fontSize: 12))),
+                  PopupMenuItem(value: 'agents', child: Text('AI Agents', style: TextStyle(fontSize: 12))),
+                  PopupMenuItem(value: 'settings', child: Text('Settings', style: TextStyle(fontSize: 12))),
+                ],
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Center(
+                    child: SvgPicture.asset(
+                      'assets/icons/icon_menu.svg',
+                      width: 16,
+                      height: 16,
+                    ),
                   ),
                 ),
-                const SizedBox(width: 6),
-              ],
-
-              if (widget.isSessionLauncher) ...[
-                PopupMenuButton<String>(
-                  tooltip: 'Menu',
-                  offset: const Offset(0, 26),
-                  color: const Color(0xFF2B2B2B),
-                  itemBuilder: (_) => [
-                    PopupMenuItem(value: 'open', onTap: widget.onOpenRepository, child: const Text('Open Repository...', style: TextStyle(fontSize: 12))),
-                    if (widget.onModeChanged != null)
-                      PopupMenuItem(value: 'studio', onTap: () => widget.onModeChanged!(false), child: const Text('Switch to Studio Workspace', style: TextStyle(fontSize: 12))),
-                  ],
-                  child: const Padding(padding: EdgeInsets.symmetric(horizontal: 6), child: Icon(Icons.menu_rounded, size: 16, color: Color(0xFFCCCCCC))),
-                ),
-                TitleNavArrow(icon: Icons.view_sidebar_outlined, onPressed: widget.onToggleSidebar, tooltip: 'Toggle Sidebar'),
-              ],
-
+              ),
+              const SizedBox(width: 4),
               TitleNavArrow(
-                icon: Icons.chevron_left_rounded,
+                svgAsset: 'assets/icons/icon_sidebar.svg',
+                onPressed: widget.onToggleSidebar,
+                tooltip: 'Toggle Sidebar',
+              ),
+              const SizedBox(width: 4),
+              TitleNavArrow(
+                svgAsset: 'assets/icons/icon_back.svg',
                 onPressed: widget.onBack,
                 tooltip: 'Back',
               ),
+              const SizedBox(width: 4),
               TitleNavArrow(
-                icon: Icons.chevron_right_rounded,
+                svgAsset: 'assets/icons/icon_fwd.svg',
                 onPressed: widget.onForward,
                 tooltip: 'Forward',
               ),
 
               if (widget.onModeChanged != null) ...[
-                const SizedBox(width: 10),
-                TitleModeSwitch(isSessionLauncher: widget.isSessionLauncher, onChanged: widget.onModeChanged!),
+                const SizedBox(width: 16),
+                TitleModeSwitch(
+                  isSessionLauncher: widget.isSessionLauncher,
+                  onChanged: widget.onModeChanged!,
+                ),
               ],
 
-              if (widget.isSessionLauncher) ...[
-                const SizedBox(width: 16),
-                Flexible(
-                  child: Text(widget.sessionTitle ?? 'New stack session', style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 12), overflow: TextOverflow.ellipsis),
-                ),
-              ] else if (!isNarrow) ...[
-                const SizedBox(width: 6),
-                TitleMenuButton(
-                  title: 'File',
-                  items: [
-                    PopupMenuItem(
-                      value: 'open_repo',
-                      onTap: widget.onOpenRepository,
-                      child: const Text('Open Repository...', style: TextStyle(fontSize: 12)),
+              if (!isVeryNarrow) ...[
+                if (widget.isSessionLauncher) ...[
+                  const SizedBox(width: 30),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 280),
+                    child: Text(
+                      widget.sessionTitle ?? 'New stack session',
+                      style: OttoTypography.inter(
+                        size: 12,
+                        weight: FontWeight.w400,
+                        color: OttoColors.textMuted,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
                     ),
-                  ],
-                ),
-                const TitleMenuButton(
-                  title: 'Edit',
-                  items: [
-                    PopupMenuItem(value: 'undo', child: Text('Undo', style: TextStyle(fontSize: 12))),
-                    PopupMenuItem(value: 'redo', child: Text('Redo', style: TextStyle(fontSize: 12))),
-                  ],
-                ),
-                const TitleMenuButton(
-                  title: 'View',
-                  items: [
-                    PopupMenuItem(value: 'stacks', child: Text('Stacks (PRs)', style: TextStyle(fontSize: 12))),
-                    PopupMenuItem(value: 'diffs', child: Text('Diffs', style: TextStyle(fontSize: 12))),
-                    PopupMenuItem(value: 'agents', child: Text('AI Agents', style: TextStyle(fontSize: 12))),
-                  ],
-                ),
-                const TitleMenuButton(
-                  title: 'Help',
-                  items: [
-                    PopupMenuItem(value: 'docs', child: Text('Documentation', style: TextStyle(fontSize: 12))),
-                    PopupMenuItem(value: 'about', child: Text('About Otto', style: TextStyle(fontSize: 12))),
-                  ],
-                ),
+                  ),
+                ] else ...[
+                  const SizedBox(width: 54),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 240),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Flexible(
+                          child: Text(
+                            widget.sessionTitle ?? 'DAG model',
+                            style: OttoTypography.inter(
+                              size: 13,
+                              weight: FontWeight.w500,
+                              color: OttoColors.textPrimary,
+                            ),
+                            overflow: TextOverflow.ellipsis,
+                            maxLines: 1,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        SvgPicture.asset(
+                          'assets/icons/icon_chevd.svg',
+                          width: 14,
+                          height: 14,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
 
               // Center: Flexible Draggable Area
@@ -234,57 +239,14 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 ),
               ),
 
-              // Centered Command Search Box (Figma node 211:273)
-              if (!widget.isSessionLauncher && !isVeryNarrow)
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 380, minWidth: 120),
-                  child: CommandSearchPill(onTap: widget.onCommandSearch),
-                ),
-
-              // Flexible Draggable Area
-              Expanded(
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onPanStart: (_) => _wm.startDragging(),
-                  onDoubleTap: () => _wm.maximizeOrRestore(),
-                  child: const SizedBox.expand(),
+              Padding(
+                padding: const EdgeInsets.only(right: 10.0),
+                child: TitleNavArrow(
+                  svgAsset: 'assets/icons/icon_term_titlebar.svg',
+                  onPressed: widget.onCommandSearch,
+                  tooltip: 'Command Palette',
                 ),
               ),
-
-              if (widget.isSessionLauncher)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6.0),
-                  child: TitleNavArrow(icon: Icons.terminal_rounded, onPressed: widget.onCommandSearch, tooltip: 'Command Palette'),
-                ),
-              if (!widget.isSessionLauncher && widget.onToggleSidebar != null)
-                TitleNavArrow(
-                  icon: Icons.view_sidebar_outlined,
-                  onPressed: widget.onToggleSidebar,
-                  tooltip: 'Toggle Sidebar',
-                ),
-
-          // Identity Avatar (Figma node 209:211)
-          if (!widget.isSessionLauncher)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8.0),
-            child: Container(
-              width: 24,
-              height: 24,
-              decoration: const BoxDecoration(
-                color: Color(0xFF0078D4),
-                shape: BoxShape.circle,
-              ),
-              alignment: Alignment.center,
-              child: Text(
-                widget.userInitials ?? 'OS',
-                style: const TextStyle(
-                  color: Colors.white,
-                  fontSize: 10,
-                  fontWeight: FontWeight.w600,
-                ),
-              ),
-            ),
-          ),
 
           // Custom Actions
           if (widget.customActions != null) ...widget.customActions!,
@@ -409,129 +371,78 @@ class _CaptionButtonState extends State<_CaptionButton> {
   }
 }
 
-/// Precise custom painted Windows 11 Minimize glyph (`—`).
+/// Segoe Fluent Icons Windows 11 Minimize glyph (`\uE921`).
 class _MinimizeIcon extends StatelessWidget {
   const _MinimizeIcon();
 
   @override
   Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color ?? Colors.grey;
-    return CustomPaint(
-      size: const Size(10, 1),
-      painter: _SolidLinePainter(color),
+    final color = IconTheme.of(context).color ?? OttoColors.textPrimary;
+    return Text(
+      '\uE921',
+      style: TextStyle(
+        fontFamily: 'Segoe Fluent Icons',
+        fontSize: 10,
+        height: 1.0,
+        color: color,
+      ),
     );
   }
 }
 
-class _SolidLinePainter extends CustomPainter {
-  final Color color;
-  _SolidLinePainter(this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.0;
-    canvas.drawLine(const Offset(0, 0.5), Offset(size.width, 0.5), paint);
-  }
-
-  @override
-  bool shouldRepaint(_SolidLinePainter oldDelegate) => oldDelegate.color != color;
-}
-
-/// Precise custom painted Windows 11 Maximize glyph (`□`).
+/// Segoe Fluent Icons Windows 11 Maximize glyph (`\uE922`).
 class _MaximizeIcon extends StatelessWidget {
   const _MaximizeIcon();
 
   @override
   Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color ?? Colors.grey;
-    return CustomPaint(
-      size: const Size(10, 10),
-      painter: _SquarePainter(color),
+    final color = IconTheme.of(context).color ?? OttoColors.textPrimary;
+    return Text(
+      '\uE922',
+      style: TextStyle(
+        fontFamily: 'Segoe Fluent Icons',
+        fontSize: 10,
+        height: 1.0,
+        color: color,
+      ),
     );
   }
 }
 
-class _SquarePainter extends CustomPainter {
-  final Color color;
-  _SquarePainter(this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-    canvas.drawRect(Rect.fromLTWH(0.5, 0.5, size.width - 1.0, size.height - 1.0), paint);
-  }
-
-  @override
-  bool shouldRepaint(_SquarePainter oldDelegate) => oldDelegate.color != color;
-}
-
-/// Precise custom painted Windows 11 Restore glyph (`🗗` - two overlapping rectangles).
+/// Segoe Fluent Icons Windows 11 Restore glyph (`\uE923`).
 class _RestoreIcon extends StatelessWidget {
   const _RestoreIcon();
 
   @override
   Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color ?? Colors.grey;
-    return CustomPaint(
-      size: const Size(10, 10),
-      painter: _RestorePainter(color),
+    final color = IconTheme.of(context).color ?? OttoColors.textPrimary;
+    return Text(
+      '\uE923',
+      style: TextStyle(
+        fontFamily: 'Segoe Fluent Icons',
+        fontSize: 10,
+        height: 1.0,
+        color: color,
+      ),
     );
   }
 }
 
-class _RestorePainter extends CustomPainter {
-  final Color color;
-  _RestorePainter(this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.0;
-
-    // Background rectangle (top-right)
-    canvas.drawRect(const Rect.fromLTWH(2.5, 0.5, 7.0, 7.0), paint);
-    // Foreground rectangle (bottom-left)
-    canvas.drawRect(const Rect.fromLTWH(0.5, 2.5, 7.0, 7.0), paint);
-  }
-
-  @override
-  bool shouldRepaint(_RestorePainter oldDelegate) => oldDelegate.color != color;
-}
-
-/// Precise custom painted Windows 11 Close glyph (`✕`).
+/// Segoe Fluent Icons Windows 11 Close glyph (`\uE8BB`).
 class _CloseIcon extends StatelessWidget {
   const _CloseIcon();
 
   @override
   Widget build(BuildContext context) {
-    final color = IconTheme.of(context).color ?? Colors.grey;
-    return CustomPaint(
-      size: const Size(10, 10),
-      painter: _CrossPainter(color),
+    final color = IconTheme.of(context).color ?? OttoColors.textPrimary;
+    return Text(
+      '\uE8BB',
+      style: TextStyle(
+        fontFamily: 'Segoe Fluent Icons',
+        fontSize: 10,
+        height: 1.0,
+        color: color,
+      ),
     );
   }
-}
-
-class _CrossPainter extends CustomPainter {
-  final Color color;
-  _CrossPainter(this.color);
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = color
-      ..strokeWidth = 1.0;
-    canvas.drawLine(Offset.zero, Offset(size.width, size.height), paint);
-    canvas.drawLine(Offset(size.width, 0), Offset(0, size.height), paint);
-  }
-
-  @override
-  bool shouldRepaint(_CrossPainter oldDelegate) => oldDelegate.color != color;
 }

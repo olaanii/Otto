@@ -1,12 +1,16 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import '../../core/constants/api_endpoints.dart';
 import '../../core/constants/colors.dart';
+import '../../core/errors/exceptions.dart';
 import '../../core/platform/url_launcher_helper.dart';
 import '../../core/theme/typography.dart';
 import '../providers/auth_state_provider.dart';
 
-/// Otto sign-in screen â€” Production RFC 8252 Loopback Browser OAuth (Google & GitHub).
+/// Otto sign-in screen — Production RFC 8252 Loopback Browser OAuth (Google & GitHub)
+/// and server-verified Clerk Session Token / Ticket authentication.
 class ClerkSignInScreen extends ConsumerStatefulWidget {
   const ClerkSignInScreen({super.key});
 
@@ -15,38 +19,54 @@ class ClerkSignInScreen extends ConsumerStatefulWidget {
 }
 
 class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
-  final TextEditingController _emailController = TextEditingController();
-  final TextEditingController _nameController = TextEditingController();
+  final TextEditingController _tokenController = TextEditingController();
   bool _isLoading = false;
   bool _isWaitingForBrowser = false;
-  bool _showManualEntry = false;
+  bool _showTokenEntry = false;
+  String? _inlineError;
   Timer? _authPollTimer;
-
-  static const String _clerkAuthUrl =
-      'https://tough-escargot-7465.accounts.dev/sign-in?redirect_url=http://localhost:3000/auth/callback';
 
   @override
   void dispose() {
     _authPollTimer?.cancel();
-    _emailController.dispose();
-    _nameController.dispose();
+    _tokenController.dispose();
     super.dispose();
   }
 
-  Future<void> _openExternalBrowser(String url) async {
-    await launchExternalUrl(url);
-  }
-
-  /// Triggers RFC 8252 Loopback OAuth in system default browser
-  Future<void> _handleBrowserOAuthSignIn() async {
+  /// Triggers RFC 8252 Loopback PKCE OAuth via the daemon's /auth/login endpoint
+  Future<void> _handleBrowserOAuthSignIn({String provider = 'google'}) async {
     setState(() {
       _isLoading = true;
-      _isWaitingForBrowser = true;
+      _inlineError = null;
     });
 
-    await _openExternalBrowser(_clerkAuthUrl);
+    String authUrl;
+    try {
+      authUrl = await ref
+          .read(clerkAuthDataSourceProvider)
+          .initiateOAuthLogin(provider: provider);
+    } catch (e) {
+      if (mounted) {
+        final msg = e is ClerkAuthException
+            ? e.message
+            : (e is ServerException
+                ? e.message
+                : e.toString().replaceFirst(RegExp(r'^[A-Za-z]*Exception:\s*'), ''));
+        setState(() {
+          _isLoading = false;
+          _isWaitingForBrowser = false;
+          _inlineError = msg;
+        });
+      }
+      return;
+    }
 
-    // Poll local daemon session handshake every 1.5s
+    if (!mounted) return;
+    setState(() => _isWaitingForBrowser = true);
+
+    await launchExternalUrl(authUrl);
+
+    // Poll daemon /auth/session every 1.5s until authenticated
     _authPollTimer?.cancel();
     _authPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
       await ref.read(authStateProvider.notifier).checkActiveSession();
@@ -76,6 +96,7 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
         setState(() {
           _isLoading = false;
           _isWaitingForBrowser = false;
+          _inlineError = 'Browser sign-in timed out. Please try again.';
         });
       }
     });
@@ -89,24 +110,22 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
     });
   }
 
-  /// Manual sign-in using custom entered email and name.
-  Future<void> _handleCustomSignIn() async {
-    final email = _emailController.text.trim();
-    final name = _nameController.text.trim();
+  /// Verifies a Clerk JWT, session ID, or sign-in ticket against POST /auth/clerk-verify.
+  Future<void> _handleTokenSignIn() async {
+    final token = _tokenController.text.trim();
 
-    if (email.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Please enter an email address to connect.'),
-          backgroundColor: AppColors.rose500,
-        ),
-      );
+    if (token.isEmpty) {
+      setState(() {
+        _inlineError = 'Please enter a valid Clerk session token, JWT, or ticket.';
+      });
       return;
     }
 
-    setState(() => _isLoading = true);
-    final ticket = '$email|$name|manual';
-    final success = await ref.read(authStateProvider.notifier).signInWithTicket(ticket);
+    setState(() {
+      _isLoading = true;
+      _inlineError = null;
+    });
+    final success = await ref.read(authStateProvider.notifier).signInWithTicket(token);
     if (mounted) setState(() => _isLoading = false);
 
     if (success && mounted) {
@@ -114,10 +133,8 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
         Navigator.of(context).pop();
       }
     } else if (!success && mounted) {
-      final err = ref.read(authStateProvider).errorMessage ?? 'Sign in failed';
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(err), backgroundColor: AppColors.rose500),
-      );
+      final err = ref.read(authStateProvider).errorMessage ?? 'Verification failed';
+      setState(() => _inlineError = err);
     }
   }
 
@@ -154,23 +171,10 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
               children: [
                 // Logo
                 Center(
-                  child: Container(
-                    width: 52,
-                    height: 52,
-                    decoration: BoxDecoration(
-                      color: AppColors.indigo600,
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                    child: const Center(
-                      child: Text(
-                        'O',
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
+                  child: SvgPicture.asset(
+                    'assets/icons/otto_logo_empty.svg',
+                    width: 48,
+                    height: 50,
                   ),
                 ),
                 const SizedBox(height: 20),
@@ -194,7 +198,32 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                     color: isDark ? AppColors.zinc400 : AppColors.zinc500,
                   ),
                 ),
-                const SizedBox(height: 28),
+                const SizedBox(height: 24),
+
+                if (_inlineError != null) ...[
+                  Container(
+                    padding: const EdgeInsets.all(12),
+                    margin: const EdgeInsets.only(bottom: 16),
+                    decoration: BoxDecoration(
+                      color: AppColors.rose500.withOpacity(0.12),
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: AppColors.rose500.withOpacity(0.4)),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.error_outline, size: 16, color: AppColors.rose500),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            _inlineError!,
+                            style: const TextStyle(fontSize: 12, color: AppColors.rose500, height: 1.35),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
 
                 if (_isWaitingForBrowser) ...[
                   // Waiting for browser handshake state
@@ -242,7 +271,7 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                 ] else ...[
                   // Primary Google Sign-In Button
                   FilledButton.icon(
-                    onPressed: _isLoading ? null : _handleBrowserOAuthSignIn,
+                    onPressed: _isLoading ? null : () => _handleBrowserOAuthSignIn(provider: 'google'),
                     style: FilledButton.styleFrom(
                       backgroundColor: const Color(0xFF4285F4),
                       foregroundColor: Colors.white,
@@ -281,7 +310,7 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
 
                   // Secondary GitHub Sign-In Button
                   OutlinedButton.icon(
-                    onPressed: _isLoading ? null : _handleBrowserOAuthSignIn,
+                    onPressed: _isLoading ? null : () => _handleBrowserOAuthSignIn(provider: 'github'),
                     style: OutlinedButton.styleFrom(
                       foregroundColor: isDark ? Colors.white : Colors.black87,
                       padding: const EdgeInsets.symmetric(vertical: 13),
@@ -304,26 +333,26 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                   ),
                   const SizedBox(height: 20),
 
-                  // Divider / Manual Entry Toggle
+                  // Divider / Token Verification Toggle
                   Row(
                     children: [
                       Expanded(child: Divider(color: isDark ? AppColors.borderDark : AppColors.borderLight)),
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 10),
                         child: TextButton(
-                          onPressed: () => setState(() => _showManualEntry = !_showManualEntry),
+                          onPressed: () => setState(() => _showTokenEntry = !_showTokenEntry),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text(
-                                _showManualEntry ? 'Hide manual entry' : 'Or enter email manually',
+                                _showTokenEntry ? 'Hide token entry' : 'Or verify with Clerk token',
                                 style: TextStyle(
                                   fontSize: 11.5,
                                   color: isDark ? AppColors.zinc400 : AppColors.zinc600,
                                 ),
                               ),
                               Icon(
-                                _showManualEntry ? Icons.arrow_drop_up : Icons.arrow_drop_down,
+                                _showTokenEntry ? Icons.arrow_drop_up : Icons.arrow_drop_down,
                                 size: 16,
                                 color: isDark ? AppColors.zinc400 : AppColors.zinc600,
                               ),
@@ -335,11 +364,11 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                     ],
                   ),
 
-                  // Expandable Optional Manual Fields
-                  if (_showManualEntry) ...[
+                  // Expandable Clerk Token / Ticket Verification
+                  if (_showTokenEntry) ...[
                     const SizedBox(height: 10),
                     Text(
-                      'Email Address',
+                      'Clerk Session Token, JWT, or Sign-In Ticket',
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
@@ -348,11 +377,11 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                     ),
                     const SizedBox(height: 6),
                     TextField(
-                      controller: _emailController,
-                      keyboardType: TextInputType.emailAddress,
+                      controller: _tokenController,
                       style: const TextStyle(fontSize: 13),
+                      obscureText: true,
                       decoration: InputDecoration(
-                        hintText: 'developer@example.com',
+                        hintText: 'sess_... or eyJhbG...',
                         hintStyle: TextStyle(
                           color: isDark ? AppColors.zinc600 : AppColors.zinc400,
                           fontSize: 13,
@@ -368,39 +397,9 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                         fillColor: isDark ? const Color(0xFF18181B) : Colors.white,
                       ),
                     ),
-                    const SizedBox(height: 12),
-                    Text(
-                      'Display Name (Optional)',
-                      style: TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w500,
-                        color: isDark ? AppColors.zinc300 : AppColors.zinc700,
-                      ),
-                    ),
-                    const SizedBox(height: 6),
-                    TextField(
-                      controller: _nameController,
-                      style: const TextStyle(fontSize: 13),
-                      decoration: InputDecoration(
-                        hintText: 'Jane Doe',
-                        hintStyle: TextStyle(
-                          color: isDark ? AppColors.zinc600 : AppColors.zinc400,
-                          fontSize: 13,
-                        ),
-                        contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(8),
-                          borderSide: BorderSide(
-                            color: isDark ? AppColors.borderDark : AppColors.borderLight,
-                          ),
-                        ),
-                        filled: true,
-                        fillColor: isDark ? const Color(0xFF18181B) : Colors.white,
-                      ),
-                    ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: 14),
                     FilledButton(
-                      onPressed: _isLoading ? null : _handleCustomSignIn,
+                      onPressed: _isLoading ? null : _handleTokenSignIn,
                       style: FilledButton.styleFrom(
                         backgroundColor: AppColors.indigo600,
                         padding: const EdgeInsets.symmetric(vertical: 12),
@@ -415,7 +414,7 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                               child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
                             )
                           : const Text(
-                              'Connect Account',
+                              'Verify & Sign In',
                               style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                             ),
                     ),
@@ -425,7 +424,7 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
                 const SizedBox(height: 24),
                 Center(
                   child: Text(
-                    'Connected to Otto daemon at localhost:3000 (zero token fees)',
+                    'Otto daemon: ${ApiEndpoints.baseUrl} · Authenticated AI agent sync',
                     style: TextStyle(
                       fontSize: 11,
                       color: isDark ? AppColors.zinc500 : AppColors.zinc400,

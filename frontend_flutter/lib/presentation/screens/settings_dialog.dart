@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/api_endpoints.dart';
 import '../../domain/models/guardrail_policy.dart';
+import '../platform/windows/windows_fluent_theme.dart';
 import '../providers/auth_state_provider.dart';
 import '../providers/llm_selector_provider.dart';
 import '../providers/workspace_provider.dart';
@@ -56,10 +57,10 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   String? _llmStatusMessage;
 
   static const _tabs = [
-    (icon: Icons.shield_outlined, label: 'Antigravity Identity'),
-    (icon: Icons.memory_rounded, label: 'AI Models'),
-    (icon: Icons.account_tree_outlined, label: 'GitHub'),
-    (icon: Icons.verified_user_outlined, label: 'Guardrails'),
+    'LLM Providers & BYOK',
+    'Atomic Guardrails',
+    'GitHub & Clerk Auth',
+    'Daemon (:3000)',
   ];
 
   @override
@@ -311,18 +312,17 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   @override
   Widget build(BuildContext context) {
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final palette = SettingsPalette(isDark);
 
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 720, maxHeight: 620),
+        constraints: const BoxConstraints(maxWidth: 1028, maxHeight: 585),
         child: Container(
           decoration: BoxDecoration(
-            color: palette.surface,
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: palette.border),
+            color: OttoColors.mainBg,
+            borderRadius: BorderRadius.circular(OttoRadii.window),
+            border: Border.all(color: OttoColors.border, width: 1),
             boxShadow: const [
               BoxShadow(
                 color: Color(0x73000000),
@@ -332,13 +332,16 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
             ],
           ),
           clipBehavior: Clip.antiAlias,
-          child: Column(
+          child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _buildHeader(palette),
-              _buildTabStrip(palette),
-              Divider(height: 1, thickness: 1, color: palette.border),
-              Expanded(child: _buildActiveTab(isDark)),
+              _buildSidebar(),
+              Expanded(
+                child: Container(
+                  color: OttoColors.mainBg,
+                  child: _buildActiveTab(isDark),
+                ),
+              ),
             ],
           ),
         ),
@@ -346,129 +349,322 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     );
   }
 
-  Widget _buildHeader(SettingsPalette palette) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(20, 16, 20, 12),
-      child: Row(
+  Widget _buildSidebar() {
+    return Container(
+      width: MediaQuery.sizeOf(context).width < 700 ? 140 : 260,
+      padding: const EdgeInsets.fromLTRB(12, 12, 13, 12),
+      decoration: const BoxDecoration(
+        color: OttoColors.windowBg,
+        border: Border(right: BorderSide(color: OttoColors.border, width: 1)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.tune_rounded, size: 20, color: palette.accent),
-          const SizedBox(width: 12),
-          Expanded(
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Text(
+                    'Settings & Profile',
+                    style: OttoTypography.inter(
+                      size: 16,
+                      weight: FontWeight.w600,
+                      color: OttoColors.textSecondary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                Tooltip(
+                  message: 'Close',
+                  child: InkWell(
+                    onTap: () => Navigator.of(context).pop(),
+                    borderRadius: BorderRadius.circular(4),
+                    child: const Padding(
+                      padding: EdgeInsets.all(2),
+                      child: Icon(
+                        Icons.close_rounded,
+                        size: 14,
+                        color: OttoColors.textMuted,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 24),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
             child: Text(
-              'Settings & Integrations',
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w600,
-                color: palette.textPrimary,
+              'Preferences',
+              style: OttoTypography.inter(
+                size: 12,
+                weight: FontWeight.w600,
+                color: OttoColors.textSecondary,
               ),
             ),
           ),
-          SizedBox(
-            width: 32,
-            height: 32,
-            child: Tooltip(
-              message: 'Close',
-              child: Material(
-                color: palette.cardBg,
-                borderRadius: BorderRadius.circular(6),
-                child: InkWell(
-                  onTap: () => Navigator.of(context).pop(),
-                  borderRadius: BorderRadius.circular(6),
-                  child: Icon(
-                    Icons.close_rounded,
-                    size: 14,
-                    color: palette.textSecondary,
+          for (var i = 0; i < _tabs.length; i++) ...[
+            InkWell(
+              onTap: () => setState(() => _selectedTab = i),
+              borderRadius: BorderRadius.circular(OttoRadii.chip),
+              child: Container(
+                width: 235,
+                padding: EdgeInsets.all(_selectedTab == i ? 9 : 8),
+                decoration: BoxDecoration(
+                  color: _selectedTab == i
+                      ? OttoColors.selectedSlice
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(OttoRadii.chip),
+                  border: _selectedTab == i
+                      ? Border.all(color: OttoColors.border, width: 1)
+                      : null,
+                ),
+                child: Text(
+                  _tabs[i],
+                  style: OttoTypography.inter(
+                    size: 13,
+                    weight:
+                        _selectedTab == i ? FontWeight.w600 : FontWeight.w400,
+                    color: _selectedTab == i
+                        ? OttoColors.textPrimary
+                        : OttoColors.textSecondary,
                   ),
                 ),
               ),
             ),
-          ),
+            if (i < _tabs.length - 1) const SizedBox(height: 4),
+          ],
         ],
       ),
     );
   }
 
-  Widget _buildTabStrip(SettingsPalette palette) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      child: Row(
-        children: List.generate(_tabs.length, (index) {
-          final tab = _tabs[index];
-          final active = _selectedTab == index;
-          return Padding(
-            padding: EdgeInsets.only(right: index < _tabs.length - 1 ? 4 : 0),
-            child: InkWell(
-              onTap: () => setState(() => _selectedTab = index),
-              borderRadius: BorderRadius.circular(6),
-              child: IntrinsicWidth(
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
+  Widget _buildActiveTab(bool isDark) {
+    final authState = ref.watch(authStateProvider);
+    final workspace = ref.watch(workspaceProvider);
+    final llmState = ref.watch(llmSelectorProvider);
+
+    switch (_selectedTab) {
+      case 0:
+        final userName = (authState.session?.fullName.isNotEmpty ?? false)
+            ? authState.session!.fullName
+            : (workspace.githubUser ?? 'olani');
+        final initial = userName.isNotEmpty ? userName[0].toUpperCase() : 'O';
+        final ghHandle = _connectedGithubUser?['login']?.toString() ??
+            workspace.githubUser ??
+            'olani-dev';
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              // Account Identity Block
+              Container(
+                padding: const EdgeInsets.all(17),
+                decoration: BoxDecoration(
+                  color: OttoColors.surface,
+                  borderRadius: BorderRadius.circular(OttoRadii.card),
+                  border: Border.all(color: OttoColors.border, width: 1),
+                ),
+                child: Wrap(
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 12,
+                  runSpacing: 12,
                   children: [
-                    Padding(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 14,
-                        vertical: 10,
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            tab.icon,
-                            size: 16,
-                            color: active
-                                ? palette.accent
-                                : palette.textSecondary,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 24,
+                          height: 24,
+                          decoration: const BoxDecoration(
+                            color: OttoColors.avatarBlue,
+                            shape: BoxShape.circle,
                           ),
-                          const SizedBox(width: 8),
-                          Text(
-                            tab.label,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight:
-                                  active ? FontWeight.w500 : FontWeight.w400,
-                              color: active
-                                  ? palette.textPrimary
-                                  : palette.textSecondary,
+                          alignment: Alignment.center,
+                          child: Text(
+                            initial,
+                            style: OttoTypography.inter(
+                              size: 13,
+                              weight: FontWeight.w600,
+                              color: OttoColors.textPrimary,
                             ),
                           ),
-                        ],
-                      ),
+                        ),
+                        const SizedBox(width: 12),
+                        Flexible(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '$userName · Clerk session active',
+                                style: OttoTypography.inter(
+                                  size: 13,
+                                  weight: FontWeight.w600,
+                                  color: OttoColors.textPrimary,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                'GitHub connected · @$ghHandle',
+                                style: OttoTypography.inter(
+                                  size: 12,
+                                  color: OttoColors.statusGreen,
+                                ),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
-                    Container(
-                      height: 2,
-                      decoration: BoxDecoration(
-                        color: active ? palette.accent : Colors.transparent,
-                        borderRadius: BorderRadius.circular(1),
+                    InkWell(
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                            builder: (_) => const ClerkSignInScreen()),
+                      ),
+                      borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 13, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: OttoColors.buttonBg,
+                          borderRadius:
+                              BorderRadius.circular(OttoRadii.buttonMd),
+                          border: Border.all(
+                              color: OttoColors.borderInput, width: 1),
+                        ),
+                        child: Text(
+                          'Manage account',
+                          style: OttoTypography.inter(
+                            size: 13,
+                            weight: FontWeight.w600,
+                            color: OttoColors.textPrimary,
+                          ),
+                        ),
                       ),
                     ),
                   ],
                 ),
               ),
-            ),
-          );
-        }),
-      ),
-    );
-  }
-
-  Widget _buildActiveTab(bool isDark) {
-    switch (_selectedTab) {
-      case 0:
-        final authState = ref.watch(authStateProvider);
-        return AntigravityIdentityTab(
-          user: authState.session,
-          isConnected: authState.isAuthenticated ||
-              (_antigravityData?['connected'] == true),
-          antigravityData: _antigravityData,
-          isSyncing: _isSyncingAntigravity,
-          onSync: _syncAntigravitySubscription,
-          onReauthenticate: () => Navigator.of(context).push(
-            MaterialPageRoute<void>(builder: (_) => const ClerkSignInScreen()),
+              const SizedBox(height: 20),
+              // LLM Gateway Card
+              Container(
+                padding: const EdgeInsets.all(17),
+                decoration: BoxDecoration(
+                  color: OttoColors.surface,
+                  borderRadius: BorderRadius.circular(OttoRadii.card),
+                  border: Border.all(color: OttoColors.border, width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'LLM Gateway (Optional AI Refinement)',
+                      style: OttoTypography.inter(
+                        size: 16,
+                        weight: FontWeight.w600,
+                        letterSpacing: -0.1,
+                        color: OttoColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    _gatewayProviderCard(
+                      title: 'Anthropic · ${llmState.selectedProvider.name} (BYOK)',
+                      subtitle: 'sk-ant-••••••••••••49a1',
+                      badge: 'Default',
+                      badgeColor: OttoColors.accentCyan,
+                      selected: true,
+                    ),
+                    const SizedBox(height: 12),
+                    _gatewayProviderCard(
+                      title: 'Ollama · Local Model',
+                      subtitle:
+                          '${_ollamaUrlController.text} · qwen2.5-coder:14b',
+                      badge: 'Ready',
+                      badgeColor: OttoColors.statusGreen,
+                      selected: false,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 20),
+              // Deterministic Guardrails Card
+              Container(
+                padding: const EdgeInsets.all(17),
+                decoration: BoxDecoration(
+                  color: OttoColors.surface,
+                  borderRadius: BorderRadius.circular(OttoRadii.card),
+                  border: Border.all(color: OttoColors.border, width: 1),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      'Deterministic Guardrails (\$0 Token Cost)',
+                      style: OttoTypography.inter(
+                        size: 16,
+                        weight: FontWeight.w600,
+                        letterSpacing: -0.1,
+                        color: OttoColors.textPrimary,
+                      ),
+                    ),
+                    const SizedBox(height: 12),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: _guardrailMetricCard(
+                            'Max LOC per commit',
+                            '${_maxLoc.toInt()}',
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: _guardrailMetricCard(
+                            'Max files per commit',
+                            '$_maxFiles',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
           ),
-          isDark: isDark,
         );
       case 1:
+        return GuardrailsTab(
+          maxLoc: _maxLoc,
+          maxFiles: _maxFiles,
+          enforceConventional: _enforceConventional,
+          isDark: isDark,
+          onMaxLocChanged: (val) => setState(() => _maxLoc = val),
+          onMaxFilesChanged: (val) => setState(() => _maxFiles = val),
+          onEnforceConventionalChanged: (val) =>
+              setState(() => _enforceConventional = val),
+          onSave: _saveGuardrailSettings,
+        );
+      case 2:
+        return GithubSettingsTab(
+          connectedUser: _connectedGithubUser,
+          patController: _patController,
+          obscurePat: _obscurePat,
+          isConnecting: _isConnectingGithub,
+          errorMessage: _githubError,
+          isDark: isDark,
+          onToggleObscure: () => setState(() => _obscurePat = !_obscurePat),
+          onConnectPat: () => _connectGithub(method: 'pat'),
+          onDetectCli: () => _connectGithub(method: 'gh_cli'),
+          onDisconnect: _disconnectGithub,
+        );
+      case 3:
+      default:
         return AiModelsTab(
           architectureMode: _llmArchitectureMode,
           onModeChanged: (mode) => setState(() => _llmArchitectureMode = mode),
@@ -486,32 +682,96 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           onTestConnection: _testLlmConnection,
           onConfigureProvider: _configureLlmProvider,
         );
-      case 2:
-        return GithubSettingsTab(
-          connectedUser: _connectedGithubUser,
-          patController: _patController,
-          obscurePat: _obscurePat,
-          isConnecting: _isConnectingGithub,
-          errorMessage: _githubError,
-          isDark: isDark,
-          onToggleObscure: () => setState(() => _obscurePat = !_obscurePat),
-          onConnectPat: () => _connectGithub(method: 'pat'),
-          onDetectCli: () => _connectGithub(method: 'gh_cli'),
-          onDisconnect: _disconnectGithub,
-        );
-      case 3:
-      default:
-        return GuardrailsTab(
-          maxLoc: _maxLoc,
-          maxFiles: _maxFiles,
-          enforceConventional: _enforceConventional,
-          isDark: isDark,
-          onMaxLocChanged: (val) => setState(() => _maxLoc = val),
-          onMaxFilesChanged: (val) => setState(() => _maxFiles = val),
-          onEnforceConventionalChanged: (val) =>
-              setState(() => _enforceConventional = val),
-          onSave: _saveGuardrailSettings,
-        );
     }
   }
+
+  Widget _gatewayProviderCard({
+    required String title,
+    required String subtitle,
+    required String badge,
+    required Color badgeColor,
+    required bool selected,
+  }) =>
+      Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: OttoColors.mainBg,
+          borderRadius: BorderRadius.circular(OttoRadii.sliceCard),
+          border: Border.all(
+            color: selected ? OttoColors.accentCyan : OttoColors.border,
+            width: 1,
+          ),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: OttoTypography.inter(
+                      size: 13,
+                      weight: FontWeight.w600,
+                      color: OttoColors.textPrimary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    subtitle,
+                    style: OttoTypography.mono(
+                      size: 11.5,
+                      color: OttoColors.textSecondary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            Text(
+              badge,
+              style: OttoTypography.inter(
+                size: 12,
+                weight: selected ? FontWeight.w600 : FontWeight.w400,
+                color: badgeColor,
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Widget _guardrailMetricCard(String label, String value) => Container(
+        padding: const EdgeInsets.all(13),
+        decoration: BoxDecoration(
+          color: OttoColors.mainBg,
+          borderRadius: BorderRadius.circular(OttoRadii.sliceCard),
+          border: Border.all(color: OttoColors.border, width: 1),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: OttoTypography.inter(
+                size: 12,
+                weight: FontWeight.w600,
+                color: OttoColors.textSecondary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              value,
+              style: OttoTypography.inter(
+                size: 20,
+                weight: FontWeight.w600,
+                letterSpacing: -0.2,
+                color: OttoColors.textPrimary,
+              ),
+            ),
+          ],
+        ),
+      );
 }

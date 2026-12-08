@@ -128,7 +128,7 @@ void main() {
     expect(autoToggled, isTrue);
   });
 
-  testWidgets('WindowsShellScreen Session Launcher mode renders and switches to Studio', (tester) async {
+  testWidgets('WindowsShellScreen Session Launcher mode renders and opens workspace in unified layout', (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
@@ -137,10 +137,14 @@ void main() {
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsOneWidget);
     expect(find.text('New stack session'), findsOneWidget);
-    await tester.tap(find.byTooltip('Studio Workspace'));
+    await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
+    await tester.tap(find.text('Stacked PRs'));
+    await tester.pumpAndSettle();
+    expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsNothing);
-    expect(find.text('Sync now'), findsOneWidget);
+    expect(find.text('Stack'), findsOneWidget);
+    expect(find.text('Commit'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

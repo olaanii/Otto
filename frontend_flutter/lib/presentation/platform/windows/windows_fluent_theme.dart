@@ -1,6 +1,146 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 
+/// Exact Otto Figma Design Tokens (from file hz5s1mzWih4HClYVopwd5I).
+class OttoColors {
+  const OttoColors._();
+
+  static const Color windowBg = Color(0xFF1B1B1B);
+  static const Color windowBorder = Color(0xFF3A3A3A);
+  static const Color mainBg = Color(0xFF202020);
+  static const Color surface = Color(0xFF2B2B2B);
+  static const Color raisedRow = Color(0xFF2F2F2F);
+  static const Color selectedSlice = Color(0xFF2A2A2E);
+  static const Color buttonBg = Color(0xFF3A3A3A);
+  static const Color border = Color(0xFF3A3A3A);
+  static const Color borderInput = Color(0xFF484848);
+  static const Color hoverSurface = Color(0xFF333333);
+  static const Color pressedSurface = Color(0xFF3E3E3E);
+
+  static const Color textPrimary = Color(0xFFFFFFFF);
+  static const Color textSecondary = Color(0xFFB3B3B3);
+  static const Color textMuted = Color(0xFF8A8A8A);
+  static const Color textComposerActive = Color(0xFFE4E4E4);
+
+  static const Color accentCyan = Color(0xFF60CDFF);
+  static const Color statusGreen = Color(0xFF6CCB5F);
+  static const Color statusYellow = Color(0xFFFCE100);
+  static const Color dangerRed = Color(0xFFFF8A80);
+
+  static const Color diffAddedBg = Color(0xFF1E3A29);
+  static const Color diffDeletedBg = Color(0xFF3D2226);
+
+  static const Color avatarPurple = Color(0xFF7C3AED);
+  static const Color avatarBlue = Color(0xFF0078D4);
+  static const Color scrim = Color(0x4D000000); // rgba(0,0,0,0.3)
+  static const Color closeHover = Color(0xFFC42B1C);
+  static const Color closePressed = Color(0xFFB82618);
+}
+
+class OttoRadii {
+  const OttoRadii._();
+
+  static const double window = 8.0;
+  static const double navItem = 8.0;
+  static const double modeSwitch = 6.0;
+  static const double modeActive = 4.0;
+  static const double dropdown = 10.0;
+  static const double repoRow = 10.0;
+  static const double card = 10.0;
+  static const double sliceCard = 8.0;
+  static const double chip = 6.0;
+  static const double buttonSm = 6.0;
+  static const double buttonMd = 8.0;
+  static const double composer = 12.0;
+  static const double popover = 12.0;
+}
+
+class OttoTypography {
+  const OttoTypography._();
+
+  static const String interFamily = 'Inter';
+  static const List<String> interFallback = [
+    'Segoe UI Variable',
+    'Segoe UI',
+    'sans-serif',
+  ];
+  static const String monoFamily = 'JetBrains Mono';
+  static const List<String> monoFallback = [
+    'Cascadia Code',
+    'Consolas',
+    'monospace',
+  ];
+
+  static TextStyle inter({
+    double size = 13,
+    FontWeight weight = FontWeight.w400,
+    Color color = OttoColors.textPrimary,
+    double? letterSpacing,
+    double? height,
+  }) {
+    return TextStyle(
+      fontFamily: interFamily,
+      fontFamilyFallback: interFallback,
+      fontSize: size,
+      fontWeight: weight,
+      color: color,
+      letterSpacing: letterSpacing,
+      height: height,
+    );
+  }
+
+  static TextStyle mono({
+    double size = 11.5,
+    FontWeight weight = FontWeight.w500,
+    Color color = OttoColors.textPrimary,
+    double? height,
+  }) {
+    return TextStyle(
+      fontFamily: monoFamily,
+      fontFamilyFallback: monoFallback,
+      fontSize: size,
+      fontWeight: weight,
+      color: color,
+      height: height,
+    );
+  }
+}
+
+/// Mobile-style smooth edge fade-out for scrollable content above the composer.
+class OttoScrollFade extends StatelessWidget {
+  final Widget child;
+  final double topFadeStop;
+  final double bottomFadeStop;
+
+  const OttoScrollFade({
+    super.key,
+    required this.child,
+    this.topFadeStop = 0.02,
+    this.bottomFadeStop = 0.90,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ShaderMask(
+      shaderCallback: (Rect bounds) {
+        return LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          colors: const [
+            Colors.transparent,
+            Colors.white,
+            Colors.white,
+            Colors.transparent,
+          ],
+          stops: [0.0, topFadeStop, bottomFadeStop, 1.0],
+        ).createShader(bounds);
+      },
+      blendMode: BlendMode.dstIn,
+      child: child,
+    );
+  }
+}
+
 /// Microsoft Windows 11 Fluent Design System 2 Theme Tokens & Controls.
 /// Provides authentic Mica & Acrylic backdrops, Segoe UI Variable typography,
 /// elevation hierarchies, stroke outlines, and Fluent component styling.

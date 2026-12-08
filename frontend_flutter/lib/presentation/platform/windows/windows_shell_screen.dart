@@ -19,13 +19,14 @@ import '../../widgets/hud/floating_hud_card.dart';
 import '../../screens/clerk_sign_in_screen.dart';
 import '../../screens/settings_dialog.dart';
 import 'windows_agent_card.dart';
-import 'windows_command_bar.dart';
 import 'windows_content_dialog.dart';
 import 'windows_fluent_theme.dart';
-import 'windows_navigation_view.dart';
+import 'windows_launcher_composer.dart';
 import 'windows_session_launcher.dart';
 import 'windows_session_sidebar.dart';
+import 'windows_slice_workspace.dart';
 import 'windows_title_bar.dart';
+import 'windows_working_changes.dart';
 
 /// Validates that an external browser URL uses an HTTP or HTTPS scheme.
 bool isSafeExternalHttpUrl(String url) {
@@ -78,6 +79,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   bool _isLauncherSidebarOpen = true;
   String? _selectedSessionId;
   String? _selectedBaseBranch;
+  bool _showRulesPanel = false;
+  bool _showSyncPopover = false;
+  bool _isDagMode = false;
+  int _selectedSliceIndex = 0;
+  bool _isSplitDiff = false;
 
   // Workspace & view states
   int _stackedPrSubView = 0; // 0 = Stacked PRs, 1 = Working changes, 2 = Sync and recovery
@@ -95,6 +101,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   final TextEditingController _summaryController = TextEditingController();
   final TextEditingController _scopeController = TextEditingController();
   String _selectedCommitType = 'feat';
+  String? _generatedCommitDescription;
   bool _isGeneratingAiCommit = false;
   bool _isCommitting = false;
 
@@ -537,8 +544,15 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       setState(() {
         _selectedCommitType = res.type;
         _summaryController.text = res.summary;
-        if (res.scope != null) _scopeController.text = res.scope!;
+        _generatedCommitDescription =
+            res.description.trim().isEmpty ? null : res.description.trim();
+        if (res.scope != null && res.scope!.trim().isNotEmpty) {
+          _scopeController.text = res.scope!.trim();
+        }
       });
+      _showFluentInfoBar(
+        message: 'Generated ${res.type}${res.scope != null && res.scope!.isNotEmpty ? "(${res.scope})" : ""}: ${res.summary}',
+      );
     } catch (e) {
       _showFluentInfoBar(message: 'Failed to generate commit: $e', isError: true);
     } finally {
@@ -554,10 +568,12 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     try {
       final commit = await ref.read(workspaceProvider.notifier).commitSelectedHunks(
             summary: summary,
+            description: _generatedCommitDescription,
             type: _selectedCommitType,
             scope: _scopeController.text.trim().isEmpty ? null : _scopeController.text.trim(),
             hunks: stagedHunks,
           );
+      _generatedCommitDescription = null;
 
       if (commit != null) {
         _summaryController.clear();
@@ -570,6 +586,64 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     } finally {
       setState(() => _isCommitting = false);
     }
+  }
+
+  void _navigateToWorkspaceView(int tabIndex, {int subView = 0}) {
+    setState(() {
+      _isSessionLauncher = false;
+      _selectedTabIndex = tabIndex;
+      if (tabIndex == 0) {
+        _stackedPrSubView = subView;
+      }
+    });
+  }
+
+  void _handleNavigationAction(String action) {
+    switch (action) {
+      case 'launcher':
+        setState(() {
+          _isSessionLauncher = true;
+          _selectedSessionId = null;
+        });
+      case 'stacks':
+        _navigateToWorkspaceView(0, subView: 0);
+      case 'diffs':
+        _navigateToWorkspaceView(0, subView: 1);
+      case 'sync':
+        _navigateToWorkspaceView(0, subView: 2);
+      case 'rebase':
+        _navigateToWorkspaceView(2);
+      case 'agents':
+        _navigateToWorkspaceView(3);
+      case 'open':
+        _handleOpenRepository();
+      case 'settings':
+        showDialog<void>(context: context, builder: (_) => const SettingsDialog());
+    }
+  }
+
+  String _activeTitleLabel(WorkspaceState workspace) {
+    if (_isSessionLauncher) {
+      return 'New stack session';
+    }
+    if (_selectedSessionId != null) {
+      final summary = workspace.stackGraph.commits
+          .where((c) => c.id == _selectedSessionId)
+          .firstOrNull
+          ?.summary;
+      if (summary != null && summary.isNotEmpty) return summary;
+    }
+    return switch (_selectedTabIndex) {
+      0 => switch (_stackedPrSubView) {
+          1 => 'Working Changes & Diffs',
+          2 => 'Sync & Recovery',
+          _ => 'Stacked PRs',
+        },
+      1 => 'Diff Viewer',
+      2 => 'Rebase Playground',
+      3 => 'AI Agents',
+      _ => 'Otto',
+    };
   }
 
   @override
@@ -606,297 +680,483 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     (l) => l.content.toLowerCase().contains(_searchFilter.toLowerCase()))))
             .toList();
 
-    final navItems = [
-      FluentNavigationItem(
-        label: 'Stacked PRs',
-        icon: Icons.account_tree_outlined,
-        selectedIcon: Icons.account_tree_rounded,
-        badgeCount: workspace.stackGraph.commits.isNotEmpty ? workspace.stackGraph.commits.length : null,
-      ),
-      FluentNavigationItem(
-        label: 'Diff Viewer',
-        icon: Icons.difference_outlined,
-        selectedIcon: Icons.difference_rounded,
-        badgeCount: workspace.uncommittedDiffs.isNotEmpty ? workspace.uncommittedDiffs.length : null,
-      ),
-      FluentNavigationItem(
-        label: 'Rebase Playground',
-        icon: Icons.tune_rounded,
-        selectedIcon: Icons.tune,
-        badgeText: rebaseState.isDirty ? 'DIRTY' : null,
-        badgeColor: rebaseState.isDirty ? FluentMicaColors.gitModified : null,
-      ),
-      FluentNavigationItem(
-        label: 'AI Agents',
-        icon: Icons.smart_toy_outlined,
-        selectedIcon: Icons.smart_toy_rounded,
-        badgeCount: workspace.activeAgents.where((a) => a.isActive).isNotEmpty
-            ? workspace.activeAgents.where((a) => a.isActive).length
-            : null,
-        badgeColor: FluentMicaColors.gitAdded,
-      ),
-    ];
-
     return Scaffold(
       backgroundColor: Colors.transparent,
-      body: FluentMicaBackdrop(
-        child: Stack(
-          children: [
-            Column(
-              children: [
-                // 1. Windows 11 Titlebar (Figma node 211:249 / 210:422)
-                WindowsTitleBar(
-                  title: 'Otto',
-                  subtitle: 'Windows 11 Fluent Workspace • ${workspace.repositoryName.isNotEmpty ? "${workspace.repositoryName} • " : ""}${workspace.currentBranch}',
-                  isSessionLauncher: _isSessionLauncher,
-                  onModeChanged: (v) => setState(() => _isSessionLauncher = v),
-                  onToggleSidebar: () => setState(() => _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
-                  sessionTitle: _selectedSessionId == null ? 'New stack session' : workspace.stackGraph.commits.where((c) => c.id == _selectedSessionId).firstOrNull?.summary,
-                  onOpenRepository: _handleOpenRepository,
-                  onCommandSearch: () => ref.read(hotkeyHudProvider.notifier).toggleHud(),
-                  onBack: () {
-                    if (_selectedTabIndex > 0) setState(() => _selectedTabIndex--);
-                  },
-                  onForward: () {
-                    if (_selectedTabIndex < navItems.length - 1) setState(() => _selectedTabIndex++);
-                  },
-                  userInitials: _deriveUserInitials(
-                    githubUser: workspace.githubUser,
-                    fullName: authState.session?.fullName,
+      body: Container(
+        decoration: BoxDecoration(
+          color: OttoColors.windowBg,
+          borderRadius: BorderRadius.circular(OttoRadii.window),
+          border: Border.all(color: OttoColors.windowBorder, width: 1),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(OttoRadii.window - 1),
+          child: Stack(
+            children: [
+              Column(
+                children: [
+                  // 1. Unified Titlebar (Figma 254:181 / 254:310)
+                  WindowsTitleBar(
+                    title: 'Otto',
+                    isSessionLauncher: _isSessionLauncher,
+                    onModeChanged: (v) => setState(() {
+                      _isSessionLauncher = v;
+                      _showRulesPanel = false;
+                    }),
+                    onToggleSidebar: () => setState(() => _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
+                    sessionTitle: _isSessionLauncher
+                        ? 'New stack session'
+                        : (_selectedSessionId != null
+                            ? (workspace.stackGraph.commits
+                                    .where((c) => c.id == _selectedSessionId)
+                                    .firstOrNull
+                                    ?.summary ??
+                                workspace.repositoryName)
+                            : workspace.repositoryName),
+                    onOpenRepository: _handleOpenRepository,
+                    onCommandSearch: () => ref.read(hotkeyHudProvider.notifier).toggleHud(),
+                    onMenuAction: _handleNavigationAction,
+                    onBack: () {
+                      if (_showRulesPanel) {
+                        setState(() => _showRulesPanel = false);
+                      } else if (!_isSessionLauncher && _selectedTabIndex > 0) {
+                        setState(() => _selectedTabIndex--);
+                      } else if (!_isSessionLauncher) {
+                        setState(() {
+                          _isSessionLauncher = true;
+                          _selectedSessionId = null;
+                        });
+                      }
+                    },
+                    onForward: () {
+                      if (_isSessionLauncher) {
+                        setState(() => _isSessionLauncher = false);
+                      } else if (_selectedTabIndex < 3) {
+                        setState(() => _selectedTabIndex++);
+                      }
+                    },
+                    userInitials: _deriveUserInitials(
+                      githubUser: workspace.githubUser,
+                      fullName: authState.session?.fullName,
+                    ),
                   ),
-                ),
 
-                // 2. Main Navigation Rail + Workspace Canvas (or Session Launcher)
-                Expanded(
-                  child: _isSessionLauncher
-                      ? _buildSessionLauncherBody(workspace, llmState, authState)
-                      : Row(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Left: Fluent NavigationView
-                      WindowsNavigationView(
-                        selectedIndex: _selectedTabIndex,
-                        onIndexChanged: (idx) => setState(() => _selectedTabIndex = idx),
-                        items: navItems,
-                        activeAgents: workspace.activeAgents,
-                        onSearchChanged: (val) => setState(() => _searchFilter = val),
-                        onAgentSelected: (agent) {
-                          setState(() {
-                            _selectedTabIndex = 3; // Switch to AI agents tab
-                          });
-                        },
-                        onSliceAgentChanges: (agent) => _handleRefineWithAi(
-                          instructions: 'Slice changes by ${agent.name}',
-                        ),
-                        onAddRepository: _handleOpenRepository,
-                        recentProjects: workspace.recentWorkspaces,
-                        onSelectProject: (proj) => _openRepositoryPath(proj),
-                        onOpenSettings: () {
-                          showDialog<void>(
-                            context: context,
-                            builder: (_) => const SettingsDialog(),
-                          );
-                        },
-                      ),
-
-                      // Center: Workspace Body
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // Top CommandBar
-                            WindowsCommandBar(
-                              currentBranch: workspace.currentBranch,
-                              repositoryName: workspace.repositoryName,
-                              pendingCommitCount: workspace.stackGraph.commits.length,
-                              isSyncing: workspace.isLoading,
-                              isRefining: llmState.isRefining,
-                              isAutoPilot: _isAutoPilot,
-                              userSession: authState.session,
-                              isGithubConnected: workspace.isGithubConnected,
-                              githubUser: workspace.githubUser,
-                              githubAvatarUrl: workspace.githubAvatarUrl,
-                              activeModelName: llmState.selectedProvider.name,
-                              availableModels: llmState.providers.map((p) => p.name).toList(),
-                              onSelectModel: (name) {
-                                final match = llmState.providers.where((p) => p.name == name).firstOrNull;
-                                if (match != null) {
-                                  ref.read(llmSelectorProvider.notifier).selectProvider(match);
-                                }
-                              },
-                              onConnectGithub: () {
-                                showDialog<void>(
-                                  context: context,
-                                  builder: (_) => const SettingsDialog(),
-                                );
-                              },
-                              onDisconnectGithub: () async {
-                                final client = ref.read(apiClientProvider);
-                                try {
-                                  await client.post<void>(ApiEndpoints.githubDisconnect);
-                                  await ref.read(workspaceProvider.notifier).refreshWorkspace();
-                                  _showFluentInfoBar(message: 'GitHub account disconnected');
-                                } catch (e) {
-                                  _showFluentInfoBar(message: 'Failed to disconnect: $e');
-                                }
-                              },
-                              onSyncNow: _handleSyncNow,
-                              onRefineWithAi: () => _handleRefineWithAi(),
-                              onAutoPilotChanged: (val) {
-                                setState(() => _isAutoPilot = val);
-                                _showFluentInfoBar(
-                                  message: val
-                                      ? 'Auto-Pilot enabled: autonomous atomic hunk slicing active'
-                                      : 'Auto-Pilot disabled',
-                                );
-                              },
-                              onOpenRebase: () => setState(() => _selectedTabIndex = 2),
-                              onToggleHud: () =>
-                                  ref.read(hotkeyHudProvider.notifier).toggleHud(),
-                              onOpenShortcuts: () =>
-                                  Windows11KeyboardShortcutsDialog.show(context),
-                              onOpenSettings: () {
-                                showDialog<void>(
-                                  context: context,
-                                  builder: (_) => const SettingsDialog(),
-                                );
-                              },
-                              onSignIn: () {
-                                Navigator.of(context).push(
-                                  MaterialPageRoute<void>(builder: (_) => const ClerkSignInScreen()),
-                                );
-                              },
-                              onSignOut: () =>
-                                  ref.read(authStateProvider.notifier).signOut(),
-                              onOpenRepository: _handleOpenRepository,
-                            ),
-
-                            // AI Streaming Ticker Bar
-                            if (llmState.activeStreamingText != null)
-                              Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                decoration: BoxDecoration(
-                                  color: isDark
-                                      ? FluentMicaColors.layerBackgroundDark
-                                      : FluentMicaColors.layerBackgroundLight,
-                                  border: Border(
-                                    bottom: BorderSide(
-                                      color: isDark
-                                          ? FluentMicaColors.dividerStrokeDark
-                                          : FluentMicaColors.dividerStrokeLight,
-                                    ),
-                                  ),
-                                ),
-                                child: PromptStreamTicker(
-                                  text: llmState.activeStreamingText!,
-                                  isStreaming: llmState.isRefining,
-                                ),
-                              ),
-
-                            // Dynamic Workspace Content
-                            Expanded(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 200),
-                                child: KeyedSubtree(
-                                  key: ValueKey(_selectedTabIndex),
-                                  child: switch (_selectedTabIndex) {
-                                    0 => _buildStackedPrAndDiffView(
-                                        context: context,
-                                        workspace: workspace,
-                                        diffs: filteredDiffs,
-                                        stagedHunks: stagedHunks,
-                                        isDark: isDark,
-                                      ),
-                                    1 => _buildDiffViewerOnlyView(
-                                        context: context,
-                                        diffs: filteredDiffs,
-                                        stagedHunks: stagedHunks,
-                                        isDark: isDark,
-                                      ),
-                                    2 => _buildRebasePlaygroundView(
-                                        context: context,
-                                        workspace: workspace,
-                                        rebaseState: rebaseState,
-                                        isDark: isDark,
-                                      ),
-                                    3 => _buildAgentSwimlanesView(
-                                        context: context,
-                                        workspace: workspace,
-                                        isDark: isDark,
-                                      ),
-                                    _ => const SizedBox.shrink(),
-                                  },
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ],
+                  // 2. Unified Layout: Persistent Sidebar + Main Canvas
+                  Expanded(
+                    child: _buildUnifiedClaudeDesktopBody(
+                      context: context,
+                      workspace: workspace,
+                      llmState: llmState,
+                      authState: authState,
+                      rebaseState: rebaseState,
+                      filteredDiffs: filteredDiffs,
+                      stagedHunks: stagedHunks,
+                      isDark: isDark,
+                    ),
                   ),
-                ),
-              ],
-            ),
-
-            // Floating HUD Overlay (Activated via CommandBar or hotkey)
-            if (hudState.isHudVisible)
-              const Positioned(
-                top: 50,
-                right: 20,
-                width: 520,
-                height: 430,
-                child: FloatingHudCard(),
+                ],
               ),
-          ],
+
+              // Floating HUD Overlay (Activated via hotkey or titlebar terminal icon)
+              if (hudState.isHudVisible)
+                const Positioned(
+                  top: 50,
+                  right: 20,
+                  width: 520,
+                  height: 430,
+                  child: FloatingHudCard(),
+                ),
+            ],
+          ),
         ),
       ),
     );
   }
 
-  Widget _buildSessionLauncherBody(WorkspaceState workspace, LlmSelectorState llmState, AuthState authState) {
-    final user = (authState.session?.fullName.isNotEmpty ?? false) ? authState.session!.fullName : (workspace.githubUser ?? 'Local user');
+  Widget _buildUnifiedClaudeDesktopBody({
+    required BuildContext context,
+    required WorkspaceState workspace,
+    required LlmSelectorState llmState,
+    required AuthState authState,
+    required RebaseCanvasState rebaseState,
+    required List<FileDiff> filteredDiffs,
+    required List<DiffHunk> stagedHunks,
+    required bool isDark,
+  }) {
+    final user = (authState.session?.fullName.isNotEmpty ?? false)
+        ? authState.session!.fullName
+        : (workspace.githubUser ?? 'Local user');
     final sessions = [
       for (final c in workspace.stackGraph.commits)
-        LauncherSessionItem(id: c.id, title: c.summary, subtitle: '${workspace.repositoryName} · ${c.branchName}', isRunning: llmState.isRefining && _selectedSessionId == c.id, timeLabel: c.isPushed ? 'Pushed' : 'Local'),
+        LauncherSessionItem(
+          id: c.id,
+          title: c.summary,
+          subtitle: '${workspace.repositoryName} · ${c.branchName}',
+          isRunning: llmState.isRefining && _selectedSessionId == c.id,
+          timeLabel: c.isPushed ? 'Pushed' : 'Local',
+        ),
     ];
     final adds = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.additions);
     final dels = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.deletions);
     final seen = <String>{};
     final readyRepos = <LauncherRepoStatus>[
       if (workspace.repositoryPath.isNotEmpty && seen.add(workspace.repositoryPath))
-        LauncherRepoStatus(name: workspace.repositoryName, path: workspace.repositoryPath, changeCount: workspace.uncommittedDiffs.length, additions: adds, deletions: dels),
-      for (final p in workspace.recentWorkspaces)
-        if (seen.add(p)) LauncherRepoStatus(name: p.split(RegExp(r'[\\/]')).lastWhere((s) => s.isNotEmpty, orElse: () => p), path: p),
-    ];
-    return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      if (_isLauncherSidebarOpen)
-        WindowsSessionSidebar(
-          userName: user, selectedSessionId: _selectedSessionId, sessions: sessions,
-          onNewSession: () => setState(() { _selectedSessionId = null; _selectedBaseBranch = null; }),
-          onSelectSession: (s) { setState(() { _selectedSessionId = s.id; _isSessionLauncher = false; _selectedTabIndex = 0; }); ref.read(workspaceProvider.notifier).selectCommit(s.id); },
-          onOpenRules: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
-          onOpenSettings: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
-          onAccountTap: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
-          onMoreAction: (a) { if (a == 'more') _handleOpenRepository(); },
+        LauncherRepoStatus(
+          name: workspace.repositoryName,
+          path: workspace.repositoryPath,
+          changeCount: workspace.uncommittedDiffs.length,
+          additions: adds,
+          deletions: dels,
         ),
-      Expanded(child: WindowsSessionLauncher(
-        selectedRepo: workspace.repositoryPath.isNotEmpty ? workspace.repositoryName : null,
-        selectedBranch: _selectedBaseBranch,
-        recentRepos: workspace.recentWorkspaces,
-        branches: {workspace.currentBranch, 'main', 'master', 'develop'}.where((b) => b.isNotEmpty).toList(),
-        readyRepos: readyRepos,
-        activeModelName: llmState.selectedProvider.name,
-        availableModels: llmState.providers.map((p) => p.name).toList(),
-        isAutoEnabled: _isAutoPilot,
-        onSelectRepo: _openRepositoryPath,
-        onSelectBranch: (b) => setState(() => _selectedBaseBranch = b),
-        onSliceRepo: (r) async { if (r.path != workspace.repositoryPath) await _openRepositoryPath(r.path); setState(() { _isSessionLauncher = false; _selectedTabIndex = 0; _stackedPrSubView = 1; }); },
-        onBrowseFolder: _handleOpenRepository,
-        onSelectModel: (n) { final m = llmState.providers.where((p) => p.name == n).firstOrNull; if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m); },
-        onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
-        onSubmitPrompt: (p) { setState(() => _isSessionLauncher = false); ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p); },
-      )),
-    ]);
+      for (final p in workspace.recentWorkspaces)
+        if (seen.add(p))
+          LauncherRepoStatus(
+            name: p.split(RegExp(r'[\\/]')).lastWhere((s) => s.isNotEmpty, orElse: () => p),
+            path: p,
+          ),
+    ];
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (_isLauncherSidebarOpen)
+          WindowsSessionSidebar(
+            userName: user,
+            activeNav: _showRulesPanel ? 'rules' : 'new',
+            selectedSessionId: _isSessionLauncher ? null : _selectedSessionId,
+            sessions: sessions,
+            onNewSession: () => setState(() {
+              _isSessionLauncher = true;
+              _showRulesPanel = false;
+              _selectedSessionId = null;
+              _selectedBaseBranch = null;
+            }),
+            onSelectSession: (s) {
+              setState(() {
+                _selectedSessionId = s.id;
+                _isSessionLauncher = false;
+                _showRulesPanel = false;
+                _selectedTabIndex = 0;
+                _stackedPrSubView = 0;
+              });
+              ref.read(workspaceProvider.notifier).selectCommit(s.id);
+            },
+            onOpenRules: () => setState(() {
+              _showRulesPanel = !_showRulesPanel;
+              _isSessionLauncher = false;
+              _selectedTabIndex = 0;
+              _stackedPrSubView = 0;
+            }),
+            onOpenSettings: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+            onAccountTap: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+            onMoreAction: _handleNavigationAction,
+          ),
+        Expanded(
+          child: _isSessionLauncher
+              ? WindowsSessionLauncher(
+                  selectedRepo: workspace.repositoryPath.isNotEmpty ? workspace.repositoryName : null,
+                  selectedBranch: _selectedBaseBranch,
+                  recentRepos: workspace.recentWorkspaces,
+                  branches: {workspace.currentBranch, 'main', 'master', 'develop'}.where((b) => b.isNotEmpty).toList(),
+                  readyRepos: readyRepos,
+                  activeModelName: llmState.selectedProvider.name,
+                  availableModels: llmState.providers.map((p) => p.name).toList(),
+                  isAutoEnabled: _isAutoPilot,
+                  onSelectRepo: _openRepositoryPath,
+                  onSelectBranch: (b) => setState(() => _selectedBaseBranch = b),
+                  onSliceRepo: (r) async {
+                    if (r.path != workspace.repositoryPath) {
+                      await _openRepositoryPath(r.path);
+                    }
+                    _navigateToWorkspaceView(0, subView: 1);
+                  },
+                  onBrowseFolder: _handleOpenRepository,
+                  onSelectModel: (n) {
+                    final m = llmState.providers.where((p) => p.name == n).firstOrNull;
+                    if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m);
+                  },
+                  onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
+                  onSubmitPrompt: (p) {
+                    _navigateToWorkspaceView(0, subView: 1);
+                    ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p);
+                  },
+                )
+              : Container(
+                  color: OttoColors.mainBg,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (llmState.activeStreamingText != null)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                          decoration: const BoxDecoration(
+                            color: OttoColors.windowBg,
+                            border: Border(bottom: BorderSide(color: OttoColors.border)),
+                          ),
+                          child: PromptStreamTicker(
+                            text: llmState.activeStreamingText!,
+                            isStreaming: llmState.isRefining,
+                          ),
+                        ),
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: const Duration(milliseconds: 200),
+                          child: KeyedSubtree(
+                            key: ValueKey('$_selectedTabIndex-$_stackedPrSubView-$_showRulesPanel'),
+                            child: switch (_selectedTabIndex) {
+                              0 => _buildFigmaMainWorkspace(
+                                  context: context,
+                                  workspace: workspace,
+                                  llmState: llmState,
+                                  diffs: filteredDiffs,
+                                  stagedHunks: stagedHunks,
+                                ),
+                              1 => _buildDiffViewerOnlyView(
+                                  context: context,
+                                  diffs: filteredDiffs,
+                                  stagedHunks: stagedHunks,
+                                  isDark: isDark,
+                                ),
+                              2 => _buildRebasePlaygroundView(
+                                  context: context,
+                                  workspace: workspace,
+                                  rebaseState: rebaseState,
+                                  isDark: isDark,
+                                ),
+                              3 => _buildAgentSwimlanesView(
+                                  context: context,
+                                  workspace: workspace,
+                                  isDark: isDark,
+                                ),
+                              _ => const SizedBox.shrink(),
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildFigmaMainWorkspace({
+    required BuildContext context,
+    required WorkspaceState workspace,
+    required LlmSelectorState llmState,
+    required List<FileDiff> diffs,
+    required List<DiffHunk> stagedHunks,
+  }) {
+    final diffState = ref.watch(diffViewerProvider);
+    final composer = LauncherComposer(
+      activeModelName: llmState.selectedProvider.name,
+      availableModels: llmState.providers.map((p) => p.name).toList(),
+      isAutoEnabled: _isAutoPilot,
+      showComputerAndFolder: false,
+      maxLocPerCommit: workspace.guardrailPolicy.maxLocPerCommit,
+      showSyncPopover: _showSyncPopover,
+      onBrowseFolder: _handleOpenRepository,
+      onSelectModel: (n) {
+        final m = llmState.providers.where((p) => p.name == n).firstOrNull;
+        if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m);
+      },
+      onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
+      onStatusRingTap: () => setState(() => _showSyncPopover = !_showSyncPopover),
+      onSyncNow: () {
+        setState(() => _showSyncPopover = false);
+        _handleSyncNow();
+      },
+      onRefineWithAi: (p) =>
+          ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p),
+      onSubmitPrompt: (p) =>
+          ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p),
+    );
+
+    if (_stackedPrSubView == 1) {
+      return OttoWorkingChangesView(
+        diffs: diffs,
+        selectedHunkIds: diffState.selectedHunkIds,
+        selectedFileIndex: _selectedWorkingCommitIndex,
+        maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
+        isSplitDiff: _isSplitDiff,
+        onToggleSplitDiff: (v) => setState(() => _isSplitDiff = v),
+        onSelectFile: (i) => setState(() => _selectedWorkingCommitIndex = i),
+        onToggleHunk: (h) => ref.read(diffViewerProvider.notifier).toggleHunkSelection(h),
+        onAutoSlice: () => ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(),
+        onViewTestDiff: () {
+          final testIdx = diffs.indexWhere((d) => d.filePath.contains('test'));
+          if (testIdx >= 0) setState(() => _selectedWorkingCommitIndex = testIdx);
+        },
+        onQuickCommit: (type, scope, summary) async {
+          if (stagedHunks.isEmpty) return;
+          await ref.read(workspaceProvider.notifier).commitSelectedHunks(
+                summary: summary,
+                type: type,
+                scope: scope.isEmpty ? null : scope,
+                hunks: stagedHunks,
+              );
+        },
+        bottomComposer: composer,
+      );
+    }
+
+    final commits = workspace.stackGraph.commits;
+    final selectedCommit = commits.isNotEmpty
+        ? commits[_selectedBranchIndex.clamp(0, commits.length - 1)]
+        : null;
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Column(
+            children: [
+              Expanded(
+                child: _showRulesPanel
+                    ? OttoGuardrailsPanel(policy: workspace.guardrailPolicy)
+                    : OttoStackTimelinePane(
+                        commits: commits,
+                        selectedBranchIndex: _selectedBranchIndex.clamp(0, (commits.length - 1).clamp(0, 999)),
+                        selectedSliceIndex: _selectedSliceIndex,
+                        isDagMode: _isDagMode,
+                        baseBranch: _selectedBaseBranch ?? 'main',
+                        maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
+                        onModeSwitch: (v) => setState(() => _isDagMode = v),
+                        onSelectBranch: (i) => setState(() => _selectedBranchIndex = i),
+                        onSelectSlice: (i) => setState(() => _selectedSliceIndex = i),
+                        onCancelRebase: () => ref.read(rebaseCanvasProvider.notifier).reset(),
+                        onApplyRebase: () => ref.read(rebaseCanvasProvider.notifier).executeRebase(),
+                      ),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 24),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 600),
+                    child: composer,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        OttoCommitInspector(
+          commit: selectedCommit,
+          sliceIndex: _selectedSliceIndex + 1,
+          totalSlices: 3,
+          maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
+          onInspectSplitDiff: () => setState(() {
+            _stackedPrSubView = 1;
+            _showRulesPanel = false;
+          }),
+          onApproveAndCommit: _handleSyncNow,
+        ),
+      ],
+    );
+  }
+
+  Widget _buildUnifiedWorkspaceHeader({
+    required WorkspaceState workspace,
+    required LlmSelectorState llmState,
+  }) {
+    return Container(
+      height: 44,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: const BoxDecoration(
+        color: Color(0xFF202020),
+        border: Border(bottom: BorderSide(color: Color(0xFF3A3A3A))),
+      ),
+      child: Row(
+        children: [
+          _headerTabPill('Stacked PRs', 0),
+          const SizedBox(width: 6),
+          _headerTabPill('Diffs', 1),
+          const SizedBox(width: 6),
+          _headerTabPill('Rebase', 2),
+          const SizedBox(width: 6),
+          _headerTabPill('Agents', 3),
+          const Spacer(),
+          if (workspace.repositoryName.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(right: 10),
+              child: Text(
+                '${workspace.repositoryName} · ${workspace.currentBranch}',
+                style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 12),
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          _headerActionPill(
+            icon: Icons.sync_rounded,
+            label: workspace.isLoading ? 'Syncing...' : 'Sync',
+            onTap: workspace.isLoading ? null : _handleSyncNow,
+          ),
+          const SizedBox(width: 6),
+          _headerActionPill(
+            icon: Icons.auto_awesome_rounded,
+            label: llmState.isRefining ? 'Slicing...' : 'Slice AI',
+            accent: true,
+            onTap: llmState.isRefining ? null : () => _handleRefineWithAi(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _headerTabPill(String label, int index) {
+    final active = _selectedTabIndex == index;
+    return InkWell(
+      onTap: () => setState(() => _selectedTabIndex = index),
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: active ? const Color(0xFF2B2B2B) : Colors.transparent,
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: active ? const Color(0xFF3A3A3A) : Colors.transparent,
+          ),
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            color: active ? Colors.white : const Color(0xFFB3B3B3),
+            fontSize: 12,
+            fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _headerActionPill({
+    required IconData icon,
+    required String label,
+    VoidCallback? onTap,
+    bool accent = false,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: Container(
+        height: 28,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: accent ? const Color(0xFF2F2F2F) : const Color(0xFF2B2B2B),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: const Color(0xFF3A3A3A)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(icon, size: 13, color: accent ? const Color(0xFF60CDFF) : const Color(0xFFCCCCCC)),
+            const SizedBox(width: 6),
+            Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+          ],
+        ),
+      ),
+    );
   }
 
   /// Primary workspace view for Tab 0 (Figma 90:633, 90:707 & 90:969).

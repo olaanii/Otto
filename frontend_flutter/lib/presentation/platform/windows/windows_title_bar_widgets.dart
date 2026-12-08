@@ -1,31 +1,72 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
+import 'windows_fluent_theme.dart';
 
-/// Navigation arrow button for Windows 11 title bar.
-class TitleNavArrow extends StatelessWidget {
-  final IconData icon;
+/// Navigation icon button for Windows 11 title bar.
+class TitleNavArrow extends StatefulWidget {
+  final IconData? icon;
+  final String? svgAsset;
+  final double size;
   final VoidCallback? onPressed;
   final String tooltip;
 
   const TitleNavArrow({
     super.key,
-    required this.icon,
+    this.icon,
+    this.svgAsset,
+    this.size = 16,
     this.onPressed,
     required this.tooltip,
   });
 
   @override
+  State<TitleNavArrow> createState() => _TitleNavArrowState();
+}
+
+class _TitleNavArrowState extends State<TitleNavArrow> {
+  bool _hovered = false;
+
+  @override
   Widget build(BuildContext context) {
-    return IconButton(
-      icon: Icon(
-        icon,
-        size: 14,
-        color: onPressed != null ? const Color(0xFFCCCCCC) : const Color(0xFF555555),
+    final enabled = widget.onPressed != null;
+    final color = enabled
+        ? (_hovered ? OttoColors.textPrimary : OttoColors.textSecondary)
+        : const Color(0xFF555555);
+
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        cursor: enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        child: InkWell(
+          onTap: widget.onPressed,
+          borderRadius: BorderRadius.circular(4),
+          child: Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              color: _hovered && enabled
+                  ? OttoColors.hoverSurface
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            alignment: Alignment.center,
+            child: widget.svgAsset != null
+                ? SvgPicture.asset(
+                    widget.svgAsset!,
+                    width: widget.size,
+                    height: widget.size,
+                    colorFilter: ColorFilter.mode(color, BlendMode.srcIn),
+                  )
+                : Icon(
+                    widget.icon ?? Icons.circle,
+                    size: widget.size,
+                    color: color,
+                  ),
+          ),
+        ),
       ),
-      onPressed: onPressed,
-      tooltip: tooltip,
-      splashRadius: 12,
-      padding: EdgeInsets.zero,
-      constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
     );
   }
 }
@@ -104,7 +145,7 @@ class CommandSearchPill extends StatelessWidget {
   }
 }
 
-/// Compact Studio vs Session Launcher mode switch pill (Figma node 210:447).
+/// Compact Studio vs Session Launcher mode switch pill (Figma node 254:193).
 class TitleModeSwitch extends StatelessWidget {
   final bool isSessionLauncher;
   final ValueChanged<bool> onChanged;
@@ -117,31 +158,42 @@ class TitleModeSwitch extends StatelessWidget {
       width: 68,
       height: 22,
       padding: const EdgeInsets.all(2),
-      decoration: BoxDecoration(color: const Color(0xFF2B2B2B), borderRadius: BorderRadius.circular(6)),
+      decoration: BoxDecoration(
+        color: OttoColors.surface,
+        borderRadius: BorderRadius.circular(OttoRadii.modeSwitch),
+      ),
       child: Row(
         children: [
-          _modeTab(Icons.layers_outlined, 'Studio Workspace', !isSessionLauncher, () => onChanged(false)),
-          _modeTab(Icons.terminal_rounded, 'Session Launcher', isSessionLauncher, () => onChanged(true)),
+          _modeTab('assets/icons/icon_layers.svg', 'Studio Workspace', !isSessionLauncher, () => onChanged(false)),
+          _modeTab('assets/icons/icon_term.svg', 'Session Launcher', isSessionLauncher, () => onChanged(true)),
         ],
       ),
     );
   }
 
-  Widget _modeTab(IconData icon, String tooltip, bool active, VoidCallback onTap) {
+  Widget _modeTab(String svgAsset, String tooltip, bool active, VoidCallback onTap) {
     return Tooltip(
       message: tooltip,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(4),
+        borderRadius: BorderRadius.circular(OttoRadii.modeActive),
         child: Container(
           width: 32,
           height: 18,
           decoration: BoxDecoration(
-            color: active ? const Color(0xFF3A3A3A) : Colors.transparent,
-            borderRadius: BorderRadius.circular(4),
+            color: active ? OttoColors.buttonBg : Colors.transparent,
+            borderRadius: BorderRadius.circular(OttoRadii.modeActive),
           ),
           alignment: Alignment.center,
-          child: Icon(icon, size: 14, color: active ? Colors.white : const Color(0xFF8A8A8A)),
+          child: SvgPicture.asset(
+            svgAsset,
+            width: 14,
+            height: 14,
+            colorFilter: ColorFilter.mode(
+              active ? OttoColors.textPrimary : OttoColors.textMuted,
+              BlendMode.srcIn,
+            ),
+          ),
         ),
       ),
     );

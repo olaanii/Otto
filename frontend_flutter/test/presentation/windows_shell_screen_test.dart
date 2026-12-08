@@ -393,15 +393,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Navigate to Rebase Playground tab
-      await tester.tap(find.widgetWithText(GestureDetector, 'Rebase Playground'));
+      // Navigate to Rebase Playground tab via More menu
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rebase Playground'));
       await tester.pumpAndSettle();
 
       expect(find.byType(ReorderableListView), findsOneWidget);
       expect(container.read(rebaseCanvasProvider).orderedCommitIds, ['c1', 'c2', 'c3']);
 
       // Drag first commit row down past the second commit row
-      final firstRowText = find.textContaining('First independent commit');
+      final firstRowText = find.textContaining('c1  First independent commit');
       expect(firstRowText, findsOneWidget);
       await tester.timedDrag(
         firstRowText,
@@ -483,7 +485,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('AI Models'));
+      await tester.tap(find.text('Daemon (:3000)'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Detected agy.exe'), findsNothing);
@@ -548,7 +550,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('AI Models'));
+      await tester.tap(find.text('Daemon (:3000)'));
       await tester.pumpAndSettle();
 
       expect(

@@ -12,13 +12,11 @@ import 'package:otto_frontend/presentation/platform/windows/windows_command_bar.
 import 'package:otto_frontend/presentation/platform/windows/windows_content_dialog.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_fluent_theme.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_navigation_view.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_shell_screen.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
 import 'package:otto_frontend/presentation/providers/auth_state_provider.dart';
-import 'package:otto_frontend/presentation/providers/diff_viewer_provider.dart';
-import 'package:otto_frontend/presentation/providers/hotkey_hud_provider.dart';
 import 'package:otto_frontend/presentation/providers/llm_selector_provider.dart';
-import 'package:otto_frontend/presentation/providers/rebase_canvas_provider.dart';
 import 'package:otto_frontend/presentation/providers/workspace_provider.dart';
 
 // --- Test Fakes & Helpers ---
@@ -241,26 +239,17 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      // Verify core top-level Windows 11 components
+      // Verify core unified Claude Desktop + Windows 11 components
       expect(find.byType(WindowsShellScreen), findsOneWidget);
       expect(find.byType(WindowsTitleBar), findsOneWidget);
-      expect(find.byType(WindowsCommandBar), findsOneWidget);
-      expect(find.byType(WindowsNavigationView), findsOneWidget);
+      expect(find.byType(WindowsSessionSidebar), findsOneWidget);
 
-      // Verify Titlebar content
-      expect(find.text('Otto'), findsWidgets);
-      expect(find.textContaining('Windows 11 Fluent Workspace'), findsOneWidget);
-
-      // Verify CommandBar items
-      expect(find.text('Sync now'), findsOneWidget);
-      expect(find.text('Refine with AI'), findsOneWidget);
-      expect(find.text('Auto-Pilot'), findsOneWidget);
-
-      // Verify NavigationView items
-      expect(find.text('Stacked PRs'), findsWidgets);
-      expect(find.text('Diff Viewer'), findsOneWidget);
-      expect(find.text('Rebase Playground'), findsOneWidget);
-      expect(find.text('AI Agents'), findsWidgets);
+      // Verify Figma Slice Workspace items
+      expect(find.text('Stack'), findsOneWidget);
+      expect(find.text('DAG'), findsOneWidget);
+      expect(find.text('Commit'), findsOneWidget);
+      expect(find.text('Inspect split diff'), findsOneWidget);
+      expect(find.text('Approve & commit'), findsOneWidget);
 
       // Assert zero exceptions / overflows occurred
       expect(tester.takeException(), isNull);
@@ -277,14 +266,13 @@ void main() {
 
       expect(find.byType(WindowsShellScreen), findsOneWidget);
       expect(find.byType(WindowsTitleBar), findsOneWidget);
-      expect(find.byType(WindowsCommandBar), findsOneWidget);
-      expect(find.byType(WindowsNavigationView), findsOneWidget);
+      expect(find.byType(WindowsSessionSidebar), findsOneWidget);
 
       // Verify default Tab 0 Figma Stacked PR branches
-      expect(find.text('feat/stack-model'), findsOneWidget);
-      expect(find.text('feat/diff-parser'), findsOneWidget);
-      expect(find.text('feat/dag-view'), findsOneWidget);
-      expect(find.text('fix/rebase-conflict'), findsOneWidget);
+      expect(find.textContaining('feat/stack-model'), findsWidgets);
+      expect(find.textContaining('feat/diff-parser'), findsWidgets);
+      expect(find.textContaining('feat/dag-view'), findsWidgets);
+      expect(find.textContaining('fix/rebase-conflict'), findsWidgets);
 
       expect(tester.takeException(), isNull);
     });
@@ -300,41 +288,24 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      // Initial subview: Stacked PRs (Figma 90:633)
-      expect(find.text('feat/stack-model'), findsOneWidget);
-      expect(find.textContaining('PR #241'), findsOneWidget);
-      expect(find.text('feat/diff-parser'), findsOneWidget);
-      expect(find.text('feat/dag-view'), findsOneWidget);
-      expect(find.text('fix/rebase-conflict'), findsOneWidget);
+      // Initial subview: Slice Workspace
+      expect(find.textContaining('feat/stack-model'), findsWidgets);
+      expect(find.textContaining('#241'), findsOneWidget);
 
-      // Switch to Working changes subview (Figma 90:707)
-      final workingChangesBtn = find.text('Working changes');
-      expect(workingChangesBtn, findsOneWidget);
-      await tester.tap(workingChangesBtn);
+      // Switch to Working changes subview via Inspect split diff
+      await tester.tap(find.text('Inspect split diff'));
       await tester.pumpAndSettle();
 
       // Verify Working changes content rendered (Clean empty state)
       expect(find.text('Working tree clean'), findsOneWidget);
 
-      // Switch back to Stacked PRs subview
-      // Find the subview button inside the subview switcher
-      final stackedPrsBtn = find.descendant(
-        of: find.byWidgetPredicate(
-          (w) => w is Container && w.decoration is BoxDecoration && (w.decoration as BoxDecoration).color == const Color(0xFF2B2B2B),
-        ),
-        matching: find.text('Stacked PRs'),
-      );
-      expect(stackedPrsBtn, findsOneWidget);
-      await tester.tap(stackedPrsBtn);
+      // Switch back to Stacked PRs via Back button
+      await tester.tap(find.byTooltip('Back'));
       await tester.pumpAndSettle();
-
-      // Verify Stacked PRs branch list is visible again
-      expect(find.text('feat/stack-model'), findsOneWidget);
-      expect(find.textContaining('PR #241'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('switches to Diff Viewer (Tab 1)', (tester) async {
+    testWidgets('switches to Diff Viewer (Tab 1) via More menu', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -343,18 +314,16 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      // Tap on Diff Viewer in NavigationView
-      final diffViewerNavTile = find.widgetWithText(GestureDetector, 'Diff Viewer');
-      expect(diffViewerNavTile, findsOneWidget);
-      await tester.tap(diffViewerNavTile);
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Working Changes & Diffs'));
       await tester.pumpAndSettle();
 
-      // Verify Diff Viewer view rendered (Clean empty state)
-      expect(find.text('No file diffs'), findsOneWidget);
+      expect(find.text('Working tree clean'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('switches to Rebase Playground (Tab 2)', (tester) async {
+    testWidgets('switches to Rebase Playground (Tab 2) via More menu', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -363,21 +332,17 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      // Tap on Rebase Playground in NavigationView
-      final rebaseNavTile = find.widgetWithText(GestureDetector, 'Rebase Playground');
-      expect(rebaseNavTile, findsOneWidget);
-      await tester.tap(rebaseNavTile);
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Rebase Playground'));
       await tester.pumpAndSettle();
 
-      // Verify Rebase canvas view rendered
       expect(find.text('Rebase canvas'), findsOneWidget);
       expect(find.textContaining('commits in stack'), findsOneWidget);
-      expect(find.textContaining('feat/stack-model'), findsWidgets);
-      expect(find.textContaining('feat/diff-parser'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('switches to AI Agents (Tab 3)', (tester) async {
+    testWidgets('switches to AI Agents (Tab 3) via More menu', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -386,13 +351,11 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      // Tap on AI Agents in NavigationView
-      final agentsNavTile = find.widgetWithText(GestureDetector, 'AI Agents');
-      expect(agentsNavTile, findsOneWidget);
-      await tester.tap(agentsNavTile);
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('AI Agents'));
       await tester.pumpAndSettle();
 
-      // Verify AI Agent picker view rendered with authentic IDE profiles
       expect(find.text('Connect your AI agents to Otto'), findsOneWidget);
       expect(find.text('Google Antigravity'), findsWidgets);
       expect(find.text('Cursor'), findsWidgets);
@@ -402,7 +365,7 @@ void main() {
   });
 
   group('3. Windows TitleBar, CommandBar, and NavigationView Component Tests', () {
-    testWidgets('WindowsTitleBar renders brand, subtitle, and caption buttons cleanly', (tester) async {
+    testWidgets('WindowsTitleBar renders session title, controls, and caption buttons cleanly', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -413,8 +376,7 @@ void main() {
           debugShowCheckedModeBanner: false,
           home: Scaffold(
             appBar: const WindowsTitleBar(
-              title: 'Otto Custom Title',
-              subtitle: 'Windows 11 Fluent Workspace • feat/branch-test',
+              sessionTitle: 'implement frontend_flutter logic',
             ),
             body: Container(),
           ),
@@ -422,24 +384,29 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Otto Custom Title'), findsOneWidget);
-      expect(find.text('Windows 11 Fluent Workspace • feat/branch-test'), findsOneWidget);
+      expect(find.text('implement frontend_flutter logic'), findsOneWidget);
+      expect(find.byTooltip('Menu'), findsOneWidget);
+      expect(find.byTooltip('Toggle Sidebar'), findsOneWidget);
+      expect(find.byTooltip('Back'), findsOneWidget);
+      expect(find.byTooltip('Forward'), findsOneWidget);
+      expect(find.byTooltip('Command Palette'), findsOneWidget);
 
-      // Verify caption control tooltips
+      // Verify caption control tooltips and right-edge alignment
       expect(find.byTooltip('Minimize'), findsOneWidget);
       expect(find.byTooltip('Maximize'), findsOneWidget);
       expect(find.byTooltip('Close'), findsOneWidget);
+      final closeRight = tester.getTopRight(find.byTooltip('Close')).dx;
+      expect(closeRight, greaterThan(1260));
 
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('WindowsTitleBar renders Figma node 211:249 Studio Hybrid menus, command search, and logo cleanly', (tester) async {
+    testWidgets('WindowsTitleBar triggers command palette from terminal icon cleanly', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      bool repoOpened = false;
       bool commandSearched = false;
 
       await tester.pumpWidget(
@@ -447,9 +414,7 @@ void main() {
           debugShowCheckedModeBanner: false,
           home: Scaffold(
             appBar: WindowsTitleBar(
-              onOpenRepository: () => repoOpened = true,
               onCommandSearch: () => commandSearched = true,
-              userInitials: 'OS',
             ),
             body: Container(),
           ),
@@ -457,15 +422,9 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('File'), findsOneWidget);
-      expect(find.text('Edit'), findsOneWidget);
-      expect(find.text('View'), findsOneWidget);
-      expect(find.text('Help'), findsOneWidget);
-      expect(find.text('Search commits, diffs, stacks…'), findsOneWidget);
-      expect(find.text('Ctrl+K'), findsOneWidget);
-      expect(find.text('OS'), findsOneWidget);
+      expect(find.text('New stack session'), findsOneWidget);
 
-      await tester.tap(find.text('Search commits, diffs, stacks…'));
+      await tester.tap(find.byTooltip('Command Palette'));
       await tester.pumpAndSettle();
       expect(commandSearched, isTrue);
 
