@@ -251,14 +251,43 @@ export default function App() {
     timestamp: string;
   } | null>(null);
 
-  const [clerkUser, setClerkUser] = useState<ClerkUserProfile | null>(() => {
+  const [clerkUser, setClerkUser] = useState<ClerkUserProfile | null>(null);
+  const [authChecking, setAuthChecking] = useState<boolean>(true);
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [tokenInput, setTokenInput] = useState<string>('');
+  const [showTokenEntry, setShowTokenEntry] = useState<boolean>(false);
+
+  const verifyActiveSession = async () => {
     try {
-      const cached = localStorage.getItem('otto_clerk_user_session');
-      return cached ? JSON.parse(cached) : DEFAULT_CLERK_USER;
-    } catch {
-      return DEFAULT_CLERK_USER;
-    }
-  });
+      const res = await fetch('/auth/session', { credentials: 'same-origin' });
+      if (res.ok) {
+        const data = await res.json();
+        if (data?.ok && data?.authenticated && data?.session?.email) {
+          const s = data.session;
+          const profile: ClerkUserProfile = {
+            id: s.userId || s.email,
+            fullName: s.fullName || s.email.split('@')[0],
+            email: s.email,
+            avatarUrl: s.avatarUrl || '',
+            role: 'Developer',
+            organization: 'Otto Workspace',
+            sessionToken: s.sessionToken,
+            tokenExpires: s.expiresAt,
+            authProvider: s.provider || 'clerk',
+          };
+          setClerkUser(profile);
+          setAuthError(null);
+          return profile;
+        }
+      }
+    } catch {}
+    setClerkUser(null);
+    return null;
+  };
+
+  useEffect(() => {
+    verifyActiveSession().finally(() => setAuthChecking(false));
+  }, []);
   const [installModalOpen, setInstallModalOpen] = useState(false);
   const [installModalTab, setInstallModalTab] = useState<'desktop' | 'ide' | 'daemon'>('ide');
 
@@ -309,24 +338,72 @@ export default function App() {
     );
   };
 
-  const handleClerkSignIn = (profile?: ClerkUserProfile) => {
-    const target = profile || DEFAULT_CLERK_USER;
-    setClerkUser(target);
+  const handleOAuthLogin = async (provider: 'google' | 'github' | 'clerk' = 'google') => {
+    setAuthError(null);
     try {
-      localStorage.setItem('otto_clerk_user_session', JSON.stringify(target));
-    } catch {}
-
-    if (target.authProvider === 'google' || target.email === GOOGLE_USER_PROFILE.email) {
-      handleConnectAntigravity(target);
-    } else {
-      showTransientNotice(
-        'Signed in with Clerk (Alex Vance · Staff Engineer). RS256 JWT session token synced for IDE extension.'
-      );
+      const res = await fetch(`/auth/login?provider=${encodeURIComponent(provider)}&format=json`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.url) {
+        const msg = data?.error || 'OAuth is not configured on the Otto daemon.';
+        setAuthError(msg);
+        showTransientNotice(msg);
+        return;
+      }
+      window.open(data.url, '_blank', 'noopener,noreferrer');
+      const deadline = Date.now() + 90_000;
+      const poll = window.setInterval(async () => {
+        const authed = await verifyActiveSession();
+        if (authed || Date.now() > deadline) {
+          window.clearInterval(poll);
+          if (authed) {
+            showTransientNotice(`Authenticated as ${authed.email}. AI agents synced.`);
+          }
+        }
+      }, 1500);
+    } catch (err) {
+      const msg = 'Unable to reach Otto daemon for authentication.';
+      setAuthError(msg);
+      showTransientNotice(msg);
     }
   };
 
+  const handleVerifyToken = async (tokenValue: string) => {
+    const trimmed = tokenValue.trim();
+    if (!trimmed) {
+      setAuthError('Please enter a valid Clerk session token, JWT, or ticket.');
+      return;
+    }
+    setAuthError(null);
+    const payload = trimmed.startsWith('sess_')
+      ? { sessionId: trimmed }
+      : trimmed.includes('.')
+      ? { token: trimmed }
+      : { ticket: trimmed };
+    try {
+      const res = await fetch('/auth/clerk-verify', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.ok || !data?.session) {
+        setAuthError(data?.error || 'Clerk token verification failed.');
+        return;
+      }
+      await verifyActiveSession();
+      setTokenInput('');
+      showTransientNotice(`Authenticated as ${data.session.email}.`);
+    } catch {
+      setAuthError('Unable to reach /auth/clerk-verify.');
+    }
+  };
+
+  const handleClerkSignIn = () => {
+    void handleOAuthLogin('clerk');
+  };
+
   const handleGoogleSignIn = () => {
-    handleClerkSignIn(GOOGLE_USER_PROFILE);
+    void handleOAuthLogin('google');
   };
 
   const handleTestAntigravityConnection = async () => {
@@ -353,7 +430,10 @@ export default function App() {
     }
   };
 
-  const handleClerkSignOut = () => {
+  const handleClerkSignOut = async () => {
+    try {
+      await fetch('/auth/signout', { method: 'POST' });
+    } catch {}
     setClerkUser(null);
     try {
       localStorage.removeItem('otto_clerk_user_session');
@@ -946,6 +1026,84 @@ export default function App() {
     routePath === '/app' || routePath.startsWith('/app/');
 
   if (isDesktopAppRoute) {
+    if (authChecking) {
+      return (
+        <div className="min-h-screen bg-[#0B0E14] text-zinc-200 flex items-center justify-center">
+          <div className="text-center space-y-3">
+            <div className="w-8 h-8 border-2 border-[#60CDFF] border-t-transparent rounded-full animate-spin mx-auto" />
+            <p className="text-xs text-zinc-400">Verifying Otto session...</p>
+          </div>
+        </div>
+      );
+    }
+
+    if (!clerkUser) {
+      return (
+        <div className="min-h-screen bg-[#0B0E14] text-zinc-100 flex items-center justify-center p-6">
+          <div className="w-full max-w-md rounded-2xl bg-[#111622] border border-zinc-800 p-8 shadow-2xl space-y-6">
+            <div className="text-center space-y-1.5">
+              <h1 className="text-xl font-bold tracking-tight">Welcome to Otto</h1>
+              <p className="text-xs text-zinc-400">
+                Authenticate with Clerk to access your workspace and email-linked AI agents.
+              </p>
+            </div>
+
+            {authError && (
+              <div className="rounded-lg bg-rose-500/10 border border-rose-500/30 px-3 py-2.5 text-xs text-rose-300">
+                {authError}
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <button
+                type="button"
+                onClick={() => void handleOAuthLogin('google')}
+                className="w-full py-2.5 px-4 rounded-lg bg-[#4285F4] hover:bg-[#3574E2] text-white text-sm font-semibold transition cursor-pointer"
+              >
+                Sign in with Google
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleOAuthLogin('github')}
+                className="w-full py-2.5 px-4 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-zinc-100 text-sm font-medium transition cursor-pointer"
+              >
+                Sign in with GitHub
+              </button>
+            </div>
+
+            <div className="pt-2 border-t border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setShowTokenEntry(!showTokenEntry)}
+                className="text-xs text-zinc-400 hover:text-zinc-200 underline cursor-pointer"
+              >
+                {showTokenEntry ? 'Hide token verification' : 'Or verify with Clerk session token'}
+              </button>
+
+              {showTokenEntry && (
+                <div className="mt-3 space-y-2.5">
+                  <input
+                    type="password"
+                    value={tokenInput}
+                    onChange={(e) => setTokenInput(e.target.value)}
+                    placeholder="sess_... or eyJhbG..."
+                    className="w-full px-3 py-2 rounded-lg bg-zinc-950 border border-zinc-700 text-xs text-zinc-100 focus:outline-none focus:border-indigo-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => void handleVerifyToken(tokenInput)}
+                    className="w-full py-2 px-4 rounded-lg bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-semibold transition cursor-pointer"
+                  >
+                    Verify &amp; Enter Workbench
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
     return (
       <OttoDesktopAppView
         ideProfiles={workspace.ideProfiles}

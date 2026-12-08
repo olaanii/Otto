@@ -70,7 +70,7 @@ export interface ClerkUserPillProps {
 }
 
 export const ClerkUserPill: React.FC<ClerkUserPillProps> = ({
-  user = DEFAULT_CLERK_USER,
+  user = null,
   onSignIn,
   onGoogleSignIn,
   onSignOut,
