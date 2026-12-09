@@ -130,4 +130,9 @@ class ApiEndpoints {
   static const String llmRefineStack = refineStack;
   static const String llmProviders = providers;
   static const String llmStreamGenerate = '/api/llm/generate-stream';
+
+  // Auto-update endpoints
+  static const String updatesStatus = '/api/updates/status';
+  static const String updatesCheck = '/api/updates/check';
+  static const String updatesApply = '/api/updates/apply';
 }

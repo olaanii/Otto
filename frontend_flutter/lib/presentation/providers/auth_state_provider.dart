@@ -80,8 +80,10 @@ class AuthNotifier extends StateNotifier<AuthState> {
     checkActiveSession();
   }
 
-  Future<void> checkActiveSession() async {
-    state = state.copyWith(status: AuthStatus.authenticating);
+  Future<void> checkActiveSession({bool silent = false}) async {
+    if (!silent) {
+      state = state.copyWith(status: AuthStatus.authenticating);
+    }
     try {
       final session = await _authRepository.getCurrentSession();
       if (session != null && !session.isExpired) {
@@ -89,14 +91,16 @@ class AuthNotifier extends StateNotifier<AuthState> {
           status: AuthStatus.authenticated,
           session: session,
         );
-      } else {
+      } else if (!silent) {
         state = state.copyWith(status: AuthStatus.unauthenticated);
       }
     } catch (e) {
-      state = state.copyWith(
-        status: AuthStatus.unauthenticated,
-        errorMessage: e.toString(),
-      );
+      if (!silent) {
+        state = state.copyWith(
+          status: AuthStatus.unauthenticated,
+          errorMessage: e.toString(),
+        );
+      }
     }
   }
 

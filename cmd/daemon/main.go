@@ -206,6 +206,7 @@ type DaemonServer struct {
 	clerkMiddleware *auth.ClerkMiddleware
 	listenPort      int
 	linkedAgents    []AgentAccountBinding
+	updater         *UpdateManager
 }
 
 func hiddenCmd(name string, args ...string) *exec.Cmd {
@@ -716,6 +717,9 @@ func NewDaemonServerWithPaths(stateFile, secretsFile string) *DaemonServer {
 		},
 	}
 	s.loadOrInitState()
+	s.updater = NewUpdateManager(func(snap UpdateStatus) {
+		s.broadcastEvent("update_ready", snap)
+	})
 	return s
 }
 
@@ -1343,15 +1347,12 @@ func (s *DaemonServer) applyConnectedUserLocked(email, name, provider, avatar st
 
 // --- Clerk & RFC 8252 PKCE OAuth helpers ---
 
-func resolveClerkAuthorizeURL() string {
-	if explicit := strings.TrimSpace(os.Getenv("CLERK_OAUTH_AUTHORIZE_URL")); explicit != "" {
-		return explicit
-	}
+func resolveClerkFrontendHost() string {
 	if fapi := strings.TrimSpace(os.Getenv("CLERK_FRONTEND_API")); fapi != "" {
 		host := strings.TrimPrefix(strings.TrimPrefix(fapi, "https://"), "http://")
 		host = strings.TrimRight(host, "/")
 		if host != "" {
-			return "https://" + host + "/oauth/authorize"
+			return host
 		}
 	}
 	if pk := strings.TrimSpace(os.Getenv("CLERK_PUBLISHABLE_KEY")); pk != "" {
@@ -1370,10 +1371,20 @@ func resolveClerkAuthorizeURL() string {
 			if err == nil {
 				host := strings.TrimRight(strings.TrimSpace(string(decoded)), "$/")
 				if host != "" && strings.Contains(host, ".") && !strings.ContainsAny(host, " \t\r\n") {
-					return "https://" + host + "/oauth/authorize"
+					return host
 				}
 			}
 		}
+	}
+	return ""
+}
+
+func resolveClerkAuthorizeURL() string {
+	if explicit := strings.TrimSpace(os.Getenv("CLERK_OAUTH_AUTHORIZE_URL")); explicit != "" {
+		return explicit
+	}
+	if host := resolveClerkFrontendHost(); host != "" {
+		return "https://" + host + "/oauth/authorize"
 	}
 	return ""
 }
@@ -1389,11 +1400,20 @@ func resolveClerkTokenURL() string {
 	if tokURL := strings.TrimSpace(os.Getenv("CLERK_OAUTH_TOKEN_URL")); tokURL != "" {
 		return tokURL
 	}
+	if host := resolveClerkFrontendHost(); host != "" {
+		return "https://" + host + "/oauth/token"
+	}
 	return resolveClerkAPIBaseURL() + "/v1/oauth/token"
 }
 
 func resolveClerkUserInfoURL() string {
-	return strings.TrimSpace(os.Getenv("CLERK_OAUTH_USERINFO_URL"))
+	if uiURL := strings.TrimSpace(os.Getenv("CLERK_OAUTH_USERINFO_URL")); uiURL != "" {
+		return uiURL
+	}
+	if host := resolveClerkFrontendHost(); host != "" {
+		return "https://" + host + "/oauth/userinfo"
+	}
+	return ""
 }
 
 func generatePKCEVerifier() (string, error) {
@@ -1549,13 +1569,19 @@ func (s *DaemonServer) exchangeOAuthCode(
 	if clientID := strings.TrimSpace(os.Getenv("CLERK_OAUTH_CLIENT_ID")); clientID != "" {
 		form.Set("client_id", clientID)
 	}
+	if clientSecret := strings.TrimSpace(os.Getenv("CLERK_OAUTH_CLIENT_SECRET")); clientSecret != "" {
+		form.Set("client_secret", clientSecret)
+	}
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, resolveClerkTokenURL(), strings.NewReader(form.Encode()))
+	tokenURL := resolveClerkTokenURL()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenURL, strings.NewReader(form.Encode()))
 	if err != nil {
 		return "", "", "", "", err
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	req.Header.Set("Authorization", "Bearer "+secretKey)
+	if strings.Contains(tokenURL, "api.clerk.com") || strings.Contains(tokenURL, "/v1/oauth/token") {
+		req.Header.Set("Authorization", "Bearer "+secretKey)
+	}
 
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
@@ -2041,10 +2067,11 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 	// Health checks
 	healthHandler := s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		writeJSONResponse(w, http.StatusOK, map[string]any{
-			"ok":        true,
-			"status":    "healthy",
-			"service":   "otto-daemon",
-			"timestamp": time.Now().UTC().Format(time.RFC3339),
+			"ok":         true,
+			"status":     "healthy",
+			"service":    "otto-daemon",
+			"appVersion": appVersion,
+			"timestamp":  time.Now().UTC().Format(time.RFC3339),
 		})
 	})
 	mux.HandleFunc("/api/health", healthHandler)
@@ -2242,6 +2269,9 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		}
 		q := parsedAuth.Query()
 		q.Set("response_type", "code")
+		if scopes := strings.TrimSpace(os.Getenv("CLERK_OAUTH_SCOPES")); scopes != "" {
+			q.Set("scope", scopes)
+		}
 		q.Set("state", state)
 		q.Set("code_challenge", challenge)
 		q.Set("code_challenge_method", "S256")
@@ -2290,7 +2320,12 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 
 		q := r.URL.Query()
 		if oauthErr := strings.TrimSpace(q.Get("error")); oauthErr != "" {
-			writeJSONError(w, http.StatusBadRequest, "OAuth authorization failed: "+oauthErr)
+			errDesc := strings.TrimSpace(q.Get("error_description"))
+			msg := "OAuth authorization failed: " + oauthErr
+			if errDesc != "" {
+				msg += " (" + errDesc + ")"
+			}
+			writeJSONError(w, http.StatusBadRequest, msg)
 			return
 		}
 
@@ -2881,6 +2916,41 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 	// POST /api/ai/refine-stack
 	mux.HandleFunc("/api/ai/refine-stack", s.wrapHandler(true, true, s.handleAIRefineStack))
 
+	// Auto-update endpoints
+	mux.HandleFunc("/api/updates/status", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, s.updater.Status())
+	}))
+
+	mux.HandleFunc("/api/updates/check", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		snap, err := s.updater.CheckAndDownload(r.Context())
+		if err != nil {
+			writeJSONResponse(w, http.StatusOK, snap)
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, snap)
+	}))
+
+	mux.HandleFunc("/api/updates/apply", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		snap, err := s.updater.ApplyUpdate()
+		if err != nil {
+			writeJSONError(w, http.StatusConflict, err.Error())
+			return
+		}
+		writeJSONResponse(w, http.StatusAccepted, snap)
+	}))
+
 	// SSE /api/events
 	mux.HandleFunc("/api/events", s.wrapHandler(false, false, func(w http.ResponseWriter, r *http.Request) {
 		flusher, ok := w.(http.Flusher)
@@ -3045,7 +3115,7 @@ func loadDotEnvFiles() {
 	candidates := make([]string, 0, 10)
 	if cwd, err := os.Getwd(); err == nil && cwd != "" {
 		dir := cwd
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 10; i++ {
 			candidates = append(candidates, filepath.Join(dir, ".env"))
 			parent := filepath.Dir(dir)
 			if parent == dir {
@@ -3056,7 +3126,7 @@ func loadDotEnvFiles() {
 	}
 	if exe, err := os.Executable(); err == nil && exe != "" {
 		dir := filepath.Dir(exe)
-		for i := 0; i < 6; i++ {
+		for i := 0; i < 10; i++ {
 			candidates = append(candidates, filepath.Join(dir, ".env"))
 			parent := filepath.Dir(dir)
 			if parent == dir {
@@ -3083,7 +3153,36 @@ func loadDotEnvFiles() {
 	}
 }
 
-func main() {
+// DaemonRuntime holds the running HTTP server, lockfile, and background context.
+type DaemonRuntime struct {
+	server     *DaemonServer
+	httpServer *http.Server
+	lockPath   string
+	cancel     context.CancelFunc
+	errCh      chan error
+}
+
+// Shutdown gracefully stops the HTTP server, background updater, and removes the lockfile.
+func (rt *DaemonRuntime) Shutdown() {
+	if rt == nil {
+		return
+	}
+	if rt.cancel != nil {
+		rt.cancel()
+	}
+	if rt.httpServer != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if sErr := rt.httpServer.Shutdown(ctx); sErr != nil {
+			log.Printf("HTTP shutdown warning: %v", sErr)
+		}
+	}
+	if rt.lockPath != "" {
+		_ = RemoveLockfile(rt.lockPath)
+	}
+}
+
+func startDaemonRuntime() (*DaemonRuntime, error) {
 	loadDotEnvFiles()
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
@@ -3099,7 +3198,7 @@ func main() {
 	server.SetPort(portNum)
 	nonce, err := generateRandomToken(32)
 	if err != nil {
-		log.Fatalf("Failed to generate daemon nonce: %v", err)
+		return nil, fmt.Errorf("failed to generate daemon nonce: %w", err)
 	}
 	server.SetNonce(nonce)
 
@@ -3107,9 +3206,6 @@ func main() {
 	if _, lErr := WriteLockfile(lockPath, portNum, nonce); lErr != nil {
 		log.Printf("Warning: failed to write daemon lockfile %s: %v", lockPath, lErr)
 	}
-	defer func() {
-		_ = RemoveLockfile(lockPath)
-	}()
 
 	mux := server.SetupRouter()
 	listenAddr := net.JoinHostPort("127.0.0.1", port)
@@ -3120,6 +3216,9 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+	server.updater.StartBackgroundLoop(ctx)
+
 	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("Otto Native Go Daemon listening on http://%s\n", listenAddr)
@@ -3129,22 +3228,33 @@ func main() {
 		close(errCh)
 	}()
 
+	return &DaemonRuntime{
+		server:     server,
+		httpServer: httpServer,
+		lockPath:   lockPath,
+		cancel:     cancel,
+		errCh:      errCh,
+	}, nil
+}
+
+func main() {
+	rt, err := startDaemonRuntime()
+	if err != nil {
+		log.Fatalf("%v", err)
+	}
+	defer rt.Shutdown()
+
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, os.Interrupt, syscall.SIGTERM)
 
 	select {
-	case srvErr := <-errCh:
+	case srvErr := <-rt.errCh:
 		if srvErr != nil {
-			_ = RemoveLockfile(lockPath)
+			rt.Shutdown()
 			log.Fatalf("Server stopped: %v", srvErr)
 		}
 	case sig := <-quit:
 		log.Printf("Received signal (%s), shutting down Otto daemon...", sig)
-		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if sErr := httpServer.Shutdown(ctx); sErr != nil {
-			log.Printf("HTTP shutdown warning: %v", sErr)
-		}
-		_ = RemoveLockfile(lockPath)
+		rt.Shutdown()
 	}
 }

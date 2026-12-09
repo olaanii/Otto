@@ -39,4 +39,18 @@ void main() {
       }
     });
   });
+
+  group('validateOAuthUrl', () {
+    test('accepts standard multi-parameter OAuth URLs with &', () {
+      const oauthUrl =
+          'https://tough-escargot-7465.clerk.accounts.dev/oauth/authorize?client_id=abc&code_challenge=xyz&response_type=code&scope=openid+profile+email&state=123';
+      expect(validateOAuthUrl(oauthUrl)?.toString(), oauthUrl);
+    });
+
+    test('rejects non-http schemes and quotes/control chars', () {
+      expect(validateOAuthUrl('javascript:alert(1)'), isNull);
+      expect(validateOAuthUrl('https://example.com/?a=1\ncalc'), isNull);
+      expect(validateOAuthUrl('https://example.com/?a="1"'), isNull);
+    });
+  });
 }

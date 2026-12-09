@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -512,5 +513,44 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	// Ensure git rebase was aborted cleanly (no lingering REBASE_HEAD)
 	if _, statErr := os.Stat(filepath.Join(repoDir, ".git", "REBASE_HEAD")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected REBASE_HEAD to be cleaned up by RebaseAbort")
+	}
+}
+
+func TestCommitMessageDiffContextPreservation(t *testing.T) {
+	in := incomingDiffHunk{
+		DiffHunk: DiffHunk{
+			FilePath: "internal/auth/token_refresh.go",
+		},
+		Header: "@@ -12,4 +12,7 @@ func RefreshToken(ctx context.Context) error",
+		Lines: []incomingDiffLine{
+			{Type: "deletion", Content: "return errExpired"},
+			{Type: "addition", Content: "if err := retryRefresh(ctx); err != nil {"},
+			{Type: "addition", Content: "    return fmt.Errorf(\"refresh failed: %w\", err)"},
+			{Type: "addition", Content: "}"},
+		},
+	}
+
+	norm := normalizeIncomingHunk(in)
+	if norm.Additions != 3 || norm.Deletions != 1 {
+		t.Fatalf("expected +3/-1 counts, got +%d/-%d", norm.Additions, norm.Deletions)
+	}
+	if !strings.Contains(norm.DiffSnippet, "+if err := retryRefresh(ctx); err != nil {") {
+		t.Fatalf("expected DiffSnippet to retain added diff lines, got %q", norm.DiffSnippet)
+	}
+	if norm.Intent != "fix" {
+		t.Fatalf("expected inferred intent 'fix' from error handling lines, got %q", norm.Intent)
+	}
+
+	promptCtx := buildCommitPromptContext(context.Background(), []DiffHunk{norm}, "")
+	if !strings.Contains(promptCtx, "retryRefresh(ctx)") || !strings.Contains(promptCtx, "-return errExpired") {
+		t.Fatalf("expected prompt context to include full diff lines, got %q", promptCtx)
+	}
+
+	_, _, summary, _, bullets := deterministicCommitMessageFromHunks([]DiffHunk{norm})
+	if strings.HasPrefix(summary, "update ") {
+		t.Fatalf("expected symbol-aware deterministic summary instead of generic update, got %q", summary)
+	}
+	if len(bullets) == 0 {
+		t.Fatalf("expected non-empty rationale bullets")
 	}
 }

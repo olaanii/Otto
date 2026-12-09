@@ -40,7 +40,7 @@ class _TestAuthNotifier extends AuthNotifier {
   }
 
   @override
-  Future<void> checkActiveSession() async {
+  Future<void> checkActiveSession({bool silent = false}) async {
     // Keep deterministic state in widget test
   }
 }

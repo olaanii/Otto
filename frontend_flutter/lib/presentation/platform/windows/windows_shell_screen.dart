@@ -21,6 +21,7 @@ import '../../screens/settings_dialog.dart';
 import 'windows_agent_card.dart';
 import 'windows_content_dialog.dart';
 import 'windows_fluent_theme.dart';
+import 'restart_to_update_button.dart';
 import 'windows_launcher_composer.dart';
 import 'windows_session_launcher.dart';
 import 'windows_session_sidebar.dart';
@@ -697,6 +698,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   // 1. Unified Titlebar (Figma 254:181 / 254:310)
                   WindowsTitleBar(
                     title: 'Otto',
+                    customActions: const [RestartToUpdateButton()],
                     isSessionLauncher: _isSessionLauncher,
                     onModeChanged: (v) => setState(() {
                       _isSessionLauncher = v;

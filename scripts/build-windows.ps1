@@ -14,6 +14,14 @@ if ([string]::IsNullOrWhiteSpace($env:PUB_CACHE)) { $env:PUB_CACHE = "D:\pub-cac
 if (-not (Get-Command go -ErrorAction SilentlyContinue) -and (Test-Path "D:\Programs\Go\bin\go.exe")) {
     $env:PATH = "D:\Programs\Go\bin;$env:PATH"
 }
+if (-not (Get-Command gcc -ErrorAction SilentlyContinue)) {
+    foreach ($gccDir in @("D:\Programs\mingw64\mingw64\bin", "D:\Programs\mingw64\bin", "C:\msys64\mingw64\bin", "C:\mingw64\bin")) {
+        if (Test-Path (Join-Path $gccDir "gcc.exe")) {
+            $env:PATH = "$gccDir;$env:PATH"
+            break
+        }
+    }
+}
 
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -168,7 +176,7 @@ $readmeAsset
 
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $BuildWindowsDir = Join-Path $RepoRoot "build\windows"
-$DaemonExePath = Join-Path $BuildWindowsDir "Otto.exe"
+$DaemonDllPath = Join-Path $BuildWindowsDir "otto_daemon.dll"
 $VsixPath = Join-Path $BuildWindowsDir "otto-ide-extension.vsix"
 $PortableZipPath = Join-Path $BuildWindowsDir "Otto-Windows-Portable.zip"
 $DaemonDistDir = Join-Path $RepoRoot "cmd\daemon\dist"
@@ -176,6 +184,17 @@ $RootDistDir = Join-Path $RepoRoot "dist"
 $IdeExtensionDir = Join-Path $RepoRoot "ide_extension"
 $FlutterDir = Join-Path $RepoRoot "frontend_flutter"
 $FlutterReleaseDir = Join-Path $FlutterDir "build\windows\x64\runner\Release"
+$PubspecPath = Join-Path $FlutterDir "pubspec.yaml"
+
+$AppVersion = "1.0.0"
+if (Test-Path $PubspecPath) {
+    $verLine = Select-String -Path $PubspecPath -Pattern '^\s*version:\s*([^\s+#]+)' | Select-Object -First 1
+    if ($verLine) {
+        $AppVersion = ($verLine.Matches[0].Groups[1].Value -split '\+')[0].Trim()
+    }
+}
+$InstallerExePath = Join-Path $BuildWindowsDir "Otto-Setup-$AppVersion.exe"
+$LatestManifestPath = Join-Path $BuildWindowsDir "latest.json"
 
 New-Item -ItemType Directory -Force -Path $BuildWindowsDir | Out-Null
 
@@ -206,8 +225,9 @@ try {
     if (-not $SkipTests) {
         Invoke-Step "Go test suite" { go test -tags embed_ui -count=1 ./... }
     }
-    Invoke-Step "Go daemon build (Otto.exe)" {
-        go build -tags embed_ui -ldflags="-H=windowsgui -s -w" -o $DaemonExePath ./cmd/daemon
+    Invoke-Step "Go daemon DLL build (otto_daemon.dll v$AppVersion)" {
+        $env:CGO_ENABLED = "1"
+        go build -tags embed_ui -buildmode=c-shared -ldflags="-s -w -X main.appVersion=$AppVersion" -o $DaemonDllPath ./cmd/daemon
     }
 
     # 3. VS Code / IDE extension compile, test, and OPC .vsix packaging
@@ -243,8 +263,10 @@ try {
         throw "Flutter release output directory '$FlutterReleaseDir' not found."
     }
 
-    Copy-Item -Path $DaemonExePath -Destination (Join-Path $FlutterReleaseDir "Otto.exe") -Force
+    Copy-Item -Path $DaemonDllPath -Destination (Join-Path $FlutterReleaseDir "otto_daemon.dll") -Force
     Copy-Item -Path $VsixPath -Destination (Join-Path $FlutterReleaseDir "otto-ide-extension.vsix") -Force
+    $staleDaemonExe = Join-Path $FlutterReleaseDir "otto-daemon.exe"
+    if (Test-Path $staleDaemonExe) { Remove-Item -Path $staleDaemonExe -Force }
 
     Write-Host "==> Create portable ZIP ($PortableZipPath)" -ForegroundColor Cyan
     if (Test-Path $PortableZipPath) {
@@ -257,11 +279,47 @@ try {
         $false
     )
 
+    $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+    $isccPath = if ($isccCmd) { $isccCmd.Source } else { $null }
+    if (-not $isccPath) {
+        foreach ($candidate in @(
+            "D:\Programs\Inno Setup 6\ISCC.exe",
+            "C:\Program Files (x86)\Inno Setup 6\ISCC.exe",
+            "C:\Program Files\Inno Setup 6\ISCC.exe"
+        )) {
+            if (Test-Path $candidate) {
+                $isccPath = $candidate
+                break
+            }
+        }
+    }
+    if (-not $isccPath) {
+        throw "Inno Setup 6 (ISCC.exe) not found. Install it into D:\Programs\Inno Setup 6 or add ISCC.exe to PATH."
+    }
+
+    $IssPath = Join-Path $RepoRoot "installer\otto-setup.iss"
+    Invoke-Step "Build Inno Setup 6 installer (Otto-Setup-$AppVersion.exe)" {
+        & $isccPath "/DMyAppVersion=$AppVersion" $IssPath
+    }
+
+    $sha256 = (Get-FileHash -Path $InstallerExePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $manifestObj = [ordered]@{
+        version      = $AppVersion
+        fileName     = "Otto-Setup-$AppVersion.exe"
+        installerUrl = "https://github.com/olaanii/Otto/releases/download/v$AppVersion/Otto-Setup-$AppVersion.exe"
+        sha256       = $sha256
+        releasedAt   = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    }
+    $manifestObj | ConvertTo-Json -Depth 3 | Set-Content -Path $LatestManifestPath -Encoding UTF8
+
     Write-Host "Build completed successfully:" -ForegroundColor Green
-    Write-Host "  Daemon:   $DaemonExePath"
-    Write-Host "  VSIX:     $VsixPath"
-    Write-Host "  Release:  $FlutterReleaseDir"
-    Write-Host "  Portable: $PortableZipPath"
+    Write-Host "  Version:   $AppVersion"
+    Write-Host "  DaemonDLL: $DaemonDllPath"
+    Write-Host "  VSIX:      $VsixPath"
+    Write-Host "  Release:   $FlutterReleaseDir"
+    Write-Host "  Portable:  $PortableZipPath"
+    Write-Host "  Installer: $InstallerExePath"
+    Write-Host "  Manifest:  $LatestManifestPath"
 } finally {
     if ($createdDaemonDist -and (Test-Path $DaemonDistDir)) {
         Remove-Item -Path $DaemonDistDir -Recurse -Force -ErrorAction SilentlyContinue

@@ -161,7 +161,7 @@ class FakeAuthNotifier extends StateNotifier<AuthState> implements AuthNotifier 
         );
 
   @override
-  Future<void> checkActiveSession() async {}
+  Future<void> checkActiveSession({bool silent = false}) async {}
 
   @override
   Future<bool> signInWithTicket(String ticket) async => true;

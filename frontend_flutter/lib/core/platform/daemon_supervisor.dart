@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ffi' as ffi;
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -84,8 +85,14 @@ class DaemonLockfile {
   }
 }
 
-/// Supervises the local `Otto.exe` daemon lifecycle, dynamic port/nonce
-/// lockfile discovery, and clean shutdown on desktop platforms.
+typedef _StartOttoDaemonNative = ffi.Int32 Function();
+typedef _StartOttoDaemonDart = int Function();
+typedef _StopOttoDaemonNative = ffi.Void Function();
+typedef _StopOttoDaemonDart = void Function();
+
+/// Supervises the local Otto daemon lifecycle (in-process `otto_daemon.dll`
+/// via `dart:ffi` or fallback external binary), dynamic port/nonce lockfile
+/// discovery, and clean shutdown on desktop platforms.
 class DaemonSupervisor {
   DaemonSupervisor._({
     String? lockfilePathOverride,
@@ -110,12 +117,15 @@ class DaemonSupervisor {
   final String? _logFilePathOverride;
 
   Process? _managedProcess;
+  ffi.DynamicLibrary? _daemonLib;
+  _StopOttoDaemonDart? _stopDaemonFfi;
+  bool _inProcessDaemonActive = false;
   IOSink? _logSink;
   StreamSubscription<List<int>>? _stdoutSub;
   StreamSubscription<List<int>>? _stderrSub;
   Future<bool>? _startupInFlight;
 
-  bool get hasManagedProcess => _managedProcess != null;
+  bool get hasManagedProcess => _managedProcess != null || _inProcessDaemonActive;
   int? get managedPid => _managedProcess?.pid;
 
   bool get isDesktop =>
@@ -336,6 +346,53 @@ class DaemonSupervisor {
     return applied ? lockfile : null;
   }
 
+  /// Locates the first existing `otto_daemon.dll` (or platform shared library) on disk.
+  String? findLibraryPath({String? executablePath, String? workingDirectory}) {
+    if (!Platform.isWindows) return null;
+    const sep = r'\';
+    const libName = 'otto_daemon.dll';
+    final exePath = executablePath ?? Platform.resolvedExecutable;
+    final candidates = <String>[];
+    final seen = <String>{};
+
+    void addPath(String p) {
+      if (p.isEmpty) return;
+      if (seen.add(p.toLowerCase())) {
+        candidates.add(p);
+      }
+    }
+
+    var currentDir = _dirname(exePath, separator: sep);
+    if (currentDir.isNotEmpty) {
+      addPath(_joinPath([currentDir, libName], separator: sep));
+      for (var depth = 0; depth < 7; depth++) {
+        final parent = _dirname(currentDir, separator: sep);
+        if (parent.isEmpty || parent == currentDir) break;
+        currentDir = parent;
+        addPath(_joinPath([currentDir, libName], separator: sep));
+        addPath(_joinPath([currentDir, 'build', 'windows', libName], separator: sep));
+      }
+    }
+
+    var cwd = workingDirectory ?? Directory.current.path;
+    for (var depth = 0; depth < 4 && cwd.isNotEmpty; depth++) {
+      addPath(_joinPath([cwd, libName], separator: sep));
+      addPath(_joinPath([cwd, 'build', 'windows', libName], separator: sep));
+      final parent = _dirname(cwd, separator: sep);
+      if (parent.isEmpty || parent == cwd) break;
+      cwd = parent;
+    }
+
+    for (final candidate in candidates) {
+      try {
+        if (File(candidate).existsSync()) {
+          return candidate;
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
   /// Locates the first existing `Otto.exe` / daemon binary on disk.
   String? findExecutablePath() {
     for (final candidate in candidateExecutablePaths()) {
@@ -419,6 +476,33 @@ class DaemonSupervisor {
       return false;
     }
 
+    // Prefer in-process Go daemon DLL (`otto_daemon.dll`) for single-EXE mode.
+    final dllPath = findLibraryPath();
+    if (dllPath != null) {
+      try {
+        _daemonLib ??= ffi.DynamicLibrary.open(dllPath);
+        final startFn = _daemonLib!
+            .lookupFunction<_StartOttoDaemonNative, _StartOttoDaemonDart>('StartOttoDaemon');
+        _stopDaemonFfi ??= _daemonLib!
+            .lookupFunction<_StopOttoDaemonNative, _StopOttoDaemonDart>('StopOttoDaemon');
+        final rc = startFn();
+        if (rc == 0) {
+          _inProcessDaemonActive = true;
+          final deadline = DateTime.now().add(startupTimeout);
+          while (DateTime.now().isBefore(deadline)) {
+            await refreshEndpointsFromLockfile();
+            if (await isHealthy(timeout: const Duration(milliseconds: 350))) {
+              return true;
+            }
+            await Future<void>.delayed(pollInterval);
+          }
+        }
+      } catch (e) {
+        debugPrint('Failed starting in-process otto_daemon.dll ($dllPath): $e');
+        _inProcessDaemonActive = false;
+      }
+    }
+
     final exePath = findExecutablePath();
     if (exePath == null) {
       debugPrint('Otto daemon binary not found in candidate paths.');
@@ -476,8 +560,17 @@ class DaemonSupervisor {
     return ensureRunning();
   }
 
-  /// Gracefully terminates the managed daemon child process if running.
+  /// Gracefully terminates the managed daemon (in-process DLL or child process).
   Future<void> stopManagedDaemon() async {
+    if (_inProcessDaemonActive) {
+      _inProcessDaemonActive = false;
+      try {
+        _stopDaemonFfi?.call();
+      } catch (e) {
+        debugPrint('Error stopping in-process Otto daemon: $e');
+      }
+    }
+
     final process = _managedProcess;
     _managedProcess = null;
 

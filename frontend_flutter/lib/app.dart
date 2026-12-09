@@ -119,8 +119,7 @@ class _OttoAppState extends ConsumerState<OttoApp> {
     if (authState.isAuthenticated) {
       return _buildNativePlatformShell();
     }
-    if (authState.status == AuthStatus.initial ||
-        (authState.status == AuthStatus.authenticating && authState.session == null)) {
+    if (authState.status == AuthStatus.initial) {
       return const _AuthBootstrapScreen();
     }
     return const ClerkSignInScreen();

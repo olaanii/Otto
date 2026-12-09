@@ -62,7 +62,7 @@ class _FakeAuthNotifier extends StateNotifier<AuthState>
   _FakeAuthNotifier() : super(const AuthState());
 
   @override
-  Future<void> checkActiveSession() async {}
+  Future<void> checkActiveSession({bool silent = false}) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

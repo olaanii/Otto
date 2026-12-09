@@ -62,14 +62,24 @@ class _ClerkSignInScreenState extends ConsumerState<ClerkSignInScreen> {
     }
 
     if (!mounted) return;
+    final launched = await launchOAuthUrl(authUrl);
+    if (!launched) {
+      if (mounted) {
+        setState(() {
+          _isLoading = false;
+          _isWaitingForBrowser = false;
+          _inlineError = 'Unable to open system browser for authentication.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
     setState(() => _isWaitingForBrowser = true);
-
-    await launchExternalUrl(authUrl);
 
     // Poll daemon /auth/session every 1.5s until authenticated
     _authPollTimer?.cancel();
     _authPollTimer = Timer.periodic(const Duration(milliseconds: 1500), (timer) async {
-      await ref.read(authStateProvider.notifier).checkActiveSession();
+      await ref.read(authStateProvider.notifier).checkActiveSession(silent: true);
       if (!mounted) {
         timer.cancel();
         return;
