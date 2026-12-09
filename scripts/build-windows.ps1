@@ -204,7 +204,11 @@ Push-Location $RepoRoot
 try {
     # 1. Root Web UI lint, test, and Vite build
     if (-not (Test-Path (Join-Path $RepoRoot "node_modules"))) {
-        Invoke-Step "Install root Node dependencies" { npm ci }
+        if (Test-Path (Join-Path $RepoRoot "package-lock.json")) {
+            Invoke-Step "Install root Node dependencies (npm ci)" { npm ci }
+        } else {
+            Invoke-Step "Install root Node dependencies (npm install)" { npm install }
+        }
     }
     if (-not $SkipTests) {
         Invoke-Step "Root TypeScript lint" { npm run lint }
@@ -234,7 +238,11 @@ try {
     Push-Location $IdeExtensionDir
     try {
         if (-not (Test-Path (Join-Path $IdeExtensionDir "node_modules"))) {
-            Invoke-Step "Install IDE extension dependencies" { npm ci }
+            if (Test-Path (Join-Path $IdeExtensionDir "package-lock.json")) {
+                Invoke-Step "Install IDE extension dependencies (npm ci)" { npm ci }
+            } else {
+                Invoke-Step "Install IDE extension dependencies (npm install)" { npm install }
+            }
         }
         Invoke-Step "Compile IDE extension" { npm run compile }
         if (-not $SkipTests) {

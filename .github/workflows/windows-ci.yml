@@ -64,15 +64,10 @@ jobs:
 
       - name: Build Inno Setup 6 installer
         run: |
-          Copy-Item -Path build/windows/otto_daemon.dll -Destination frontend_flutter/build/windows/x64/runner/Release/otto_daemon.dll -Force
-          if (-not (Test-Path build/windows/otto-ide-extension.vsix)) {
-            Push-Location ide_extension
-            npx --yes @vscode/vsce package --allow-missing-repository --out ../build/windows/otto-ide-extension.vsix
-            Pop-Location
+          if (-not (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup -y
           }
-          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
-          if (-not (Test-Path $iscc)) { choco install innosetup -y }
-          & $iscc installer/otto-setup.iss
+          .\scripts\build-windows.ps1 -SkipTests
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
