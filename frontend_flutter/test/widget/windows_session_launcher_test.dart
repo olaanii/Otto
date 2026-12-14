@@ -60,13 +60,17 @@ void main() {
             userName: 'olani',
             onNewSession: () {},
             onOpenRules: () {},
-            onOpenSettings: () => openedSettings = true),
+            onOpenSettings: () => openedSettings = true,
+            onMoreAction: (route) {
+              if (route == 'settings') openedSettings = true;
+            }),
       ),
     ));
     expect(find.text('New'), findsOneWidget);
     expect(find.text('Slicing rules'), findsOneWidget);
     expect(find.textContaining('olani'), findsOneWidget);
-    await tester.tap(find.byTooltip('Settings'));
+    await tester.ensureVisible(find.text('Settings'));
+    await tester.tap(find.text('Settings'));
     expect(openedSettings, isTrue);
   });
 
@@ -399,7 +403,8 @@ void main() {
     expect(find.text('New stack session'), findsOneWidget);
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Stacked PRs'));
+    expect(find.text('Rebase Playground'), findsOneWidget);
+    await tester.tap(find.byTooltip('Studio Workspace'));
     await tester.pumpAndSettle();
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsNothing);

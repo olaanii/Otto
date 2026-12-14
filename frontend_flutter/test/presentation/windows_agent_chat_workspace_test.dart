@@ -121,11 +121,10 @@ void main() {
     expect(find.textContaining('Publishing requires a separate review'),
         findsOneWidget);
     await tester.enterText(find.byType(TextField), 'Push this branch');
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Send prompt'));
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(submitted, isNull);
-    expect(find.textContaining('will not push, publish, or merge'),
-        findsOneWidget);
     expect(find.textContaining('will not push, publish, or merge'),
         findsOneWidget);
     expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus,
@@ -135,7 +134,9 @@ void main() {
       find.byType(TextField),
       'Review the updated parser tests',
     );
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Send prompt'));
+    await tester.pumpAndSettle();
     expect(submitted, 'Review the updated parser tests');
     expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus,
         isTrue);
@@ -179,6 +180,7 @@ void main() {
     ));
 
     await tester.enterText(find.byType(TextField), 'Publish the stack');
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Send prompt'));
     await tester.pumpAndSettle();
 
@@ -218,6 +220,7 @@ void main() {
 
     final composer = find.byType(TextField);
     await tester.enterText(composer, 'keep this request');
+    await tester.pumpAndSettle();
     final controller = tester.widget<TextField>(composer).controller!;
     await tester.tap(find.byTooltip('Send prompt'));
     await tester.pumpAndSettle();
