@@ -69,6 +69,8 @@ void main() {
     expect(find.text('New'), findsOneWidget);
     expect(find.text('Slicing rules'), findsOneWidget);
     expect(find.textContaining('olani'), findsOneWidget);
+    await tester.drag(find.byType(ListView), const Offset(0, -180));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Settings'));
     await tester.tap(find.text('Settings'));
     expect(openedSettings, isTrue);
@@ -404,6 +406,8 @@ void main() {
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
     expect(find.text('Rebase Playground'), findsOneWidget);
+    await tester.tapAt(const Offset(1300, 850));
+    await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Studio Workspace'));
     await tester.pumpAndSettle();
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
