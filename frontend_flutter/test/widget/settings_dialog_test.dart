@@ -49,6 +49,12 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
   _FakeWorkspaceNotifier() : super(WorkspaceState());
 
   @override
+  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+
+  @override
+  Future<bool> refreshEditorStatus() async => false;
+
+  @override
   void updateGuardrailPolicy(GuardrailPolicy policy) {
     savedPolicy = policy;
     state = state.copyWith(guardrailPolicy: policy);

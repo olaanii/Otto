@@ -24,6 +24,12 @@ class _Workspace extends StateNotifier<WorkspaceState>
   _Workspace(super.initial);
   int refreshCount = 0;
   @override
+  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+
+  @override
+  Future<bool> refreshEditorStatus() async => false;
+
+  @override
   Future<void> refreshWorkspace() async {
     refreshCount++;
   }
