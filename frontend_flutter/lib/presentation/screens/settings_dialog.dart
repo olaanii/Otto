@@ -1,22 +1,42 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/constants/api_endpoints.dart';
 import '../../domain/models/guardrail_policy.dart';
+import '../../core/platform/daemon_supervisor.dart';
 import '../platform/windows/windows_fluent_theme.dart';
 import '../providers/auth_state_provider.dart';
+import '../providers/app_update_provider.dart';
 import '../providers/llm_selector_provider.dart';
 import '../providers/workspace_provider.dart';
 import '../widgets/settings/ai_models_tab.dart';
-import '../widgets/settings/antigravity_identity_tab.dart';
 import '../widgets/settings/github_settings_tab.dart';
 import '../widgets/settings/guardrails_tab.dart';
-import '../widgets/settings/settings_components.dart';
 import 'clerk_sign_in_screen.dart';
 
 /// Settings & Integrations modal redesigned to match Figma nodes 242:150..242:385.
 class SettingsDialog extends ConsumerStatefulWidget {
-  const SettingsDialog({super.key});
+  const SettingsDialog({
+    super.key,
+    this.initialSection = 0,
+    this.initialTab = 0,
+    this.daemonHealthCheck,
+    this.daemonRestart,
+    this.guardrailSettingsSave,
+  });
+
+  final int initialSection;
+  final int initialTab;
+
+  @visibleForTesting
+  final Future<bool> Function()? daemonHealthCheck;
+
+  @visibleForTesting
+  final Future<bool> Function()? daemonRestart;
+
+  @visibleForTesting
+  final Future<void> Function(GuardrailPolicy policy)? guardrailSettingsSave;
 
   @override
   ConsumerState<SettingsDialog> createState() => _SettingsDialogState();
@@ -24,11 +44,18 @@ class SettingsDialog extends ConsumerStatefulWidget {
 
 class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   int _selectedTab = 0;
+  int _section = 0;
+  bool? _daemonConnected;
+  bool _isCheckingDaemon = false;
+  bool _isRestartingDaemon = false;
 
   // Guardrails
   late double _maxLoc;
   late int _maxFiles;
   late bool _enforceConventional;
+  bool _isSavingGuardrails = false;
+  bool _guardrailsSaved = false;
+  String? _guardrailSaveError;
 
   // GitHub
   final _patController = TextEditingController();
@@ -37,15 +64,11 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   String? _githubError;
   Map<String, dynamic>? _connectedGithubUser;
 
-  // Google Antigravity & Clerk
-  Map<String, dynamic>? _antigravityData;
-  bool _isSyncingAntigravity = false;
-
   // LLM Providers
-  int _llmArchitectureMode = 0; // 0 = Local CLI Subscriptions ($0 Cost), 1 = Bring Your Own Key (BYOK)
+  int _llmArchitectureMode =
+      0; // 0 = Local CLI Subscriptions ($0 Cost), 1 = Bring Your Own Key (BYOK)
   bool _isLoadingLlmProviders = true;
   List<Map<String, dynamic>> _localClis = const [];
-  List<Map<String, dynamic>> _providers = const [];
   final _geminiKeyController = TextEditingController();
   final _anthropicKeyController = TextEditingController();
   final _openaiKeyController = TextEditingController();
@@ -66,14 +89,16 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   @override
   void initState() {
     super.initState();
+    _section = widget.initialSection.clamp(0, 2);
+    _selectedTab = widget.initialTab.clamp(0, _tabs.length - 1);
     final policy = ref.read(workspaceProvider).guardrailPolicy;
     _maxLoc = policy.maxLocPerCommit.toDouble();
     _maxFiles = policy.maxFilesPerCommit;
     _enforceConventional = policy.enforceConventionalCommits;
 
-    _fetchAntigravityStatus();
     _fetchGithubStatus();
     _fetchLlmProviders();
+    _refreshDaemonStatus();
   }
 
   @override
@@ -86,37 +111,6 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     _ollamaUrlController.dispose();
     _ollamaModelController.dispose();
     super.dispose();
-  }
-
-  Future<void> _fetchAntigravityStatus() async {
-    try {
-      final resp = await ref
-          .read(apiClientProvider)
-          .get<Map<String, dynamic>>(ApiEndpoints.antigravityStatus);
-      if (mounted && resp.data?['ok'] == true) {
-        setState(() => _antigravityData = resp.data);
-      }
-    } catch (_) {}
-  }
-
-  Future<void> _syncAntigravitySubscription() async {
-    setState(() => _isSyncingAntigravity = true);
-    try {
-      await _fetchAntigravityStatus();
-      await ref.read(authStateProvider.notifier).checkActiveSession();
-      await ref.read(llmSelectorProvider.notifier).loadProviders();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Google Antigravity subscription synced successfully.'),
-            backgroundColor: Color(0xFF2E7D32),
-            duration: Duration(seconds: 2),
-          ),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isSyncingAntigravity = false);
-    }
   }
 
   Future<void> _fetchGithubStatus() async {
@@ -137,18 +131,17 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   Future<void> _fetchLlmProviders() async {
     try {
       final client = ref.read(apiClientProvider);
-      final resp = await client.get<Map<String, dynamic>>(ApiEndpoints.providers);
+      final resp =
+          await client.get<Map<String, dynamic>>(ApiEndpoints.providers);
       final data = resp.data;
-      if (data != null && (data['ok'] == true || data['localClis'] != null || data['providers'] != null)) {
+      if (data != null &&
+          (data['ok'] == true ||
+              data['localClis'] != null ||
+              data['providers'] != null)) {
         final rawClis = data['localClis'] as List<dynamic>? ?? const [];
-        final rawProviders = data['providers'] as List<dynamic>? ?? const [];
         if (mounted) {
           setState(() {
             _localClis = rawClis
-                .whereType<Map<dynamic, dynamic>>()
-                .map((e) => Map<String, dynamic>.from(e))
-                .toList();
-            _providers = rawProviders
                 .whereType<Map<dynamic, dynamic>>()
                 .map((e) => Map<String, dynamic>.from(e))
                 .toList();
@@ -161,20 +154,6 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     if (mounted) {
       setState(() => _isLoadingLlmProviders = false);
     }
-  }
-
-  Map<String, dynamic>? _findLocalCli(String id) {
-    for (final cli in _localClis) {
-      if (cli['id']?.toString() == id) return cli;
-    }
-    return null;
-  }
-
-  Map<String, dynamic>? _findProvider(String id) {
-    for (final prov in _providers) {
-      if (prov['id']?.toString() == id) return prov;
-    }
-    return null;
   }
 
   Future<void> _connectGithub({required String method}) async {
@@ -299,14 +278,28 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     }
   }
 
-  void _saveGuardrailSettings() {
+  Future<void> _saveGuardrailSettings() async {
+    if (_isSavingGuardrails) return;
     final updatedPolicy = GuardrailPolicy(
       maxLocPerCommit: _maxLoc.toInt(),
       maxFilesPerCommit: _maxFiles,
       enforceConventionalCommits: _enforceConventional,
     );
-    ref.read(workspaceProvider.notifier).updateGuardrailPolicy(updatedPolicy);
-    Navigator.of(context).pop();
+    setState(() {
+      _isSavingGuardrails = true;
+      _guardrailsSaved = false;
+      _guardrailSaveError = null;
+    });
+    try {
+      await widget.guardrailSettingsSave?.call(updatedPolicy);
+      if (!mounted) return;
+      ref.read(workspaceProvider.notifier).updateGuardrailPolicy(updatedPolicy);
+      setState(() => _guardrailsSaved = true);
+    } catch (error) {
+      if (mounted) setState(() => _guardrailSaveError = error.toString());
+    } finally {
+      if (mounted) setState(() => _isSavingGuardrails = false);
+    }
   }
 
   @override
@@ -351,102 +344,148 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
 
   Widget _buildSidebar() {
     return Container(
-      width: MediaQuery.sizeOf(context).width < 700 ? 140 : 260,
-      padding: const EdgeInsets.fromLTRB(12, 12, 13, 12),
+      width: MediaQuery.sizeOf(context).width < 700 ? 172 : 264,
+      padding: const EdgeInsets.fromLTRB(20, 20, 12, 12),
       decoration: const BoxDecoration(
         color: OttoColors.windowBg,
         border: Border(right: BorderSide(color: OttoColors.border, width: 1)),
       ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Expanded(
-                  child: Text(
-                    'Settings & Profile',
-                    style: OttoTypography.inter(
-                      size: 16,
-                      weight: FontWeight.w600,
-                      color: OttoColors.textSecondary,
+      child: SingleChildScrollView(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Settings & Profile',
+                      style: OttoTypography.inter(
+                        size: 16,
+                        weight: FontWeight.w600,
+                        color: OttoColors.textSecondary,
+                      ),
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    overflow: TextOverflow.ellipsis,
                   ),
-                ),
-                Tooltip(
-                  message: 'Close',
-                  child: InkWell(
-                    onTap: () => Navigator.of(context).pop(),
-                    borderRadius: BorderRadius.circular(4),
-                    child: const Padding(
-                      padding: EdgeInsets.all(2),
-                      child: Icon(
-                        Icons.close_rounded,
-                        size: 14,
-                        color: OttoColors.textMuted,
+                  Tooltip(
+                    message: 'Close',
+                    child: InkWell(
+                      onTap: () => Navigator.of(context).pop(),
+                      borderRadius: BorderRadius.circular(4),
+                      child: const Padding(
+                        padding: EdgeInsets.all(2),
+                        child: Icon(
+                          Icons.close_rounded,
+                          size: 14,
+                          color: OttoColors.textMuted,
+                        ),
                       ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 24),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-            child: Text(
-              'Preferences',
-              style: OttoTypography.inter(
-                size: 12,
-                weight: FontWeight.w600,
-                color: OttoColors.textSecondary,
+                ],
               ),
             ),
-          ),
-          for (var i = 0; i < _tabs.length; i++) ...[
-            InkWell(
-              onTap: () => setState(() => _selectedTab = i),
-              borderRadius: BorderRadius.circular(OttoRadii.chip),
-              child: Container(
-                width: 235,
-                padding: EdgeInsets.all(_selectedTab == i ? 9 : 8),
-                decoration: BoxDecoration(
-                  color: _selectedTab == i
-                      ? OttoColors.selectedSlice
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(OttoRadii.chip),
-                  border: _selectedTab == i
-                      ? Border.all(color: OttoColors.border, width: 1)
-                      : null,
-                ),
-                child: Text(
-                  _tabs[i],
-                  style: OttoTypography.inter(
-                    size: 13,
-                    weight:
-                        _selectedTab == i ? FontWeight.w600 : FontWeight.w400,
-                    color: _selectedTab == i
-                        ? OttoColors.textPrimary
-                        : OttoColors.textSecondary,
+            const SizedBox(height: 16),
+            for (var i = 0; i < 3; i++) ...[
+              _settingsSectionRow(
+                title: const ['Preferences', 'Account', 'Local daemon'][i],
+                subtitle: const [
+                  'Appearance and shortcuts',
+                  'Profile and GitHub',
+                  'Status and updates',
+                ][i],
+                selected: _section == i,
+                onTap: () => setState(() => _section = i),
+              ),
+              const SizedBox(height: 10),
+            ],
+            if (_section == 0) ...[
+              const SizedBox(height: 10),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                child: Text('Advanced settings',
+                    style: OttoTypography.inter(
+                        size: 11,
+                        weight: FontWeight.w600,
+                        color: OttoColors.textMuted)),
+              ),
+              for (var i = 0; i < _tabs.length; i++) ...[
+                InkWell(
+                  onTap: () => setState(() => _selectedTab = i),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Container(
+                    width: double.infinity,
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: _selectedTab == i
+                          ? OttoColors.selectedSlice
+                          : Colors.transparent,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Text(_tabs[i],
+                        style: OttoTypography.inter(
+                            size: 12,
+                            weight: _selectedTab == i
+                                ? FontWeight.w600
+                                : FontWeight.w400,
+                            color: _selectedTab == i
+                                ? OttoColors.textPrimary
+                                : OttoColors.textSecondary)),
                   ),
                 ),
-              ),
-            ),
-            if (i < _tabs.length - 1) const SizedBox(height: 4),
+                const SizedBox(height: 3),
+              ],
+            ],
           ],
-        ],
+        ),
       ),
     );
   }
+
+  Widget _settingsSectionRow(
+          {required String title,
+          required String subtitle,
+          required bool selected,
+          required VoidCallback onTap}) =>
+      InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Container(
+          width: double.infinity,
+          padding: const EdgeInsets.fromLTRB(14, 9, 8, 9),
+          decoration: BoxDecoration(
+            color: selected ? OttoColors.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+                color: selected ? OttoColors.border : Colors.transparent),
+          ),
+          child:
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Text(title,
+                style: OttoTypography.inter(
+                    size: 13,
+                    weight: FontWeight.w600,
+                    color: OttoColors.textPrimary)),
+            const SizedBox(height: 3),
+            Text(subtitle,
+                style: OttoTypography.inter(
+                    size: 11, color: OttoColors.textSecondary)),
+          ]),
+        ),
+      );
 
   Widget _buildActiveTab(bool isDark) {
     final authState = ref.watch(authStateProvider);
     final workspace = ref.watch(workspaceProvider);
     final llmState = ref.watch(llmSelectorProvider);
+    ref.watch(appUpdateProvider);
 
+    if (_section == 1) return _buildAccountSection(authState.session != null);
+    if (_section == 2) return _buildDaemonSection();
     switch (_selectedTab) {
       case 0:
         final userName = (authState.session?.fullName.isNotEmpty ?? false)
@@ -461,6 +500,64 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              Text('Preferences',
+                  style: OttoTypography.inter(
+                      size: 24,
+                      weight: FontWeight.w600,
+                      letterSpacing: -0.6,
+                      color: OttoColors.textPrimary)),
+              const SizedBox(height: 4),
+              Text('Manage Otto on this device',
+                  style: OttoTypography.inter(
+                      size: 13, color: OttoColors.textSecondary)),
+              const SizedBox(height: 20),
+              for (final item in const [
+                ('Theme', 'Change Otto’s appearance', Icons.palette_outlined),
+                (
+                  'Accessibility',
+                  'Review display and input options',
+                  Icons.accessibility_new_outlined
+                ),
+                (
+                  'Keyboard shortcuts',
+                  'See the available commands',
+                  Icons.keyboard_outlined
+                ),
+                (
+                  'Notifications',
+                  'Choose which updates Otto shows',
+                  Icons.notifications_none_outlined
+                ),
+              ]) ...[
+                Container(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+                  decoration: BoxDecoration(
+                      color: OttoColors.surface,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(color: OttoColors.border)),
+                  child: Row(children: [
+                    Icon(item.$3, size: 16, color: OttoColors.textSecondary),
+                    const SizedBox(width: 10),
+                    Expanded(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text(item.$1,
+                              style: OttoTypography.inter(
+                                  size: 13,
+                                  weight: FontWeight.w500,
+                                  color: OttoColors.textPrimary)),
+                          const SizedBox(height: 3),
+                          Text(item.$2,
+                              style: OttoTypography.inter(
+                                  size: 12, color: OttoColors.textSecondary)),
+                        ])),
+                  ]),
+                ),
+                const SizedBox(height: 8),
+              ],
+              const SizedBox(height: 8),
               // Account Identity Block
               Container(
                 padding: const EdgeInsets.all(17),
@@ -575,7 +672,8 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                     ),
                     const SizedBox(height: 12),
                     _gatewayProviderCard(
-                      title: 'Anthropic · ${llmState.selectedProvider.name} (BYOK)',
+                      title:
+                          'Anthropic · ${llmState.selectedProvider.name} (BYOK)',
                       subtitle: 'sk-ant-••••••••••••49a1',
                       badge: 'Default',
                       badgeColor: OttoColors.accentCyan,
@@ -644,10 +742,24 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           maxFiles: _maxFiles,
           enforceConventional: _enforceConventional,
           isDark: isDark,
-          onMaxLocChanged: (val) => setState(() => _maxLoc = val),
-          onMaxFilesChanged: (val) => setState(() => _maxFiles = val),
-          onEnforceConventionalChanged: (val) =>
-              setState(() => _enforceConventional = val),
+          isSaving: _isSavingGuardrails,
+          isSaved: _guardrailsSaved,
+          saveError: _guardrailSaveError,
+          onMaxLocChanged: (val) => setState(() {
+            _maxLoc = val;
+            _guardrailsSaved = false;
+            _guardrailSaveError = null;
+          }),
+          onMaxFilesChanged: (val) => setState(() {
+            _maxFiles = val;
+            _guardrailsSaved = false;
+            _guardrailSaveError = null;
+          }),
+          onEnforceConventionalChanged: (val) => setState(() {
+            _enforceConventional = val;
+            _guardrailsSaved = false;
+            _guardrailSaveError = null;
+          }),
           onSave: _saveGuardrailSettings,
         );
       case 2:
@@ -683,6 +795,279 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
           onConfigureProvider: _configureLlmProvider,
         );
     }
+  }
+
+  Widget _buildAccountSection(bool signedIn) {
+    final session = ref.watch(authStateProvider).session;
+    final userName = session?.fullName.isNotEmpty == true
+        ? session!.fullName
+        : 'Otto account';
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(32, 34, 24, 24),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(signedIn ? 'Account profile' : 'Signed out',
+            style: OttoTypography.inter(
+                size: 24,
+                weight: FontWeight.w600,
+                letterSpacing: -0.6,
+                color: OttoColors.textPrimary)),
+        const SizedBox(height: 8),
+        Text(
+            signedIn
+                ? 'Signed in to Otto'
+                : 'Sign in to access account settings',
+            style: OttoTypography.inter(
+                size: 13, color: OttoColors.textSecondary)),
+        if (signedIn) ...[
+          const SizedBox(height: 24),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+                color: OttoColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: OttoColors.border)),
+            child: Row(children: [
+              CircleAvatar(
+                  radius: 18,
+                  backgroundColor: OttoColors.avatarBlue,
+                  child: Text(userName.characters.first.toUpperCase(),
+                      style: OttoTypography.inter(
+                          size: 14,
+                          weight: FontWeight.w600,
+                          color: OttoColors.textPrimary))),
+              const SizedBox(width: 12),
+              Expanded(
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                    Text(userName,
+                        style: OttoTypography.inter(
+                            size: 13,
+                            weight: FontWeight.w600,
+                            color: OttoColors.textPrimary)),
+                    const SizedBox(height: 3),
+                    Text(session!.email,
+                        style: OttoTypography.inter(
+                            size: 12, color: OttoColors.textSecondary)),
+                  ])),
+            ]),
+          ),
+          const SizedBox(height: 12),
+          _accountDetailRow(
+              'GitHub',
+              session.isGithubConnected
+                  ? 'Connected · @${session.githubUsername ?? 'connected'}'
+                  : 'Not connected'),
+        ],
+        const SizedBox(height: 256),
+        FilledButton(
+          onPressed: signedIn
+              ? () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => const ClerkSignInScreen()))
+              : () => Navigator.of(context).push(MaterialPageRoute<void>(
+                  builder: (_) => const ClerkSignInScreen())),
+          style: FilledButton.styleFrom(
+              backgroundColor: const Color(0xFF60CDFF),
+              foregroundColor: const Color(0xFF17232A),
+              minimumSize: Size(signedIn ? 125 : 76, 36),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(6))),
+          child: Text(signedIn ? 'Manage account' : 'Sign in',
+              style: OttoTypography.inter(
+                  size: 12,
+                  weight: FontWeight.w600,
+                  color: const Color(0xFF17232A))),
+        ),
+        const SizedBox(height: 20),
+        TextButton(
+            onPressed: () => setState(() {
+                  _section = 0;
+                  _selectedTab = 2;
+                }),
+            child: const Text('GitHub connection settings')),
+      ]),
+    );
+  }
+
+  Widget _accountDetailRow(String label, String value) => Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        decoration: BoxDecoration(
+            color: OttoColors.surface,
+            borderRadius: BorderRadius.circular(8),
+            border: Border.all(color: OttoColors.border)),
+        child: Row(children: [
+          Expanded(
+              child: Text(label,
+                  style: OttoTypography.inter(
+                      size: 12, color: OttoColors.textSecondary))),
+          Text(value,
+              style: OttoTypography.inter(
+                  size: 12,
+                  weight: FontWeight.w500,
+                  color: OttoColors.textPrimary)),
+        ]),
+      );
+
+  Future<void> _refreshDaemonStatus() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST') &&
+        widget.daemonHealthCheck == null) {
+      // Widget tests should not probe a developer's local daemon.
+      return;
+    }
+    if (mounted) setState(() => _isCheckingDaemon = true);
+    try {
+      final check =
+          widget.daemonHealthCheck ?? DaemonSupervisor.instance.isHealthy;
+      final connected = await check();
+      if (mounted) setState(() => _daemonConnected = connected);
+    } catch (_) {
+      if (mounted) setState(() => _daemonConnected = false);
+    } finally {
+      if (mounted) setState(() => _isCheckingDaemon = false);
+    }
+  }
+
+  Future<void> _restartOrReconnectDaemon() async {
+    if (_isRestartingDaemon) return;
+    if (_daemonConnected == true) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          backgroundColor: OttoColors.surface,
+          title: const Text('Restart local daemon?'),
+          content: const Text('Active sessions may briefly disconnect.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Restart daemon'),
+            ),
+          ],
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+    setState(() => _isRestartingDaemon = true);
+    try {
+      final restart =
+          widget.daemonRestart ?? DaemonSupervisor.instance.restartDaemon;
+      final connected = await restart();
+      if (mounted) {
+        setState(() => _daemonConnected = connected);
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(connected
+              ? 'Otto daemon is running.'
+              : 'Could not connect to the Otto daemon.'),
+        ));
+      }
+    } catch (error) {
+      if (mounted) {
+        setState(() => _daemonConnected = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text('Daemon restart failed: $error')));
+      }
+    } finally {
+      if (mounted) setState(() => _isRestartingDaemon = false);
+    }
+  }
+
+  Widget _buildDaemonSection() {
+    final update = ref.watch(appUpdateProvider);
+    final connected = _daemonConnected;
+    final status = _isCheckingDaemon
+        ? 'Checking connection…'
+        : connected == true
+            ? 'Running on this computer'
+            : connected == false
+                ? 'Disconnected from this computer'
+                : 'Status not checked';
+    final statusColor =
+        connected == true ? OttoColors.statusGreen : OttoColors.textSecondary;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(32, 34, 24, 24),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Local daemon',
+            style: OttoTypography.inter(
+                size: 24,
+                weight: FontWeight.w600,
+                letterSpacing: -0.6,
+                color: OttoColors.textPrimary)),
+        const SizedBox(height: 8),
+        Text(status, style: OttoTypography.inter(size: 13, color: statusColor)),
+        const SizedBox(height: 18),
+        Container(
+            width: 520,
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+                color: OttoColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: OttoColors.border)),
+            child:
+                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              _accountDetailRow(
+                  'Connection',
+                  connected == true
+                      ? 'Connected'
+                      : connected == false
+                          ? 'Disconnected'
+                          : 'Unknown'),
+              const SizedBox(height: 8),
+              _accountDetailRow('Version', update.currentVersion),
+              if (update.error != null) ...[
+                const SizedBox(height: 8),
+                Text(update.error!,
+                    style: OttoTypography.inter(
+                        size: 12, color: const Color(0xFFFF6B6B))),
+              ],
+            ])),
+        const SizedBox(height: 256),
+        Wrap(spacing: 10, runSpacing: 10, children: [
+          FilledButton(
+            onPressed: _isCheckingDaemon ? null : _refreshDaemonStatus,
+            style: FilledButton.styleFrom(
+                backgroundColor: const Color(0xFF60CDFF),
+                foregroundColor: const Color(0xFF17232A)),
+            child: const Text('View daemon status'),
+          ),
+          OutlinedButton(
+            onPressed: _isRestartingDaemon ? null : _restartOrReconnectDaemon,
+            child: Text(_isRestartingDaemon
+                ? 'Connecting…'
+                : connected == true
+                    ? 'Restart daemon'
+                    : 'Retry connection'),
+          ),
+          OutlinedButton(
+            onPressed: update.phase == AppUpdatePhase.checking
+                ? null
+                : () => ref.read(appUpdateProvider.notifier).checkForUpdates(),
+            child: Text(update.phase == AppUpdatePhase.checking
+                ? 'Checking for updates…'
+                : 'Check for updates'),
+          ),
+        ]),
+        const SizedBox(height: 12),
+        if (update.phase == AppUpdatePhase.ready &&
+            update.latestVersion != null)
+          Text('Update available · ${update.latestVersion}',
+              style:
+                  OttoTypography.inter(size: 12, color: OttoColors.statusGreen))
+        else if (update.phase == AppUpdatePhase.error && update.error != null)
+          Text(update.error!,
+              style: OttoTypography.inter(
+                  size: 12, color: const Color(0xFFFF6B6B)))
+        else if (update.phase == AppUpdatePhase.idle &&
+            update.latestVersion != null)
+          Text('Otto is up to date · ${update.currentVersion}',
+              style: OttoTypography.inter(
+                  size: 12, color: OttoColors.textSecondary)),
+      ]),
+    );
   }
 
   Widget _gatewayProviderCard({

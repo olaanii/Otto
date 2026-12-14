@@ -66,7 +66,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byType(ClerkSignInScreen), findsOneWidget);
-    expect(find.text('Welcome to Otto'), findsOneWidget);
+    expect(find.text('Ship cleaner, more reviewable changes'), findsOneWidget);
   });
 
   testWidgets('OttoApp blocks initial/error states from entering workspace',

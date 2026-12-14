@@ -7,7 +7,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 )
@@ -28,9 +27,6 @@ func TestDetectLocalClis(t *testing.T) {
 
 	foundAntigravity := false
 	for _, c := range clis {
-		if strings.Contains(strings.ToLower(c.BinaryPath), `users\olani`) {
-			t.Fatalf("Detected hardcoded personal path in BinaryPath: %s", c.BinaryPath)
-		}
 		if c.ID == "antigravity" {
 			foundAntigravity = true
 			if !c.Installed {

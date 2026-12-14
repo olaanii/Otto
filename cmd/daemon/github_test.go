@@ -25,6 +25,21 @@ func initRepoWithBareOrigin(t *testing.T) (workDir, bareDir string) {
 	return workDir, bareDir
 }
 
+func createStackCommit(t *testing.T, workDir, branch, parent, file, content, message string) string {
+	t.Helper()
+	runGitTestCmd(t, workDir, "checkout", "-b", branch, parent)
+	path := filepath.Join(workDir, filepath.FromSlash(file))
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, workDir, "add", file)
+	runGitTestCmd(t, workDir, "commit", "-m", message)
+	return runGitTestCmd(t, workDir, "rev-parse", "HEAD")
+}
+
 func TestGitHubRemoteAutoDetection(t *testing.T) {
 	t.Run("HTTPS remote URL parsing", func(t *testing.T) {
 		rawURL := "https://github.com/olaanii/Otto"
@@ -88,6 +103,67 @@ func TestGitHubRemoteAutoDetection(t *testing.T) {
 			t.Errorf("expected auto-detected default branch 'main', got %q", info.DefaultBranch)
 		}
 	})
+}
+
+func TestPushStackForceWithLeaseRequiresReviewedRemoteSHA(t *testing.T) {
+	workDir, bareDir := initRepoWithBareOrigin(t)
+	branch := "otto/lease-review"
+	localSHA := createStackCommit(t, workDir, branch, "main", "local.go", "package local\n", "feat: local version")
+	runGitTestCmd(t, workDir, "checkout", "main")
+
+	// Add an independent remote commit on the same branch so the local and
+	// remote tips have diverged and a force lease is actually required.
+	remoteClone := filepath.Join(t.TempDir(), "remote-clone")
+	if out, err := exec.Command("git", "clone", bareDir, remoteClone).CombinedOutput(); err != nil {
+		t.Fatalf("clone bare remote failed: %v\n%s", err, string(out))
+	}
+	runGitTestCmd(t, remoteClone, "config", "user.name", "Remote Fixture")
+	runGitTestCmd(t, remoteClone, "config", "user.email", "remote@example.test")
+	runGitTestCmd(t, remoteClone, "checkout", "-b", branch, "origin/main")
+	if err := os.WriteFile(filepath.Join(remoteClone, "remote.go"), []byte("package remote\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, remoteClone, "add", "remote.go")
+	runGitTestCmd(t, remoteClone, "commit", "-m", "feat: remote version")
+	runGitTestCmd(t, remoteClone, "push", "-u", "origin", branch)
+	remoteSHA := runGitTestCmd(t, remoteClone, "rev-parse", "HEAD")
+
+	server, router := setupTestServer(t)
+	server.mu.Lock()
+	server.antigravity.WorktreePath = workDir
+	server.state.StagedAtomicStack = []AtomicCommitUnit{{
+		ID: "lease-review", Sha: localSHA[:7], Type: "feat", Title: "local version",
+		ConventionalHeader: "feat: local version", BranchName: branch, ParentBranch: "main",
+	}}
+	server.mu.Unlock()
+
+	request := func(expected string) *httptest.ResponseRecorder {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{
+			"commit_ids":           []string{"lease-review"},
+			"force_with_lease":     true,
+			"expected_remote_shas": map[string]string{branch: expected},
+		})
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(body)))
+		return rec
+	}
+
+	stale := request(strings.Repeat("0", 40))
+	if stale.Code != http.StatusConflict {
+		t.Fatalf("stale reviewed SHA should be rejected, got %d: %s", stale.Code, stale.Body.String())
+	}
+	if got := runGitTestCmd(t, workDir, "branch", "--show-current"); got != "main" {
+		t.Fatalf("stale lease changed the checked-out branch to %q", got)
+	}
+
+	accepted := request(remoteSHA)
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("reviewed lease push failed: %d: %s", accepted.Code, accepted.Body.String())
+	}
+	if got := runGitTestCmd(t, bareDir, "rev-parse", "refs/heads/"+branch); got != localSHA {
+		t.Fatalf("force-with-lease did not publish the reviewed local tip: got %s want %s", got, localSHA)
+	}
 }
 
 func TestGitHubVerifyEndpoint(t *testing.T) {
@@ -154,27 +230,53 @@ func TestGitHubVerifyEndpoint(t *testing.T) {
 }
 
 func TestPushStackRealGitAndGitHubSync(t *testing.T) {
-	t.Run("Local bare-remote push succeeds without faking PR numbers", func(t *testing.T) {
-		workDir, bareDir := initRepoWithBareOrigin(t)
+	t.Run("Uncommitted stack publish is rejected before any branch mutation", func(t *testing.T) {
+		workDir, _ := initRepoWithBareOrigin(t)
 		server, router := setupTestServer(t)
-
-		if err := os.MkdirAll(filepath.Join(workDir, "internal", "auth"), 0755); err != nil {
+		if err := os.WriteFile(filepath.Join(workDir, "pending.go"), []byte("package main\nfunc Pending() {}\n"), 0644); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(workDir, "internal", "auth", "jwt.go"), []byte("package auth\nfunc Verify() bool { return true }\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-
 		server.mu.Lock()
 		server.antigravity.WorktreePath = workDir
 		server.mu.Unlock()
-
-		// Analyze uncommitted changes first
-		recAn := httptest.NewRecorder()
-		router.ServeHTTP(recAn, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
-		if recAn.Code != http.StatusOK {
-			t.Fatalf("analyze failed: %d %s", recAn.Code, recAn.Body.String())
+		analyze := httptest.NewRecorder()
+		router.ServeHTTP(analyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+		if analyze.Code != http.StatusOK {
+			t.Fatalf("analyze failed: %d %s", analyze.Code, analyze.Body.String())
 		}
+		beforeBranch := runGitTestCmd(t, workDir, "branch", "--show-current")
+		beforeStatus := runGitTestCmd(t, workDir, "status", "--porcelain")
+		beforeIndex := runGitTestCmd(t, workDir, "diff", "--cached", "--binary")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
+		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "No branch, index, or working-tree changes were made") {
+			t.Fatalf("expected a safe stack publish rejection, got %d: %s", response.Code, response.Body.String())
+		}
+		if got := runGitTestCmd(t, workDir, "branch", "--show-current"); got != beforeBranch {
+			t.Fatalf("branch changed after rejected publish: %q", got)
+		}
+		if got := runGitTestCmd(t, workDir, "status", "--porcelain"); got != beforeStatus {
+			t.Fatalf("working tree changed after rejected publish: %q", got)
+		}
+		if got := runGitTestCmd(t, workDir, "diff", "--cached", "--binary"); got != beforeIndex {
+			t.Fatalf("index changed after rejected publish: %q", got)
+		}
+	})
+
+	t.Run("Local bare-remote push succeeds without faking PR numbers", func(t *testing.T) {
+		workDir, bareDir := initRepoWithBareOrigin(t)
+		server, router := setupTestServer(t)
+		sha := createStackCommit(t, workDir, "otto/auth-01", "main", "internal/auth/jwt.go", "package auth\nfunc Verify() bool { return true }\n", "feat(auth): add verifier")
+		runGitTestCmd(t, workDir, "checkout", "main")
+
+		server.mu.Lock()
+		server.antigravity.WorktreePath = workDir
+		server.state.StagedAtomicStack = []AtomicCommitUnit{{
+			ID: "auth-01", Sha: sha[:7], Type: "feat", Title: "add verifier",
+			ConventionalHeader: "feat(auth): add verifier", FullMessage: "feat(auth): add verifier",
+			Files: []string{"internal/auth/jwt.go"}, BranchName: "otto/auth-01", ParentBranch: "main",
+		}}
+		server.mu.Unlock()
 
 		// Dry-run push validates remote without pushing branches
 		recDry := httptest.NewRecorder()
@@ -256,22 +358,15 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 			t.Fatalf("github connect failed: %d %s", recConn.Code, recConn.Body.String())
 		}
 
-		// Create uncommitted doc + code files
-		if err := os.MkdirAll(filepath.Join(workDir, "docs", "plans"), 0755); err != nil {
-			t.Fatal(err)
+		firstSHA := createStackCommit(t, workDir, "otto/stack-01", "main", "docs/plans/stack.md", "# Stack Plan\n", "docs(stack): add plan")
+		secondSHA := createStackCommit(t, workDir, "otto/stack-02", "otto/stack-01", "service.go", "package main\nfunc Run() {}\n", "feat(service): add run")
+		runGitTestCmd(t, workDir, "checkout", "main")
+		server.mu.Lock()
+		server.state.StagedAtomicStack = []AtomicCommitUnit{
+			{ID: "stack-01", Sha: firstSHA[:7], Type: "docs", Title: "add plan", ConventionalHeader: "docs(stack): add plan", FullMessage: "docs(stack): add plan", Files: []string{"docs/plans/stack.md"}, BranchName: "otto/stack-01", ParentBranch: "main"},
+			{ID: "stack-02", Sha: secondSHA[:7], Type: "feat", Title: "add run", ConventionalHeader: "feat(service): add run", FullMessage: "feat(service): add run", Files: []string{"service.go"}, BranchName: "otto/stack-02", ParentBranch: "otto/stack-01"},
 		}
-		if err := os.WriteFile(filepath.Join(workDir, "docs", "plans", "stack.md"), []byte("# Stack Plan\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(workDir, "service.go"), []byte("package main\nfunc Run() {}\n"), 0644); err != nil {
-			t.Fatal(err)
-		}
-
-		recAn := httptest.NewRecorder()
-		router.ServeHTTP(recAn, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
-		if recAn.Code != http.StatusOK {
-			t.Fatalf("analyze failed: %d", recAn.Code)
-		}
+		server.mu.Unlock()
 
 		recPush := httptest.NewRecorder()
 		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
@@ -293,15 +388,33 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 		server.mu.RUnlock()
 	})
 
-	t.Run("GitHub API PR creation failure fails loudly with 502", func(t *testing.T) {
-		workDir, _ := initRepoWithBareOrigin(t)
+	t.Run("GitHub API PR creation failure preserves partial push outcomes", func(t *testing.T) {
+		workDir, bareDir := initRepoWithBareOrigin(t)
+		postCount := 0
 		ghFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path == "/user" {
 				_ = json.NewEncoder(w).Encode(map[string]any{"login": "olaanii"})
 				return
 			}
-			w.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = w.Write([]byte(`{"message":"Validation Failed"}`))
+			if r.URL.Path == "/repos/olaanii/Otto/pulls" && r.Method == http.MethodGet {
+				_ = json.NewEncoder(w).Encode([]any{})
+				return
+			}
+			if r.URL.Path == "/repos/olaanii/Otto/pulls" && r.Method == http.MethodPost {
+				postCount++
+				if postCount == 1 {
+					w.WriteHeader(http.StatusCreated)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"id": 201, "number": 201, "state": "open", "html_url": "https://github.com/olaanii/Otto/pull/201",
+						"head": map[string]string{"ref": "otto/fail-01"}, "base": map[string]string{"ref": "main"},
+					})
+					return
+				}
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = w.Write([]byte(`{"message":"Validation Failed"}`))
+				return
+			}
+			http.NotFound(w, r)
 		}))
 		defer ghFail.Close()
 		t.Setenv("GITHUB_API_URL", ghFail.URL)
@@ -314,11 +427,15 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 		server.state.GitHubConfig.Connected = true
 		_ = server.setGitHubTokenLocked("ghp_fail_test")
 		server.mu.Unlock()
-
-		if err := os.WriteFile(filepath.Join(workDir, "fail.go"), []byte("package main\n"), 0644); err != nil {
-			t.Fatal(err)
+		firstSHA := createStackCommit(t, workDir, "otto/fail-01", "main", "first.go", "package first\n", "feat(first): add fixture")
+		secondSHA := createStackCommit(t, workDir, "otto/fail-02", "otto/fail-01", "second.go", "package second\n", "feat(second): add fixture")
+		runGitTestCmd(t, workDir, "checkout", "main")
+		server.mu.Lock()
+		server.state.StagedAtomicStack = []AtomicCommitUnit{
+			{ID: "fail-01", Sha: firstSHA[:7], Type: "feat", Title: "first fixture", ConventionalHeader: "feat(first): add fixture", FullMessage: "feat(first): add fixture", Files: []string{"first.go"}, BranchName: "otto/fail-01", ParentBranch: "main"},
+			{ID: "fail-02", Sha: secondSHA[:7], Type: "feat", Title: "second fixture", ConventionalHeader: "feat(second): add fixture", FullMessage: "feat(second): add fixture", Files: []string{"second.go"}, BranchName: "otto/fail-02", ParentBranch: "otto/fail-01"},
 		}
-		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+		server.mu.Unlock()
 
 		recPush := httptest.NewRecorder()
 		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
@@ -329,6 +446,29 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 		_ = json.Unmarshal(recPush.Body.Bytes(), &resp)
 		if resp["ok"] != false {
 			t.Errorf("expected ok=false on GitHub API failure, got %v", resp)
+		}
+		recovery, ok := resp["recovery"].(map[string]any)
+		if !ok {
+			t.Fatalf("partial recovery data missing: %v", resp)
+		}
+		pushed, _ := recovery["pushed"].([]any)
+		pendingPR, _ := recovery["pendingPullRequest"].([]any)
+		if len(pushed) != 2 || len(pendingPR) != 1 || pendingPR[0] != "otto/fail-02" {
+			t.Fatalf("wrong partial push outcome: %v", recovery)
+		}
+		server.mu.RLock()
+		if len(server.state.PushedStack) != 1 || server.state.PushedStack[0].ID != "fail-01" {
+			t.Fatalf("successful first PR was not persisted: %+v", server.state.PushedStack)
+		}
+		if len(server.state.StagedAtomicStack) != 1 || server.state.StagedAtomicStack[0].ID != "fail-02" || server.state.StagedAtomicStack[0].Status != "push_pending_pr" {
+			t.Fatalf("unresolved second PR was not retained for review: %+v", server.state.StagedAtomicStack)
+		}
+		server.mu.RUnlock()
+		if got := runGitTestCmd(t, bareDir, "show-ref", "--heads", "otto/fail-01"); !strings.Contains(got, "otto/fail-01") {
+			t.Fatalf("first remote branch missing after partial publish: %q", got)
+		}
+		if got := runGitTestCmd(t, bareDir, "show-ref", "--heads", "otto/fail-02"); !strings.Contains(got, "otto/fail-02") {
+			t.Fatalf("second remote branch missing after PR failure: %q", got)
 		}
 	})
 

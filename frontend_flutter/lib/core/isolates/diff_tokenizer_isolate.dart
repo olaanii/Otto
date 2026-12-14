@@ -5,10 +5,12 @@ import 'syntax_highlighter_isolate.dart';
 /// Request payload sent to the diff tokenizer isolate.
 class DiffTokenizeRequest {
   final String rawUnifiedDiff;
+  final List<dynamic> workingTreeHunks;
   final bool shouldHighlightSyntax;
 
   const DiffTokenizeRequest({
     required this.rawUnifiedDiff,
+    this.workingTreeHunks = const [],
     this.shouldHighlightSyntax = true,
   });
 }
@@ -19,7 +21,8 @@ class DiffTokenizerIsolate {
   const DiffTokenizerIsolate._();
 
   /// Parse raw unified diff string in an isolated thread.
-  static Future<List<FileDiff>> parseDiffAsync(DiffTokenizeRequest request) async {
+  static Future<List<FileDiff>> parseDiffAsync(
+      DiffTokenizeRequest request) async {
     return Isolate.run(() => parseDiffSync(request));
   }
 
@@ -29,6 +32,19 @@ class DiffTokenizerIsolate {
     if (raw.trim().isEmpty) return const [];
 
     final rawLines = raw.split('\n');
+    // Bind the rendered patch to the exact server selection from this analysis.
+    final ids = <(String, String), String>{};
+    for (final item in request.workingTreeHunks.whereType<Map>()) {
+      final snippet = item['diffSnippet'];
+      final path = item['filePath'];
+      final id = item['id'];
+      if (snippet is! String || path is! String || id is! String) continue;
+      final start = RegExp(r'^@@ ', multiLine: true).firstMatch(snippet)?.start;
+      if (start != null)
+        ids[(path, snippet.substring(start).replaceFirst(RegExp(r'\n$'), ''))] =
+            id;
+    }
+    final patchLines = <String>[];
     final fileDiffs = <FileDiff>[];
 
     String? currentOldPath;
@@ -36,6 +52,7 @@ class DiffTokenizerIsolate {
     var isNew = false;
     var isDeleted = false;
     var isRenamed = false;
+    var isBinary = false;
     List<DiffHunk> currentHunks = [];
 
     DiffHunk? currentHunk;
@@ -46,7 +63,12 @@ class DiffTokenizerIsolate {
 
     void flushCurrentHunk() {
       if (currentHunk != null) {
-        currentHunks.add(currentHunk!.copyWith(lines: List.from(currentHunkLines)));
+        if (patchLines.isNotEmpty && patchLines.last.isEmpty)
+          patchLines.removeLast();
+        final id = ids[(currentHunk!.filePath, patchLines.join('\n'))];
+        currentHunks.add(
+            currentHunk!.copyWith(id: id, lines: List.from(currentHunkLines)));
+        patchLines.clear();
         currentHunk = null;
         currentHunkLines = [];
       }
@@ -64,6 +86,7 @@ class DiffTokenizerIsolate {
             isNew: isNew,
             isDeleted: isDeleted,
             isRenamed: isRenamed,
+            isBinary: isBinary,
           ),
         );
         currentOldPath = null;
@@ -72,6 +95,7 @@ class DiffTokenizerIsolate {
         isNew = false;
         isDeleted = false;
         isRenamed = false;
+        isBinary = false;
       }
     }
 
@@ -97,12 +121,18 @@ class DiffTokenizerIsolate {
         isDeleted = true;
         continue;
       }
-      if (line.startsWith('similarity index ') || line.startsWith('rename from ')) {
+      if (line.startsWith('similarity index ') ||
+          line.startsWith('rename from ')) {
         isRenamed = true;
         continue;
       }
+      if (line.startsWith('Binary files ') ||
+          line.startsWith('GIT binary patch')) {
+        isBinary = true;
+        continue;
+      }
 
-      if (line.startsWith('--- ')) {
+      if (currentHunk == null && line.startsWith('--- ')) {
         if (!isNew) {
           final p = line.substring(4).trim();
           currentOldPath = p.replaceFirst(RegExp(r'^[a-z]/'), '');
@@ -110,7 +140,7 @@ class DiffTokenizerIsolate {
         continue;
       }
 
-      if (line.startsWith('+++ ')) {
+      if (currentHunk == null && line.startsWith('+++ ')) {
         if (!isDeleted) {
           final p = line.substring(4).trim();
           currentNewPath = p.replaceFirst(RegExp(r'^[a-z]/'), '');
@@ -122,9 +152,11 @@ class DiffTokenizerIsolate {
       if (line.startsWith('@@ ')) {
         flushCurrentHunk();
 
-        final match = RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)').firstMatch(line);
+        final match = RegExp(r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)')
+            .firstMatch(line);
         if (match != null) {
           final oldStart = int.tryParse(match.group(1) ?? '1') ?? 1;
+          patchLines.add(line);
           final oldLines = int.tryParse(match.group(2) ?? '1') ?? 1;
           final newStart = int.tryParse(match.group(3) ?? '1') ?? 1;
           final newLines = int.tryParse(match.group(4) ?? '1') ?? 1;
@@ -150,9 +182,10 @@ class DiffTokenizerIsolate {
 
       // Inside hunk content lines
       if (currentHunk != null) {
+        patchLines.add(line);
         final filePath = currentNewPath ?? currentOldPath ?? 'unknown';
 
-        if (line.startsWith('+') && !line.startsWith('+++')) {
+        if (line.startsWith('+')) {
           final content = line.substring(1);
           final tokens = request.shouldHighlightSyntax
               ? SyntaxHighlighterIsolate.highlightLineSync(content, filePath)
@@ -167,7 +200,7 @@ class DiffTokenizerIsolate {
             ),
           );
           newLineTracker++;
-        } else if (line.startsWith('-') && !line.startsWith('---')) {
+        } else if (line.startsWith('-')) {
           final content = line.substring(1);
           final tokens = request.shouldHighlightSyntax
               ? SyntaxHighlighterIsolate.highlightLineSync(content, filePath)

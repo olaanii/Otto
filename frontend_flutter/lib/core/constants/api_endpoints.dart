@@ -88,6 +88,9 @@ class ApiEndpoints {
   static const String state = '/api/state';
   static const String analyzeDiff = '/api/git/analyze';
   static const String pushStack = '/api/git/push-stack';
+  static const String deleteBranch = '/api/git/delete-branch';
+  static const String discardWorktree = '/api/git/discard-worktree';
+  static const String workspaceSwitchBranch = '/api/workspace/switch-branch';
   static const String splitCommit = '/api/git/split';
   static const String rebase = '/api/git/rebase';
   static const String refineStack = '/api/ai/refine-stack';
@@ -116,7 +119,8 @@ class ApiEndpoints {
   static const String agentsConnect = '/api/agents/connect';
   static const String agentsConfirm = '/api/agents/confirm';
   static const String agentsDisconnect = '/api/agents/disconnect';
-  static const String agentsDiscoveredProjects = '/api/agents/discovered-projects';
+  static const String agentsDiscoveredProjects =
+      '/api/agents/discovered-projects';
   static const String llmConfigure = '/api/llm/configure';
   static const String llmTestConnection = '/api/llm/test-connection';
   static const String llmCommitMessage = '/llm/commit-message';
@@ -130,6 +134,7 @@ class ApiEndpoints {
   static const String llmRefineStack = refineStack;
   static const String llmProviders = providers;
   static const String llmStreamGenerate = '/api/llm/generate-stream';
+  static const String llmChat = '/api/llm/chat';
 
   // Auto-update endpoints
   static const String updatesStatus = '/api/updates/status';

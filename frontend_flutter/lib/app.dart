@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/platform/daemon_supervisor.dart';
 import 'core/platform/hotkey_service.dart';
+import 'core/platform/readiness_check.dart';
 import 'core/platform/tray_service.dart';
 import 'core/platform/window_manager_service.dart';
 import 'core/theme/app_theme.dart';
@@ -16,10 +17,12 @@ import 'presentation/platform/linux_shell_screen.dart';
 import 'presentation/platform/macos_shell_screen.dart';
 import 'presentation/platform/windows/windows_shell_screen.dart';
 import 'presentation/providers/auth_state_provider.dart';
+import 'presentation/providers/app_preferences_provider.dart';
 import 'presentation/providers/hotkey_hud_provider.dart';
 import 'presentation/providers/llm_selector_provider.dart';
 import 'presentation/providers/workspace_provider.dart';
 import 'presentation/screens/clerk_sign_in_screen.dart';
+import 'presentation/screens/auth_readiness_screen.dart';
 import 'presentation/screens/hud_overlay_window.dart';
 
 /// Main Windows desktop application widget rendering the Windows 11 Fluent UI.
@@ -35,6 +38,47 @@ class OttoApp extends ConsumerStatefulWidget {
 class _OttoAppState extends ConsumerState<OttoApp> {
   final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
   late final AppLifecycleListener _lifecycleListener;
+  bool _checkingReadiness = false;
+  ReadinessResult? _readinessResult;
+  int _readinessGeneration = 0;
+
+  bool get _isDesktop =>
+      !kIsWeb &&
+      switch (defaultTargetPlatform) {
+        TargetPlatform.windows ||
+        TargetPlatform.macOS ||
+        TargetPlatform.linux =>
+          true,
+        _ => false,
+      };
+
+  Future<void> _checkReadiness() async {
+    final generation = ++_readinessGeneration;
+    setState(() {
+      _checkingReadiness = true;
+      _readinessResult = null;
+    });
+    final result = await checkDesktopReadiness();
+    if (!mounted ||
+        generation != _readinessGeneration ||
+        !ref.read(authStateProvider).isAuthenticated) return;
+    if (result.ready) {
+      // Refresh the selected repository before entering the shell so the first
+      // authenticated screen can open it directly instead of showing the picker.
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (!mounted ||
+          generation != _readinessGeneration ||
+          !ref.read(authStateProvider).isAuthenticated) return;
+      // Keep the confirmation visible briefly before opening the workspace.
+      await Future<void>.delayed(const Duration(milliseconds: 700));
+      if (!mounted ||
+          generation != _readinessGeneration ||
+          !ref.read(authStateProvider).isAuthenticated) return;
+      setState(() => _checkingReadiness = false);
+    } else {
+      setState(() => _readinessResult = result);
+    }
+  }
 
   @override
   void initState() {
@@ -51,7 +95,7 @@ class _OttoAppState extends ConsumerState<OttoApp> {
       onOpenOtto: WindowManagerService.instance.showAndFocus,
       onToggleHud: _handleTrayToggleHud,
       onRestartDaemon: _handleTrayRestartDaemon,
-      onQuit: WindowManagerService.instance.quitApplication,
+      onQuit: WindowManagerService.instance.requestQuit,
     );
   }
 
@@ -62,6 +106,9 @@ class _OttoAppState extends ConsumerState<OttoApp> {
   }
 
   Future<AppExitResponse> _handleExitRequested() async {
+    if (!await WindowManagerService.instance.confirmQuit()) {
+      return AppExitResponse.cancel;
+    }
     await HotkeyService.instance.dispose();
     await TrayService.instance.dispose();
     await DaemonSupervisor.instance.stopManagedDaemon();
@@ -85,12 +132,22 @@ class _OttoAppState extends ConsumerState<OttoApp> {
   @override
   Widget build(BuildContext context) {
     final authState = ref.watch(authStateProvider);
+    final themeMode = ref.watch(appThemeModeProvider);
 
     ref.listen<AuthState>(authStateProvider, (previous, next) {
       final wasAuthed = previous?.isAuthenticated ?? false;
       if (!wasAuthed && next.isAuthenticated) {
         unawaited(ref.read(workspaceProvider.notifier).refreshWorkspace());
         unawaited(ref.read(llmSelectorProvider.notifier).loadProviders());
+        final interactive = ref.read(interactiveSignInProvider);
+        ref.read(interactiveSignInProvider.notifier).state = false;
+        if (interactive && _isDesktop) {
+          unawaited(_checkReadiness());
+        }
+      } else if (wasAuthed && !next.isAuthenticated) {
+        _readinessGeneration++;
+        _checkingReadiness = false;
+        _readinessResult = null;
       }
     });
     return MaterialApp(
@@ -99,7 +156,7 @@ class _OttoAppState extends ConsumerState<OttoApp> {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme.copyWith(platform: defaultTargetPlatform),
       darkTheme: AppTheme.darkTheme.copyWith(platform: defaultTargetPlatform),
-      themeMode: ThemeMode.dark,
+      themeMode: themeMode,
       routes: {
         '/workspace': (_) => authState.isAuthenticated
             ? _buildNativePlatformShell()
@@ -117,6 +174,10 @@ class _OttoAppState extends ConsumerState<OttoApp> {
 
   Widget _buildHome(AuthState authState) {
     if (authState.isAuthenticated) {
+      if (_checkingReadiness) {
+        return AuthReadinessScreen(
+            result: _readinessResult, onRetry: _checkReadiness);
+      }
       return _buildNativePlatformShell();
     }
     if (authState.status == AuthStatus.initial) {
@@ -126,15 +187,20 @@ class _OttoAppState extends ConsumerState<OttoApp> {
   }
 
   Widget _buildNativePlatformShell() {
+    final repositoryPath = ref.read(workspaceProvider).repositoryPath;
+    final hasSelectedRepository = repositoryPath.isNotEmpty;
     return switch (defaultTargetPlatform) {
-      TargetPlatform.windows => const WindowsShellScreen(initialSessionLauncher: true),
+      TargetPlatform.windows =>
+        WindowsShellScreen(initialSessionLauncher: !hasSelectedRepository),
       TargetPlatform.macOS => const MacosShellScreen(),
       TargetPlatform.linux => const LinuxShellScreen(),
       TargetPlatform.iOS => const CupertinoTheme(
           data: CupertinoThemeData(),
           child: IosShellScreen(),
         ),
-      TargetPlatform.android || TargetPlatform.fuchsia => const AndroidShellScreen(),
+      TargetPlatform.android ||
+      TargetPlatform.fuchsia =>
+        const AndroidShellScreen(),
     };
   }
 }

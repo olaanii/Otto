@@ -81,7 +81,8 @@ class FluentContentDialog extends StatelessWidget {
 
                 // Content Area
                 Padding(
-                  padding: EdgeInsets.fromLTRB(24, title == null ? 20 : 0, 24, 20),
+                  padding:
+                      EdgeInsets.fromLTRB(24, title == null ? 20 : 0, 24, 20),
                   child: DefaultTextStyle(
                     style: FluentTypography.body.copyWith(
                       color: isDark
@@ -95,12 +96,14 @@ class FluentContentDialog extends StatelessWidget {
                 // Action Footer Area
                 if (actions != null && actions!.isNotEmpty)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 16),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 24, vertical: 16),
                     decoration: BoxDecoration(
                       color: isDark
                           ? FluentMicaColors.layerBackgroundAltDark
                           : FluentMicaColors.layerBackgroundAltLight,
-                      borderRadius: const BorderRadius.vertical(bottom: Radius.circular(8)),
+                      borderRadius: const BorderRadius.vertical(
+                          bottom: Radius.circular(8)),
                       border: Border(
                         top: BorderSide(
                           color: isDark
@@ -161,7 +164,9 @@ class _GitConfirmationDialogState extends State<GitConfirmationDialog> {
           Icon(
             Icons.cloud_upload_outlined,
             size: 20,
-            color: isDark ? FluentMicaColors.accentLight : FluentMicaColors.accentDefault,
+            color: isDark
+                ? FluentMicaColors.accentLight
+                : FluentMicaColors.accentDefault,
           ),
           const SizedBox(width: 10),
           const Text('Push Atomic Stack to GitHub'),
@@ -246,7 +251,8 @@ class _GitConfirmationDialogState extends State<GitConfirmationDialog> {
             children: [
               Checkbox(
                 value: _forceWithLease,
-                onChanged: (val) => setState(() => _forceWithLease = val ?? false),
+                onChanged: (val) =>
+                    setState(() => _forceWithLease = val ?? false),
                 activeColor: isDark
                     ? FluentMicaColors.accentLight
                     : FluentMicaColors.accentDefault,
@@ -278,7 +284,8 @@ class _GitConfirmationDialogState extends State<GitConfirmationDialog> {
               : () async {
                   setState(() => _isPushing = true);
                   final nav = Navigator.of(context);
-                  final success = await widget.onConfirmPush(forceWithLease: _forceWithLease);
+                  final success = await widget.onConfirmPush(
+                      forceWithLease: _forceWithLease);
                   if (mounted) {
                     nav.pop(success);
                   }
@@ -291,7 +298,8 @@ class _GitConfirmationDialogState extends State<GitConfirmationDialog> {
                 const SizedBox(
                   width: 12,
                   height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
                 ),
                 const SizedBox(width: 8),
               ],
@@ -361,7 +369,9 @@ class _SplitCommitDialogState extends State<SplitCommitDialog> {
           Icon(
             Icons.call_split_rounded,
             size: 20,
-            color: isDark ? FluentMicaColors.accentLight : FluentMicaColors.accentIndigo,
+            color: isDark
+                ? FluentMicaColors.accentLight
+                : FluentMicaColors.accentIndigo,
           ),
           const SizedBox(width: 10),
           const Text('Slice Diff into Atomic Commit'),
@@ -565,7 +575,8 @@ class _SplitCommitDialogState extends State<SplitCommitDialog> {
                 const SizedBox(
                   width: 12,
                   height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                  child: CircularProgressIndicator(
+                      strokeWidth: 2, color: Colors.white),
                 ),
                 const SizedBox(width: 8),
               ],
@@ -602,7 +613,9 @@ class RebaseActionDialog extends StatelessWidget {
           Icon(
             Icons.tune_rounded,
             size: 20,
-            color: isDark ? FluentMicaColors.accentLight : FluentMicaColors.accentDefault,
+            color: isDark
+                ? FluentMicaColors.accentLight
+                : FluentMicaColors.accentDefault,
           ),
           const SizedBox(width: 10),
           const Text('Confirm Stack Rebase & Reorder'),
@@ -633,16 +646,22 @@ class RebaseActionDialog extends StatelessWidget {
                       : FluentMicaColors.gitRemovedSubtleLight),
               borderRadius: BorderRadius.circular(6),
               border: Border.all(
-                color: isValid ? FluentMicaColors.gitAdded : FluentMicaColors.gitRemoved,
+                color: isValid
+                    ? FluentMicaColors.gitAdded
+                    : FluentMicaColors.gitRemoved,
                 width: 1,
               ),
             ),
             child: Row(
               children: [
                 Icon(
-                  isValid ? Icons.check_circle_outline_rounded : Icons.warning_amber_rounded,
+                  isValid
+                      ? Icons.check_circle_outline_rounded
+                      : Icons.warning_amber_rounded,
                   size: 16,
-                  color: isValid ? FluentMicaColors.gitAdded : FluentMicaColors.gitRemoved,
+                  color: isValid
+                      ? FluentMicaColors.gitAdded
+                      : FluentMicaColors.gitRemoved,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -651,7 +670,9 @@ class RebaseActionDialog extends StatelessWidget {
                         ? 'Stack DAG validation passed. No circular dependencies detected.'
                         : 'DAG validation error: Cyclic dependencies or invalid parent links.',
                     style: FluentTypography.caption.copyWith(
-                      color: isValid ? FluentMicaColors.gitAdded : FluentMicaColors.gitRemoved,
+                      color: isValid
+                          ? FluentMicaColors.gitAdded
+                          : FluentMicaColors.gitRemoved,
                       fontWeight: FontWeight.w600,
                     ),
                   ),
@@ -747,7 +768,8 @@ class Windows11KeyboardShortcutsDialog extends StatelessWidget {
                     ],
                   ),
                   IconButton(
-                    icon: const Icon(Icons.close, size: 16, color: Color(0xFFB3B3B3)),
+                    icon: const Icon(Icons.close,
+                        size: 16, color: Color(0xFFB3B3B3)),
                     onPressed: () => Navigator.of(context).pop(),
                   ),
                 ],
@@ -772,7 +794,8 @@ class Windows11KeyboardShortcutsDialog extends StatelessWidget {
                         const SizedBox(height: 16),
                         _buildSection('GLOBAL', [
                           _buildShortcutRow('Sync now', ['Ctrl', 'R']),
-                          _buildShortcutRow('Toggle Auto-Pilot', ['Ctrl', 'Alt', 'P']),
+                          _buildShortcutRow(
+                              'Toggle Auto-Pilot', ['Ctrl', 'Alt', 'P']),
                         ]),
                       ],
                     ),
@@ -784,16 +807,19 @@ class Windows11KeyboardShortcutsDialog extends StatelessWidget {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         _buildSection('COMMIT', [
-                          _buildShortcutRow('Generate message', ['Ctrl', 'Shift', 'G']),
-                          _buildShortcutRow('Stage hunk', ['Ctrl', 'Shift', 'S']),
-                          _buildShortcutRow('Unstage hunk', ['Ctrl', 'Shift', 'U']),
+                          _buildShortcutRow(
+                              'Generate message', ['Ctrl', 'Shift', 'G']),
+                          _buildShortcutRow(
+                              'Stage hunk', ['Ctrl', 'Shift', 'S']),
+                          _buildShortcutRow(
+                              'Unstage hunk', ['Ctrl', 'Shift', 'U']),
                           _buildShortcutRow('Commit', ['Ctrl', 'Enter']),
                         ]),
                         const SizedBox(height: 16),
                         _buildSection('REBASE CANVAS', [
                           _buildShortcutRow('Move commit up', ['Alt', 'Up']),
-                          _buildShortcutRow('Move commit down', ['Alt', 'Down']),
-                          _buildShortcutRow('Apply rebase', ['Ctrl', 'Enter']),
+                          _buildShortcutRow(
+                              'Move commit down', ['Alt', 'Down']),
                         ]),
                       ],
                     ),
@@ -875,7 +901,8 @@ class Windows11KeyboardShortcutsDialog extends StatelessWidget {
                     ),
                   ),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                   decoration: BoxDecoration(
                     color: const Color(0xFF383838),
                     borderRadius: BorderRadius.circular(4),

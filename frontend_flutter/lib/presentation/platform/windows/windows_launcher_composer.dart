@@ -8,8 +8,11 @@ class LauncherComposer extends StatefulWidget {
   final List<String> availableModels;
   final bool isAutoEnabled;
   final bool showComputerAndFolder;
-  final VoidCallback onBrowseFolder;
+  final VoidCallback? onBrowseFolder;
   final ValueChanged<String>? onSubmitPrompt;
+  final Future<bool> Function(String)? onStartSession;
+  final TextEditingValue initialDraft;
+  final ValueChanged<TextEditingValue>? onDraftChanged;
   final ValueChanged<String>? onRefineWithAi;
   final ValueChanged<String>? onSelectModel;
   final VoidCallback? onToggleAuto;
@@ -24,8 +27,11 @@ class LauncherComposer extends StatefulWidget {
     required this.availableModels,
     required this.isAutoEnabled,
     this.showComputerAndFolder = true,
-    required this.onBrowseFolder,
+    this.onBrowseFolder,
     this.onSubmitPrompt,
+    this.onStartSession,
+    this.initialDraft = const TextEditingValue(),
+    this.onDraftChanged,
     this.onRefineWithAi,
     this.onSelectModel,
     this.onToggleAuto,
@@ -42,13 +48,17 @@ class LauncherComposer extends StatefulWidget {
 class _LauncherComposerState extends State<LauncherComposer> {
   final _ctrl = TextEditingController();
   bool _hasText = false;
+  bool _saving = false;
   bool _refineHovered = false;
   bool _syncHovered = false;
 
   @override
   void initState() {
     super.initState();
+    _ctrl.value = widget.initialDraft;
+    _hasText = _ctrl.text.trim().isNotEmpty;
     _ctrl.addListener(() {
+      widget.onDraftChanged?.call(_ctrl.value);
       final nonEmpty = _ctrl.text.trim().isNotEmpty;
       if (nonEmpty != _hasText) {
         setState(() => _hasText = nonEmpty);
@@ -62,21 +72,29 @@ class _LauncherComposerState extends State<LauncherComposer> {
     super.dispose();
   }
 
-  void _submit() {
+  Future<void> _submit() async {
     final text = _ctrl.text.trim();
-    if (text.isEmpty) return;
-    widget.onSubmitPrompt?.call(text);
-    _ctrl.clear();
+    if (text.isEmpty || _saving) return;
+    final start = widget.onStartSession;
+    if (start == null) {
+      if (widget.onSubmitPrompt == null) return;
+      widget.onSubmitPrompt!(text);
+      _ctrl.clear();
+      return;
+    }
+    setState(() => _saving = true);
+    try {
+      final saved = await start(text);
+      if (mounted && saved && _ctrl.text.trim() == text) _ctrl.clear();
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
   }
 
   void _refine() {
     final text = _ctrl.text.trim();
     if (text.isEmpty) return;
-    if (widget.onRefineWithAi != null) {
-      widget.onRefineWithAi!(text);
-    } else {
-      widget.onSubmitPrompt?.call(text);
-    }
+    widget.onRefineWithAi?.call(text);
   }
 
   @override
@@ -97,28 +115,31 @@ class _LauncherComposerState extends State<LauncherComposer> {
               ),
               child: Row(
                 children: [
-                  Tooltip(
-                    message: 'Choose folder',
-                    child: InkWell(
-                      onTap: widget.onBrowseFolder,
-                      borderRadius: BorderRadius.circular(4),
-                      child: SizedBox(
-                        width: 20,
-                        height: 20,
-                        child: Center(
-                          child: SvgPicture.asset(
-                            'assets/icons/icon_plus.svg',
-                            width: 16,
-                            height: 16,
+                  if (widget.onBrowseFolder != null) ...[
+                    Tooltip(
+                      message: 'Choose folder',
+                      child: InkWell(
+                        onTap: widget.onBrowseFolder,
+                        borderRadius: BorderRadius.circular(4),
+                        child: SizedBox(
+                          width: 20,
+                          height: 20,
+                          child: Center(
+                            child: SvgPicture.asset(
+                              'assets/icons/icon_plus.svg',
+                              width: 16,
+                              height: 16,
+                            ),
                           ),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 12),
+                    const SizedBox(width: 12),
+                  ],
                   Expanded(
                     child: TextField(
                       controller: _ctrl,
+                      readOnly: _saving,
                       onSubmitted: (_) => _submit(),
                       style: OttoTypography.inter(
                         size: 13,
@@ -140,7 +161,7 @@ class _LauncherComposerState extends State<LauncherComposer> {
                       ),
                     ),
                   ),
-                  if (_hasText) ...[
+                  if (_hasText && widget.onRefineWithAi != null) ...[
                     const SizedBox(width: 8),
                     MouseRegion(
                       onEnter: (_) => setState(() => _refineHovered = true),
@@ -155,8 +176,10 @@ class _LauncherComposerState extends State<LauncherComposer> {
                             color: _refineHovered
                                 ? OttoColors.hoverSurface
                                 : OttoColors.raisedRow,
-                            borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                            border: Border.all(color: OttoColors.border, width: 1),
+                            borderRadius:
+                                BorderRadius.circular(OttoRadii.buttonMd),
+                            border:
+                                Border.all(color: OttoColors.border, width: 1),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
@@ -180,20 +203,18 @@ class _LauncherComposerState extends State<LauncherComposer> {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 12),
-                    Tooltip(
-                      message: 'Submit',
-                      child: InkWell(
-                        onTap: _submit,
-                        borderRadius: BorderRadius.circular(4),
-                        child: const Icon(
-                          Icons.keyboard_return_rounded,
-                          size: 14,
-                          color: OttoColors.textSecondary,
-                        ),
-                      ),
-                    ),
                   ],
+                  if (_hasText)
+                    IconButton(
+                      tooltip: _saving ? 'Saving session' : 'Submit',
+                      onPressed: _saving ? null : _submit,
+                      color: OttoColors.textSecondary,
+                      icon: _saving
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2))
+                          : const Icon(Icons.keyboard_return_rounded, size: 18),
+                    ),
                 ],
               ),
             ),
@@ -222,29 +243,6 @@ class _LauncherComposerState extends State<LauncherComposer> {
                             color: OttoColors.textPrimary,
                           ),
                         ),
-                        const SizedBox(width: 16),
-                        InkWell(
-                          onTap: widget.onBrowseFolder,
-                          borderRadius: BorderRadius.circular(4),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              SvgPicture.asset(
-                                'assets/icons/icon_folder.svg',
-                                width: 14,
-                                height: 14,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                'Choose folder',
-                                style: OttoTypography.inter(
-                                  size: 12,
-                                  color: OttoColors.textPrimary,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
                       ],
                     ),
                   Flexible(
@@ -259,7 +257,8 @@ class _LauncherComposerState extends State<LauncherComposer> {
                               for (final m in widget.availableModels)
                                 PopupMenuItem(
                                   value: m,
-                                  child: Text(m, style: const TextStyle(fontSize: 12)),
+                                  child: Text(m,
+                                      style: const TextStyle(fontSize: 12)),
                                 ),
                             ],
                             child: Text(
@@ -273,41 +272,37 @@ class _LauncherComposerState extends State<LauncherComposer> {
                             ),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        Text(
-                          'High',
-                          style: OttoTypography.inter(
-                            size: 12,
-                            color: OttoColors.textMuted,
-                          ),
-                        ),
-                        const SizedBox(width: 10),
-                        InkWell(
-                          onTap: widget.onToggleAuto,
-                          borderRadius: BorderRadius.circular(4),
-                          child: Text(
-                            'Auto',
-                            style: OttoTypography.inter(
-                              size: 12,
-                              color: widget.isAutoEnabled
-                                  ? OttoColors.textPrimary
-                                  : OttoColors.textMuted,
+                        if (widget.onToggleAuto != null) ...[
+                          const SizedBox(width: 10),
+                          InkWell(
+                            onTap: widget.onToggleAuto,
+                            borderRadius: BorderRadius.circular(4),
+                            child: Text(
+                              'Auto',
+                              style: OttoTypography.inter(
+                                size: 12,
+                                color: widget.isAutoEnabled
+                                    ? OttoColors.textPrimary
+                                    : OttoColors.textMuted,
+                              ),
                             ),
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        Tooltip(
-                          message: 'Sync & Guardrail Status',
-                          child: InkWell(
-                            onTap: widget.onStatusRingTap,
-                            borderRadius: BorderRadius.circular(999),
-                            child: SvgPicture.asset(
-                              'assets/icons/status_ring.svg',
-                              width: 12,
-                              height: 12,
+                        ],
+                        if (widget.onStatusRingTap != null) ...[
+                          const SizedBox(width: 10),
+                          Tooltip(
+                            message: 'Sync & Guardrail Status',
+                            child: InkWell(
+                              onTap: widget.onStatusRingTap,
+                              borderRadius: BorderRadius.circular(999),
+                              child: SvgPicture.asset(
+                                'assets/icons/status_ring.svg',
+                                width: 12,
+                                height: 12,
+                              ),
                             ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
@@ -355,8 +350,10 @@ class _LauncherComposerState extends State<LauncherComposer> {
                             color: _syncHovered
                                 ? OttoColors.hoverSurface
                                 : OttoColors.buttonBg,
-                            borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                            border: Border.all(color: OttoColors.borderInput, width: 1),
+                            borderRadius:
+                                BorderRadius.circular(OttoRadii.buttonMd),
+                            border: Border.all(
+                                color: OttoColors.borderInput, width: 1),
                           ),
                           alignment: Alignment.center,
                           child: Text(

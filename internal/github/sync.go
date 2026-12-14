@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -135,17 +136,21 @@ func (c *SyncClient) CreateStackedPR(ctx context.Context, title, body, headBranc
 	}
 
 	var raw struct {
-		ID        int64     `json:"id"`
-		Number    int       `json:"number"`
-		Title     string    `json:"title"`
-		Body      string    `json:"body"`
-		State     string    `json:"state"`
-		Draft     bool      `json:"draft"`
-		Merged    bool      `json:"merged"`
-		Mergeable *bool     `json:"mergeable"`
-		HTMLURL   string    `json:"html_url"`
-		Head      struct{ Ref string `json:"ref"` } `json:"head"`
-		Base      struct{ Ref string `json:"ref"` } `json:"base"`
+		ID        int64  `json:"id"`
+		Number    int    `json:"number"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		State     string `json:"state"`
+		Draft     bool   `json:"draft"`
+		Merged    bool   `json:"merged"`
+		Mergeable *bool  `json:"mergeable"`
+		HTMLURL   string `json:"html_url"`
+		Head      struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 	}
@@ -169,6 +174,55 @@ func (c *SyncClient) CreateStackedPR(ctx context.Context, title, body, headBranc
 		CreatedAt: raw.CreatedAt,
 		UpdatedAt: raw.UpdatedAt,
 	}, nil
+}
+
+// FindOpenPRByHead reconciles a retry against GitHub before another PR create
+// request, avoiding duplicate pull requests after an ambiguous network result.
+func (c *SyncClient) FindOpenPRByHead(ctx context.Context, headBranch string) (*PullRequest, error) {
+	if c.owner == "" || c.repo == "" {
+		return nil, errors.New("GitHub repository owner and repo name must be configured")
+	}
+	endpoint := fmt.Sprintf("/repos/%s/%s/pulls?state=open&head=%s", c.owner, c.repo, url.QueryEscape(c.owner+":"+headBranch))
+	respBytes, status, err := c.sendRequest(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return nil, err
+	}
+	if status != http.StatusOK {
+		return nil, fmt.Errorf("find PR by head returned status %d: %s", status, string(respBytes))
+	}
+	var raw []struct {
+		ID      int64  `json:"id"`
+		Number  int    `json:"number"`
+		Title   string `json:"title"`
+		Body    string `json:"body"`
+		State   string `json:"state"`
+		Draft   bool   `json:"draft"`
+		Merged  bool   `json:"merged"`
+		HTMLURL string `json:"html_url"`
+		Head    struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+		CreatedAt time.Time `json:"created_at"`
+		UpdatedAt time.Time `json:"updated_at"`
+	}
+	if err := json.Unmarshal(respBytes, &raw); err != nil {
+		return nil, fmt.Errorf("decode PR search response: %w", err)
+	}
+	for _, pr := range raw {
+		if pr.Head.Ref != headBranch {
+			continue
+		}
+		return &PullRequest{
+			ID: pr.ID, Number: pr.Number, Title: pr.Title, Body: pr.Body,
+			State: pr.State, IsDraft: pr.Draft, Merged: pr.Merged,
+			HTMLURL: pr.HTMLURL, HeadRef: pr.Head.Ref, BaseRef: pr.Base.Ref,
+			CreatedAt: pr.CreatedAt, UpdatedAt: pr.UpdatedAt,
+		}, nil
+	}
+	return nil, nil
 }
 
 // UpdatePRBase retargets the base branch of an existing PR (crucial during restacks).
@@ -202,17 +256,21 @@ func (c *SyncClient) GetPRStatus(ctx context.Context, prNumber int) (*PullReques
 	}
 
 	var raw struct {
-		ID        int64     `json:"id"`
-		Number    int       `json:"number"`
-		Title     string    `json:"title"`
-		Body      string    `json:"body"`
-		State     string    `json:"state"`
-		Draft     bool      `json:"draft"`
-		Merged    bool      `json:"merged"`
-		Mergeable *bool     `json:"mergeable"`
-		HTMLURL   string    `json:"html_url"`
-		Head      struct{ Ref string `json:"ref"` } `json:"head"`
-		Base      struct{ Ref string `json:"ref"` } `json:"base"`
+		ID        int64  `json:"id"`
+		Number    int    `json:"number"`
+		Title     string `json:"title"`
+		Body      string `json:"body"`
+		State     string `json:"state"`
+		Draft     bool   `json:"draft"`
+		Merged    bool   `json:"merged"`
+		Mergeable *bool  `json:"mergeable"`
+		HTMLURL   string `json:"html_url"`
+		Head      struct {
+			Ref string `json:"ref"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
 		CreatedAt time.Time `json:"created_at"`
 		UpdatedAt time.Time `json:"updated_at"`
 	}

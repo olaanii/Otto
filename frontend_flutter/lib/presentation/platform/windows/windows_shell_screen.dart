@@ -1,10 +1,21 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'package:path/path.dart' as paths;
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'workspace_split.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:uuid/uuid.dart';
 import '../../../core/constants/api_endpoints.dart';
 import '../../../core/errors/exceptions.dart';
+import '../../../core/platform/slice_check_runner.dart';
 import '../../../core/platform/url_launcher_helper.dart';
+import '../../../core/platform/window_manager_service.dart';
+import '../../../core/storage/local_prompt_session_history.dart';
+import '../../../data/datasources/chat_data_source.dart';
 import '../../../domain/models/atomic_commit_unit.dart';
 import '../../../domain/models/diff_hunk.dart';
 import '../../../domain/models/ide_agent_profile.dart';
@@ -15,19 +26,32 @@ import '../../providers/llm_selector_provider.dart';
 import '../../providers/rebase_canvas_provider.dart';
 import '../../providers/workspace_provider.dart';
 import '../../widgets/agent/prompt_stream_ticker.dart';
-import '../../widgets/hud/floating_hud_card.dart';
-import '../../screens/clerk_sign_in_screen.dart';
 import '../../screens/settings_dialog.dart';
-import 'windows_agent_card.dart';
+import '../../screens/clerk_sign_in_screen.dart';
+import 'windows_agent_connector.dart';
 import 'windows_content_dialog.dart';
 import 'windows_fluent_theme.dart';
 import 'restart_to_update_button.dart';
 import 'windows_launcher_composer.dart';
 import 'windows_session_launcher.dart';
 import 'windows_session_sidebar.dart';
+import 'windows_plan_journey.dart';
+import 'windows_agent_chat_workspace.dart';
+import 'windows_plan_stack.dart';
+import 'windows_review_publish_journey.dart';
+import 'windows_rebase_journey.dart';
+import 'windows_sync_rebase_outcomes.dart';
 import 'windows_slice_workspace.dart';
 import 'windows_title_bar.dart';
 import 'windows_working_changes.dart';
+import '../../widgets/agent/editor_connection_screen.dart';
+import 'windows_agent_session_recovery.dart';
+import 'windows_settings_workspace.dart';
+import 'workspace_switch_task_warning.dart';
+import 'windows_branch_switch_dialog.dart';
+import 'windows_branch_switch_outcome.dart';
+import '../../widgets/dialogs/destructive_confirmation_dialog.dart';
+import '../../widgets/dialogs/workspace_switch_confirmation_dialog.dart';
 
 /// Validates that an external browser URL uses an HTTP or HTTPS scheme.
 bool isSafeExternalHttpUrl(String url) {
@@ -58,6 +82,116 @@ String resolvePullRequestUrl({
   return 'https://github.com';
 }
 
+@visibleForTesting
+({
+  String? owner,
+  String? repo,
+  DateTime? lastSyncedAt,
+}) parseGitHubSyncMetadata(Map<String, dynamic>? data) {
+  final owner = (data?['owner'] as String?)?.trim();
+  final repo = (data?['repo'] as String?)?.trim();
+  final hasRemote = owner?.isNotEmpty == true && repo?.isNotEmpty == true;
+  final rawSynced = (data?['lastSyncedAt'] as String?)?.trim();
+  return (
+    owner: hasRemote ? owner : null,
+    repo: hasRemote ? repo : null,
+    lastSyncedAt: rawSynced == null || rawSynced.isEmpty
+        ? null
+        : DateTime.tryParse(rawSynced),
+  );
+}
+
+@visibleForTesting
+String workspaceCheckSnapshot(WorkspaceState workspace) => jsonEncode([
+      workspace.repositoryPath,
+      workspace.currentBranch,
+      workingSnapshotSignature(workspace),
+      for (final commit in workspace.stackGraph.commits)
+        [
+          commit.id,
+          commit.conventionalTitle,
+          commit.changedFiles,
+          commit.totalLoc
+        ],
+    ]);
+
+/// Stable map key for transient composer drafts belonging to one workspace.
+String agentDraftWorkspaceKey(String repositoryPath) {
+  final cleanPath = repositoryPath.trim();
+  if (cleanPath.isEmpty) return '';
+  final absolutePath = paths.normalize(paths.absolute(cleanPath));
+  return Platform.isWindows ? absolutePath.toLowerCase() : absolutePath;
+}
+
+class _WorkspaceContextLine extends StatefulWidget {
+  const _WorkspaceContextLine(
+      {required this.name,
+      required this.branch,
+      required this.slice,
+      required this.status,
+      required this.details});
+  final String name, branch, slice, status, details;
+
+  @override
+  State<_WorkspaceContextLine> createState() => _WorkspaceContextLineState();
+}
+
+class _WorkspaceContextLineState extends State<_WorkspaceContextLine> {
+  bool focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    const style = TextStyle(fontSize: 12, color: OttoColors.textSecondary);
+    return Focus(
+      includeSemantics: false,
+      onFocusChange: (value) => setState(() => focused = value),
+      child: Semantics(
+        container: true,
+        focusable: true,
+        focused: focused,
+        label: widget.details,
+        excludeSemantics: true,
+        child: Tooltip(
+          excludeFromSemantics: true,
+          message: widget.details,
+          child: Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+            decoration: BoxDecoration(
+                color: OttoColors.surface,
+                border: Border.all(
+                    color:
+                        focused ? OttoColors.accentCyan : OttoColors.border)),
+            child: Row(children: [
+              const Icon(Icons.folder_outlined,
+                  size: 15, color: OttoColors.textSecondary),
+              const SizedBox(width: 7),
+              Flexible(
+                  child: Text(widget.name,
+                      style: style.copyWith(
+                          color: OttoColors.textPrimary,
+                          fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis)),
+              const SizedBox(width: 18),
+              const Icon(Icons.account_tree_outlined,
+                  size: 14, color: OttoColors.textSecondary),
+              const SizedBox(width: 7),
+              Expanded(
+                  flex: 2,
+                  child: Text(widget.branch,
+                      style: style, overflow: TextOverflow.ellipsis)),
+              const SizedBox(width: 12),
+              Text(widget.slice, style: style),
+              const SizedBox(width: 18),
+              Text(widget.status, style: style),
+            ]),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// Complete Windows 11 Fluent Desktop Workspace screen.
 /// Implements authentic Fluent Design System 2 guidelines (Mica, Acrylic,
 /// Segoe UI Variable typography, CommandBar, NavigationView, ContentDialogs),
@@ -77,26 +211,53 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   bool _isOpeningRepo = false;
   String _searchFilter = '';
   late bool _isSessionLauncher = widget.initialSessionLauncher;
+  bool _showPlanJourney = false;
+  String _planInstructions = '';
   bool _isLauncherSidebarOpen = true;
   String? _selectedSessionId;
   String? _selectedBaseBranch;
+  bool _reopenedPromptSession = false;
   bool _showRulesPanel = false;
   bool _showSyncPopover = false;
   bool _isDagMode = false;
-  int _selectedSliceIndex = 0;
   bool _isSplitDiff = false;
 
   // Workspace & view states
-  int _stackedPrSubView = 0; // 0 = Stacked PRs, 1 = Working changes, 2 = Sync and recovery
+  int _stackedPrSubView =
+      0; // 0 = Stacked PRs, 1 = Working changes, 2 = Sync and recovery
   int _selectedBranchIndex = 0;
   int _selectedWorkingCommitIndex = 0;
+  final _checkResults = <String, SliceCheckResult>{};
+  String? _checkedSnapshot;
+  String? _runningSlice;
+  SliceCheckCancellation? _checkRun;
+
+  String _checkSnapshot(WorkspaceState workspace) =>
+      workspaceCheckSnapshot(workspace);
   String? _selectedAgentId;
+  bool _showAgentSessionRecovery = false;
+  bool _refreshingEditor = false;
+  String? _editorRefreshMessage;
+  String? _sessionEditorId;
+  bool _showBranchSwitchOutcome = false;
+  WindowsBranchSwitchOutcomeKind? _branchSwitchOutcomeKind;
+  String _branchSwitchRepositoryName = '';
+  String _branchSwitchBranchName = '';
+  String? _branchSwitchError;
   bool _showSyncBanner = false;
   String? _selectedRebaseRow;
   final Map<String, String> _rebaseActions = {};
   String? _githubOwner;
   String? _githubRepo;
   DateTime? _lastSyncedAt;
+  int _syncMetaGeneration = 0;
+  final LocalPromptSessionHistory _promptSessionStore =
+      LocalPromptSessionHistory();
+  List<LocalPromptSession> _promptSessions = const [];
+  List<LocalPromptMessage> _conversationTranscript = const [];
+  LocalPromptSelectedScopeSnapshot? _selectedScopeSnapshot;
+  final Map<(String, String?), TextEditingValue> _chatDrafts = {};
+  final Map<String, TextEditingValue> _launcherDrafts = {};
 
   // Quick commit controllers
   final TextEditingController _summaryController = TextEditingController();
@@ -105,29 +266,403 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   String? _generatedCommitDescription;
   bool _isGeneratingAiCommit = false;
   bool _isCommitting = false;
+  bool _quickCommitPending = false;
+  late final HotkeyHudNotifier _hud;
+  int _quickCommitRevision = 0;
 
   @override
   void initState() {
     super.initState();
+    _hud = ref.read(hotkeyHudProvider.notifier)..openPalette = _openPalette;
+    FocusManager.instance.addEarlyKeyEventHandler(_shortcut);
     unawaited(_refreshDaemonSyncMeta());
+    unawaited(_loadPromptSessions());
+    WindowManagerService.instance
+        .setQuitConfirmation(_confirmQuitWithWorkInProgress);
+  }
+
+  Future<void> _loadPromptSessions() async {
+    try {
+      final sessions = await _promptSessionStore.load();
+      if (mounted) setState(() => _promptSessions = sessions);
+    } catch (_) {
+      if (mounted) setState(() => _promptSessions = const []);
+    }
+  }
+
+  String _sessionGroup(DateTime createdAt) {
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final day = DateTime(createdAt.year, createdAt.month, createdAt.day);
+    if (day == today) return 'Today';
+    if (day == today.subtract(const Duration(days: 1))) return 'Yesterday';
+    return 'Earlier';
+  }
+
+  LauncherSessionItem _toSidebarSession(LocalPromptSession session,
+      {bool includeTranscript = false}) {
+    return LauncherSessionItem(
+      id: session.id,
+      title: session.title,
+      subtitle: [session.repositoryName, session.branch]
+          .where((value) => value.isNotEmpty)
+          .join(' · '),
+      group: _sessionGroup(session.createdAt),
+      timeLabel: _formatRelativeTime(session.createdAt),
+      repositoryPath: session.repositoryPath,
+      branch: session.branch,
+      prompt: session.latestPrompt,
+      promptHistory: session.messages.isEmpty
+          ? [session.prompt]
+          : session.messages
+              .where((message) => message.role == 'user')
+              .map((message) => message.text)
+              .toList(growable: false),
+      selectedScopeSnapshot: session.selectedScopeSnapshot,
+      searchText: includeTranscript
+          ? [
+              session.prompt,
+              for (final message in session.messages) message.text
+            ].join('\n')
+          : '',
+    );
+  }
+
+  LocalPromptMessage? _localChatReply(String prompt, WorkspaceState workspace) {
+    final question =
+        prompt.trim().toLowerCase().replaceFirst(RegExp(r'[?!.]+$'), '');
+    if (LocalPromptMessage.requestsPublication(prompt)) {
+      return const LocalPromptMessage(
+        role: 'assistant',
+        text:
+            'Open Publish Review to check the destination and commits. Nothing has been pushed or merged.',
+        action: 'openPublishReview',
+      );
+    }
+    if (const {'hi', 'hello', 'hey', 'help', 'what can you do'}
+        .contains(question)) {
+      return const LocalPromptMessage(
+          role: 'assistant',
+          text:
+              'I can summarize the current changes, list changed files, or help plan commits. Ask “What changed?” or describe how you want to group your changes.');
+    }
+    if (!const {
+      'explain this workspace',
+      'what changed',
+      'show changes',
+      'summarize changes',
+      'summarize my changes',
+      'status',
+      'git status',
+      'list changed files',
+      'which files changed',
+      'what files changed'
+    }.contains(question)) return null;
+    if (workspace.isLoading || workspace.errorMessage != null) {
+      return const LocalPromptMessage(
+          role: 'assistant',
+          text:
+              'The working tree is unavailable. Check Working changes and try again.');
+    }
+    final files = workspace.uncommittedDiffs;
+    final branch = workspace.verifiedBranch.isEmpty
+        ? workspace.currentBranch
+        : workspace.verifiedBranch;
+    final summary = StringBuffer('${workspace.repositoryName} · $branch\n');
+    if (files.isEmpty) {
+      summary.write('There are no pending changes.');
+    } else {
+      final added = files.fold<int>(0, (sum, file) => sum + file.additions);
+      final deleted = files.fold<int>(0, (sum, file) => sum + file.deletions);
+      summary.write(
+          '${files.length} changed ${files.length == 1 ? "file" : "files"} · +$added −$deleted');
+      for (final file in files.take(8)) {
+        summary
+            .write('\n${file.filePath}  +${file.additions} −${file.deletions}');
+      }
+      if (files.length > 8)
+        summary.write(
+            '\n…and ${files.length - 8} more. See Working changes for the full list.');
+    }
+    return LocalPromptMessage(role: 'assistant', text: summary.toString());
+  }
+
+  LocalPromptMessage _chatRequest(String text, LocalPromptMessage? reply) =>
+      LocalPromptMessage(
+          text: text,
+          action: (reply?.action?.startsWith('chat:') ?? false)
+              ? reply!.action
+              : reply == null
+                  ? null
+                  : (reply.action == 'openPublishReview'
+                      ? 'publishHandoffRequest'
+                      : 'localQuestion'));
+
+  Future<bool> _startPromptSession(
+    String prompt, {
+    String? expectedRepositoryPath,
+    LocalPromptMessage? providerReply,
+  }) async {
+    final normalizedPrompt = prompt.trim();
+    if (normalizedPrompt.isEmpty) return false;
+    final workspace = ref.read(workspaceProvider);
+    final repositoryPath =
+        (expectedRepositoryPath ?? workspace.repositoryPath).trim();
+    if (expectedRepositoryPath != null &&
+        !_sameRepositoryPath(workspace.repositoryPath, repositoryPath)) {
+      return false;
+    }
+    final available =
+        repositoryPath.isNotEmpty && await Directory(repositoryPath).exists();
+    if (!mounted) return false;
+    if (!available) {
+      _showFluentInfoBar(
+        message: 'Choose an available repository before starting a session.',
+        isError: true,
+      );
+      return false;
+    }
+
+    if (!_sameRepositoryPath(
+        ref.read(workspaceProvider).repositoryPath, repositoryPath))
+      return false;
+    final reply = providerReply ?? _localChatReply(normalizedPrompt, workspace);
+    final session = LocalPromptSession(
+      id: const Uuid().v4(),
+      prompt: normalizedPrompt,
+      repositoryPath: repositoryPath,
+      repositoryName: workspace.repositoryName,
+      branch: workspace.localBranches.contains(_selectedBaseBranch)
+          ? _selectedBaseBranch!
+          : (workspace.verifiedBranch.isNotEmpty
+              ? workspace.verifiedBranch
+              : workspace.currentBranch),
+      createdAt: DateTime.now(),
+      messages: [
+        _chatRequest(normalizedPrompt, reply),
+        if (reply != null) reply
+      ],
+    );
+    try {
+      final sessions = await _promptSessionStore.add(session);
+      if (!mounted) return false;
+      setState(() => _promptSessions = sessions);
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+          message: 'Session history could not be saved: $error',
+          isError: true,
+        );
+      }
+      return false;
+    }
+    if (!mounted) return false;
+    if (!_sameRepositoryPath(
+        ref.read(workspaceProvider).repositoryPath, repositoryPath)) {
+      return true;
+    }
+    setState(() {
+      _selectedSessionId = session.id;
+      _reopenedPromptSession = false;
+      _planInstructions = session.latestPlan;
+      _conversationTranscript = session.messages;
+      _selectedScopeSnapshot = null;
+      _showPlanJourney = true;
+      _isSessionLauncher = false;
+    });
+    return true;
+  }
+
+  Future<bool> _appendPromptToSession(
+    String prompt, {
+    required String repositoryPath,
+    required String? sessionId,
+    LocalPromptMessage? providerReply,
+  }) async {
+    final normalizedPrompt = prompt.trim();
+    if (normalizedPrompt.isEmpty) return false;
+    if (!_sameRepositoryPath(
+        ref.read(workspaceProvider).repositoryPath, repositoryPath)) {
+      return false;
+    }
+    if (sessionId == null) {
+      return _startPromptSession(
+        normalizedPrompt,
+        expectedRepositoryPath: repositoryPath,
+        providerReply: providerReply,
+      );
+    }
+    final session =
+        _promptSessions.where((entry) => entry.id == sessionId).firstOrNull;
+    if (session == null ||
+        !_sameRepositoryPath(session.repositoryPath, repositoryPath)) {
+      return false;
+    }
+    try {
+      final reply = providerReply ??
+          _localChatReply(normalizedPrompt, ref.read(workspaceProvider));
+      final sessions = await _promptSessionStore.appendMessage(
+        sessionId,
+        _chatRequest(normalizedPrompt, reply),
+        reply: reply,
+      );
+      if (!mounted) return false;
+      final selected = sessions.where((session) => session.id == sessionId);
+      if (selected.isEmpty) return false;
+      if (!_sameRepositoryPath(
+              ref.read(workspaceProvider).repositoryPath, repositoryPath) ||
+          _selectedSessionId != sessionId) {
+        return true;
+      }
+      setState(() {
+        _promptSessions = sessions;
+        _conversationTranscript = selected.first.messages;
+        if (reply == null) {
+          _planInstructions = normalizedPrompt;
+          _reopenedPromptSession = false;
+          _selectedScopeSnapshot = null;
+        }
+      });
+      return true;
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+          message: 'This conversation could not be updated: $error',
+          isError: true,
+        );
+      }
+      return false;
+    }
+  }
+
+  bool _sameRepositoryPath(String first, String second) {
+    if (first.trim().isEmpty || second.trim().isEmpty) return false;
+    return agentDraftWorkspaceKey(first) == agentDraftWorkspaceKey(second);
+  }
+
+  Future<void> _openPromptSession(LauncherSessionItem item) async {
+    final prompt = item.prompt;
+    if (prompt == null || prompt.trim().isEmpty) return;
+    final target = item.repositoryPath?.trim() ?? '';
+    if (target.isNotEmpty &&
+        !_sameRepositoryPath(
+            ref.read(workspaceProvider).repositoryPath, target)) {
+      final available = await Directory(target).exists();
+      if (!mounted) return;
+      if (!available) {
+        _showFluentInfoBar(
+          message: 'The repository saved with this session is unavailable.',
+          isError: true,
+        );
+        return;
+      }
+      await _openRepositoryPath(target);
+      if (!mounted ||
+          !_sameRepositoryPath(
+              ref.read(workspaceProvider).repositoryPath, target)) {
+        return;
+      }
+    }
+    final workspace = ref.read(workspaceProvider);
+    setState(() {
+      _selectedSessionId = item.id;
+      _reopenedPromptSession = true;
+      _selectedBaseBranch =
+          workspace.localBranches.contains(item.branch) ? item.branch : null;
+      final saved =
+          _promptSessions.where((session) => session.id == item.id).firstOrNull;
+      _planInstructions = saved?.latestPlan ?? prompt;
+      _conversationTranscript = saved?.messages.isNotEmpty == true
+          ? saved!.messages
+          : (item.promptHistory.isEmpty ? [prompt] : item.promptHistory)
+              .map((text) => LocalPromptMessage(text: text))
+              .toList(growable: false);
+      _selectedScopeSnapshot = item.selectedScopeSnapshot;
+      _showPlanJourney = true;
+      _isSessionLauncher = false;
+      _showRulesPanel = false;
+      _showBranchSwitchOutcome = false;
+      _selectedTabIndex = 0;
+      _stackedPrSubView = 0;
+    });
+  }
+
+  Future<void> _persistSelectedScopeSnapshot(
+    LocalPromptSelectedScopeSnapshot? snapshot,
+  ) async {
+    final sessionId = _selectedSessionId;
+    if (sessionId == null) return;
+    setState(() => _selectedScopeSnapshot = snapshot);
+    try {
+      final sessions = await _promptSessionStore.updateSelectedScopeSnapshot(
+        sessionId,
+        snapshot,
+      );
+      if (mounted) setState(() => _promptSessions = sessions);
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+          message:
+              'The selected slice could not be saved with this session: $error',
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _appendTranscriptMessage(LocalPromptMessage message) async {
+    final sessionId = _selectedSessionId;
+    if (sessionId == null) return;
+    try {
+      final sessions = await _promptSessionStore.appendMessage(
+        sessionId,
+        message,
+      );
+      if (!mounted) return;
+      final selected = sessions.where((session) => session.id == sessionId);
+      if (selected.isEmpty || _selectedSessionId != sessionId) return;
+      setState(() {
+        _promptSessions = sessions;
+        _conversationTranscript = selected.first.messages;
+      });
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+          message: 'Conversation result could not be saved: $error',
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _recordAgentLifecycleEvent(AgentChatLifecycleEvent event) async {
+    if (event.selectedScopeSnapshot != null) {
+      await _persistSelectedScopeSnapshot(event.selectedScopeSnapshot);
+    }
+    await _appendTranscriptMessage(event.message);
+  }
+
+  void _openPublishReviewFromChat() {
+    setState(() {
+      _showPlanJourney = false;
+      _selectedTabIndex = 0;
+      _stackedPrSubView = 3;
+    });
   }
 
   Future<void> _refreshDaemonSyncMeta() async {
+    final generation = ++_syncMetaGeneration;
     try {
       final client = ref.read(apiClientProvider);
-      final resp = await client.get<Map<String, dynamic>>(ApiEndpoints.syncStatus);
+      final resp =
+          await client.get<Map<String, dynamic>>(ApiEndpoints.syncStatus);
       final data = resp.data;
-      if (data != null && mounted) {
-        final owner = (data['owner'] as String?)?.trim();
-        final repo = (data['repo'] as String?)?.trim();
-        final rawSynced = (data['lastSyncedAt'] as String?)?.trim();
-        final parsedSynced = (rawSynced != null && rawSynced.isNotEmpty)
-            ? DateTime.tryParse(rawSynced)
-            : null;
+      if (mounted && generation == _syncMetaGeneration) {
+        final metadata = parseGitHubSyncMetadata(data);
         setState(() {
-          if (owner != null && owner.isNotEmpty) _githubOwner = owner;
-          if (repo != null && repo.isNotEmpty) _githubRepo = repo;
-          if (parsedSynced != null) _lastSyncedAt = parsedSynced;
+          _githubOwner = metadata.owner;
+          _githubRepo = metadata.repo;
+          _lastSyncedAt = metadata.lastSyncedAt;
         });
       }
     } catch (_) {}
@@ -148,7 +683,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     }
     final name = (fullName ?? '').trim();
     if (name.isNotEmpty) {
-      final parts = name.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
+      final parts =
+          name.split(RegExp(r'\s+')).where((p) => p.isNotEmpty).toList();
       if (parts.length >= 2) {
         return '${parts[0][0]}${parts[1][0]}'.toUpperCase();
       }
@@ -159,6 +695,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
   @override
   void dispose() {
+    FocusManager.instance.removeEarlyKeyEventHandler(_shortcut);
+    if (_hud.openPalette == _openPalette) _hud.openPalette = null;
+    _checkRun?.cancel();
+    WindowManagerService.instance.setQuitConfirmation(null);
     _summaryController.dispose();
     _scopeController.dispose();
     super.dispose();
@@ -175,18 +715,24 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         content: Container(
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
-            color: isError ? FluentMicaColors.closeButtonPressed : const Color(0xFF1B5E20),
+            color: isError
+                ? FluentMicaColors.closeButtonPressed
+                : const Color(0xFF1B5E20),
             borderRadius: BorderRadius.circular(8),
             boxShadow: FluentElevation.flyout(true),
             border: Border.all(
-              color: isError ? FluentMicaColors.closeButtonHover : FluentMicaColors.gitAdded,
+              color: isError
+                  ? FluentMicaColors.closeButtonHover
+                  : FluentMicaColors.gitAdded,
               width: 1,
             ),
           ),
           child: Row(
             children: [
               Icon(
-                isError ? Icons.error_outline_rounded : Icons.check_circle_outline_rounded,
+                isError
+                    ? Icons.error_outline_rounded
+                    : Icons.check_circle_outline_rounded,
                 color: Colors.white,
                 size: 18,
               ),
@@ -194,7 +740,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               Expanded(
                 child: Text(
                   message,
-                  style: FluentTypography.bodyStrong.copyWith(color: Colors.white, fontSize: 13),
+                  style: FluentTypography.bodyStrong
+                      .copyWith(color: Colors.white, fontSize: 13),
                 ),
               ),
             ],
@@ -202,6 +749,49 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         ),
       ),
     );
+  }
+
+  Future<bool> _confirmQuitWithWorkInProgress() async {
+    if (!mounted) return true;
+    final workspace = ref.read(workspaceProvider);
+    final llm = ref.read(llmSelectorProvider);
+    final hasVerifiedChanges = workspace.uncommittedDiffs.isNotEmpty;
+    final statusUnknown =
+        workspace.isLoading || workspace.errorMessage?.isNotEmpty == true;
+    final agentWorking = llm.isRefining || llm.activeStreamingText != null;
+    final drafts = [..._chatDrafts.values, ..._launcherDrafts.values]
+        .where((value) => value.text.trim().isNotEmpty)
+        .length;
+    if (!hasVerifiedChanges && !statusUnknown && !agentWorking && drafts == 0)
+      return true;
+
+    final additions = workspace.uncommittedDiffs
+        .fold<int>(0, (sum, file) => sum + file.additions);
+    final deletions = workspace.uncommittedDiffs
+        .fold<int>(0, (sum, file) => sum + file.deletions);
+    final detail = [
+      if (drafts > 0)
+        'Quitting will discard $drafts unsent ${drafts == 1 ? 'draft' : 'drafts'}.',
+      if (agentWorking) 'An agent task is still running.',
+      if (statusUnknown)
+        'Otto cannot verify the current working tree.'
+      else if (hasVerifiedChanges)
+        '${workspace.repositoryName} · ${workspace.uncommittedDiffs.length} changed files · +$additions −$deletions lines',
+    ].join('\n');
+    await WindowManagerService.instance.showAndFocus();
+    if (!mounted) return false;
+    var confirmed = false;
+    await DestructiveConfirmationDialog.show(
+      context,
+      title: 'Quit Otto?',
+      description:
+          'Local files will stay on disk. Cancel to keep working in Otto.',
+      targetDetails: detail,
+      actionLabel: 'Quit Otto',
+      onCancel: () {},
+      onConfirm: () => confirmed = true,
+    );
+    return confirmed;
   }
 
   Future<void> _handleSyncNow() async {
@@ -231,7 +821,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       }
       await _refreshDaemonSyncMeta();
       _showFluentInfoBar(
-        message: 'Successfully pushed ${workspace.stackGraph.commits.length} atomic commits to GitHub!',
+        message:
+            'Successfully pushed ${workspace.stackGraph.commits.length} atomic commits to GitHub!',
       );
       await _openPullRequest({'commit': latestCommit});
     }
@@ -242,15 +833,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     if (_githubOwner == null || _githubRepo == null) {
       await _refreshDaemonSyncMeta();
     }
-    final workspace = ref.read(workspaceProvider);
-    final owner = (_githubOwner?.isNotEmpty == true)
-        ? _githubOwner
-        : workspace.githubUser;
-    final repo = (_githubRepo?.isNotEmpty == true)
-        ? _githubRepo
-        : (workspace.repositoryName != 'Otto' && workspace.repositoryName.isNotEmpty
-            ? workspace.repositoryName
-            : null);
+    final owner = _githubOwner;
+    final repo = _githubRepo;
 
     final url = resolvePullRequestUrl(
       prUrl: branch['prUrl'] as String?,
@@ -282,7 +866,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     );
   }
 
-  Future<void> _openRepositoryPath(String path) async {
+  Future<void> _openRepositoryPath(String path,
+      {bool autoInit = false, bool switchConfirmed = false}) async {
     var cleanPath = path.trim();
     if ((cleanPath.startsWith('"') && cleanPath.endsWith('"')) ||
         (cleanPath.startsWith("'") && cleanPath.endsWith("'"))) {
@@ -290,18 +875,112 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     }
     if (cleanPath.isEmpty) return;
 
+    final currentWorkspace = ref.read(workspaceProvider);
+    final currentPath = currentWorkspace.repositoryPath.trim();
+    final sameWorkspace = _sameRepositoryPath(currentPath, cleanPath);
+    if (!switchConfirmed && currentPath.isNotEmpty && !sameWorkspace) {
+      final targetExists = Directory(cleanPath).existsSync();
+      final hasGitMetadata = targetExists &&
+          (Directory('$cleanPath${Platform.pathSeparator}.git').existsSync() ||
+              File('$cleanPath${Platform.pathSeparator}.git').existsSync());
+      final warnings = <String>[];
+      if (currentWorkspace.isLoading || currentWorkspace.errorMessage != null) {
+        warnings.add(
+            'Current worktree status is not fully verified. Refresh it before switching if you need a precise change list.');
+      } else if (currentWorkspace.uncommittedDiffs.isNotEmpty) {
+        final additions = currentWorkspace.uncommittedDiffs
+            .fold<int>(0, (sum, diff) => sum + diff.additions);
+        final deletions = currentWorkspace.uncommittedDiffs
+            .fold<int>(0, (sum, diff) => sum + diff.deletions);
+        warnings.add(
+            '${currentWorkspace.uncommittedDiffs.length} changed files remain in ${currentWorkspace.repositoryName} (+$additions / −$deletions). Switching repositories leaves those files on disk.');
+      }
+      final taskWarning = workspaceSwitchTaskWarning(
+        currentWorkspace,
+        ref.read(llmSelectorProvider),
+      );
+      if (taskWarning != null) warnings.add(taskWarning);
+      var confirmed = false;
+      await WorkspaceSwitchConfirmationDialog.show(
+        context,
+        currentWorkspace: WorkspaceSwitchDetails(
+          title: currentWorkspace.repositoryName,
+          details: [
+            currentPath,
+            'Branch: ${currentWorkspace.verifiedBranch.isEmpty ? 'not verified' : currentWorkspace.verifiedBranch}',
+          ],
+        ),
+        targetWorkspace: WorkspaceSwitchDetails(
+          title: cleanPath
+                  .split(RegExp(r'[\\/]'))
+                  .where((part) => part.isNotEmpty)
+                  .lastOrNull ??
+              cleanPath,
+          details: [
+            cleanPath,
+            hasGitMetadata
+                ? 'Git repository detected'
+                : 'Git repository not detected',
+          ],
+        ),
+        switchImpactSummary:
+            'Otto will open the target repository. The current repository and its files stay on disk.',
+        changedWorktreeWarnings: warnings,
+        targetValidationMessage: !targetExists
+            ? 'This folder is no longer available.'
+            : (!hasGitMetadata && !autoInit
+                ? 'This folder does not appear to be a Git repository.'
+                : null),
+        onStay: () {},
+        onSwitch: () => confirmed = true,
+        onChooseRepository: () =>
+            unawaited(Future<void>.microtask(() => _handleOpenRepository())),
+      );
+      if (confirmed && mounted) {
+        await _openRepositoryPath(cleanPath,
+            autoInit: autoInit, switchConfirmed: true);
+      }
+      return;
+    }
+
     try {
       final client = ref.read(apiClientProvider);
       final res = await client.post<Map<String, dynamic>>(
         ApiEndpoints.workspaceOpen,
-        data: {'path': cleanPath, 'autoInit': true},
+        data: {'path': cleanPath, 'autoInit': autoInit},
       );
       final ok = res.data?['ok'] == true;
       if (ok) {
+        if (!mounted) return;
+        final oldPath = ref.read(workspaceProvider).repositoryPath;
+        final openedPath = res.data?['path'] as String? ?? cleanPath;
+        final workspaceChanged = !_sameRepositoryPath(oldPath, openedPath);
+        if (workspaceChanged) {
+          ref
+              .read(workspaceProvider.notifier)
+              .prepareForWorkspaceSwitch(openedPath);
+          _checkRun?.cancel();
+          _syncMetaGeneration++;
+          setState(() {
+            _checkRun = null;
+            _runningSlice = null;
+            _checkedSnapshot = null;
+            _checkResults.clear();
+            _githubOwner = null;
+            _githubRepo = null;
+            _lastSyncedAt = null;
+            _selectedSessionId = null;
+            _planInstructions = '';
+            _conversationTranscript = const [];
+            _selectedScopeSnapshot = null;
+            _reopenedPromptSession = false;
+          });
+        }
         ref.read(diffViewerProvider.notifier).reset();
         setState(() {
           _selectedBranchIndex = 0;
           _selectedWorkingCommitIndex = 0;
+          if (workspaceChanged) _selectedBaseBranch = null;
         });
         await ref.read(workspaceProvider.notifier).refreshWorkspace();
         await _refreshDaemonSyncMeta();
@@ -316,8 +995,34 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         _showFluentInfoBar(message: '$err', isError: true);
       }
     } catch (e) {
+      if (!autoInit &&
+          e is ServerException &&
+          e.message.startsWith('Directory is not a git repository:') &&
+          mounted) {
+        final initialize = await showDialog<bool>(
+          context: context,
+          builder: (context) => AlertDialog(
+            title: const Text('Initialize Git repository?'),
+            content: Text(
+                'This folder is not a Git repository:\n$cleanPath\n\nInitialize Git in this folder?'),
+            actions: [
+              TextButton(
+                  onPressed: () => Navigator.pop(context, false),
+                  child: const Text('Cancel')),
+              FilledButton(
+                  onPressed: () => Navigator.pop(context, true),
+                  child: const Text('Initialize Git')),
+            ],
+          ),
+        );
+        if (initialize == true && mounted) {
+          await _openRepositoryPath(cleanPath, autoInit: true);
+        }
+        return;
+      }
       final msg = e is ServerException ? e.message : '$e';
-      _showFluentInfoBar(message: 'Failed to open repository: $msg', isError: true);
+      _showFluentInfoBar(
+          message: 'Failed to open repository: $msg', isError: true);
     }
   }
 
@@ -332,8 +1037,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           );
           if (selectedDirectory != null && selectedDirectory.isNotEmpty) {
             await _openRepositoryPath(selectedDirectory);
-            return;
           }
+          return;
         } catch (e) {
           debugPrint('Native folder picker failed: $e');
         }
@@ -354,155 +1059,182 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       List<Map<String, dynamic>> discovered = [];
 
       try {
-        final res = await client.get<Map<String, dynamic>>(ApiEndpoints.workspaceRecent);
+        final res = await client
+            .get<Map<String, dynamic>>(ApiEndpoints.workspaceRecent);
         currentPath = res.data?['current'] as String? ?? '';
         final rawRecents = res.data?['recent'] as List<dynamic>? ?? [];
         recents = rawRecents.map((e) => e.toString()).toList();
-        final rawDiscovered = res.data?['discoveredProjects'] as List<dynamic>? ?? [];
-        discovered = rawDiscovered.map((e) => Map<String, dynamic>.from(e as Map)).toList();
+        final rawDiscovered =
+            res.data?['discoveredProjects'] as List<dynamic>? ?? [];
+        discovered = rawDiscovered
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
       } catch (_) {}
       controller.text = currentPath;
 
       if (!mounted) return;
       await showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFF242424),
-        title: const Text('Select or Open Repository', style: TextStyle(color: Colors.white, fontSize: 16)),
-        content: SizedBox(
-          width: 480,
-          child: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton.icon(
-                    style: FilledButton.styleFrom(
-                      backgroundColor: const Color(0xFF0078D4),
-                      padding: const EdgeInsets.symmetric(vertical: 12),
-                    ),
-                    onPressed: () async {
-                      Navigator.of(ctx).pop();
-                      try {
-                        final picked = await getDirectoryPath(confirmButtonText: 'Open Repository');
-                        if (picked != null && picked.isNotEmpty) {
-                          await _openRepositoryPath(picked);
+        context: context,
+        builder: (ctx) => AlertDialog(
+          backgroundColor: const Color(0xFF242424),
+          title: const Text('Select or Open Repository',
+              style: TextStyle(color: Colors.white, fontSize: 16)),
+          content: SizedBox(
+            width: 480,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: const Color(0xFF0078D4),
+                        padding: const EdgeInsets.symmetric(vertical: 12),
+                      ),
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        try {
+                          final picked = await getDirectoryPath(
+                              confirmButtonText: 'Open Repository');
+                          if (picked != null && picked.isNotEmpty) {
+                            await _openRepositoryPath(picked);
+                          }
+                        } catch (e) {
+                          debugPrint('File picker error: $e');
                         }
-                      } catch (e) {
-                        debugPrint('File picker error: $e');
-                      }
-                    },
-                    icon: const Icon(Icons.folder_open_rounded, size: 16),
-                    label: const Text('Browse in Windows Explorer...'),
-                  ),
-                ),
-                const SizedBox(height: 16),
-                if (discovered.isNotEmpty) ...[
-                  const Text('Discovered from Connected Agents:', style: TextStyle(color: Color(0xFF60CDFF), fontSize: 12, fontWeight: FontWeight.w600)),
-                  const SizedBox(height: 6),
-                  for (final d in discovered.take(6))
-                    InkWell(
-                      onTap: () {
-                        Navigator.of(ctx).pop();
-                        _openRepositoryPath(d['path'] as String? ?? '');
                       },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 5),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.auto_awesome, size: 13, color: Color(0xFF60CDFF)),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    d['name'] as String? ?? '',
-                                    style: const TextStyle(color: Colors.white, fontSize: 12.5, fontWeight: FontWeight.w500),
-                                  ),
-                                  Text(
-                                    '${d['path']} • ${d['sourceAgent']}',
-                                    style: const TextStyle(color: Color(0xFF8A8A8A), fontSize: 11),
-                                    overflow: TextOverflow.ellipsis,
-                                  ),
-                                ],
+                      icon: const Icon(Icons.folder_open_rounded, size: 16),
+                      label: const Text('Browse in Windows Explorer...'),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (discovered.isNotEmpty) ...[
+                    const Text('Discovered from Connected Agents:',
+                        style: TextStyle(
+                            color: Color(0xFF60CDFF),
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600)),
+                    const SizedBox(height: 6),
+                    for (final d in discovered.take(6))
+                      InkWell(
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _openRepositoryPath(d['path'] as String? ?? '');
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.auto_awesome,
+                                  size: 13, color: Color(0xFF60CDFF)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      d['name'] as String? ?? '',
+                                      style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w500),
+                                    ),
+                                    Text(
+                                      '${d['path']} • ${d['sourceAgent']}',
+                                      style: const TextStyle(
+                                          color: Color(0xFF8A8A8A),
+                                          fontSize: 11),
+                                      overflow: TextOverflow.ellipsis,
+                                    ),
+                                  ],
+                                ),
                               ),
-                            ),
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: const Color(0xFF333333),
-                                borderRadius: BorderRadius.circular(4),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFF333333),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: const Text('Open',
+                                    style: TextStyle(
+                                        color: Color(0xFF60CDFF),
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600)),
                               ),
-                              child: const Text('Open', style: TextStyle(color: Color(0xFF60CDFF), fontSize: 11, fontWeight: FontWeight.w600)),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  const SizedBox(height: 14),
-                ],
-                if (recents.isNotEmpty) ...[
-                  const Text('Recent Repositories:', style: TextStyle(color: Color(0xFF8A8A8A), fontSize: 11.5)),
-                  const SizedBox(height: 6),
-                  for (final r in recents.take(4))
-                    InkWell(
-                      onTap: () {
-                        Navigator.of(ctx).pop();
-                        _openRepositoryPath(r);
-                      },
-                      child: Padding(
-                        padding: const EdgeInsets.symmetric(vertical: 4),
-                        child: Row(
-                          children: [
-                            const Icon(Icons.history_rounded, size: 12, color: Color(0xFF60CDFF)),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                r,
-                                style: const TextStyle(color: Color(0xFFCCCCCC), fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
+                    const SizedBox(height: 14),
+                  ],
+                  if (recents.isNotEmpty) ...[
+                    const Text('Recent Repositories:',
+                        style: TextStyle(
+                            color: Color(0xFF8A8A8A), fontSize: 11.5)),
+                    const SizedBox(height: 6),
+                    for (final r in recents.take(4))
+                      InkWell(
+                        onTap: () {
+                          Navigator.of(ctx).pop();
+                          _openRepositoryPath(r);
+                        },
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              const Icon(Icons.history_rounded,
+                                  size: 12, color: Color(0xFF60CDFF)),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  r,
+                                  style: const TextStyle(
+                                      color: Color(0xFFCCCCCC), fontSize: 12),
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
+                    const SizedBox(height: 14),
+                  ],
+                  const Text('Or enter path manually:',
+                      style: TextStyle(color: Color(0xFFB3B3B3), fontSize: 12)),
+                  const SizedBox(height: 8),
+                  TextField(
+                    controller: controller,
+                    style: const TextStyle(color: Colors.white, fontSize: 13),
+                    decoration: InputDecoration(
+                      filled: true,
+                      fillColor: const Color(0xFF1E1E1E),
+                      border: OutlineInputBorder(
+                          borderRadius: BorderRadius.circular(6)),
+                      hintText: r'C:\Users\...\my-project',
                     ),
-                  const SizedBox(height: 14),
-                ],
-                const Text('Or enter path manually:', style: TextStyle(color: Color(0xFFB3B3B3), fontSize: 12)),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: controller,
-                  style: const TextStyle(color: Colors.white, fontSize: 13),
-                  decoration: InputDecoration(
-                    filled: true,
-                    fillColor: const Color(0xFF1E1E1E),
-                    border: OutlineInputBorder(borderRadius: BorderRadius.circular(6)),
-                    hintText: r'C:\Users\...\my-project',
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: () {
+                Navigator.of(ctx).pop();
+                _openRepositoryPath(controller.text);
+              },
+              child: const Text('Open'),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              Navigator.of(ctx).pop();
-              _openRepositoryPath(controller.text);
-            },
-            child: const Text('Open'),
-          ),
-        ],
-      ),
-    );
+      );
     } finally {
       controller.dispose();
     }
@@ -528,7 +1260,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             scope: scope,
             hunks: stagedHunks,
           );
-          _showFluentInfoBar(message: 'Atomic PR commit "$type($scope): $summary" created.');
+          _showFluentInfoBar(
+              message: 'Atomic PR commit "$type($scope): $summary" created.');
         },
       ),
     );
@@ -552,10 +1285,12 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         }
       });
       _showFluentInfoBar(
-        message: 'Generated ${res.type}${res.scope != null && res.scope!.isNotEmpty ? "(${res.scope})" : ""}: ${res.summary}',
+        message:
+            'Generated ${res.type}${res.scope != null && res.scope!.isNotEmpty ? "(${res.scope})" : ""}: ${res.summary}',
       );
     } catch (e) {
-      _showFluentInfoBar(message: 'Failed to generate commit: $e', isError: true);
+      _showFluentInfoBar(
+          message: 'Failed to generate commit: $e', isError: true);
     } finally {
       setState(() => _isGeneratingAiCommit = false);
     }
@@ -567,20 +1302,25 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
     setState(() => _isCommitting = true);
     try {
-      final commit = await ref.read(workspaceProvider.notifier).commitSelectedHunks(
-            summary: summary,
-            description: _generatedCommitDescription,
-            type: _selectedCommitType,
-            scope: _scopeController.text.trim().isEmpty ? null : _scopeController.text.trim(),
-            hunks: stagedHunks,
-          );
+      final commit =
+          await ref.read(workspaceProvider.notifier).commitSelectedHunks(
+                summary: summary,
+                description: _generatedCommitDescription,
+                type: _selectedCommitType,
+                scope: _scopeController.text.trim().isEmpty
+                    ? null
+                    : _scopeController.text.trim(),
+                hunks: stagedHunks,
+              );
       _generatedCommitDescription = null;
 
       if (commit != null) {
         _summaryController.clear();
         _scopeController.clear();
-        final hashStr = commit.id.length >= 7 ? commit.id.substring(0, 7) : commit.id;
-        _showFluentInfoBar(message: 'Committed $hashStr: ${commit.conventionalTitle}');
+        final hashStr =
+            commit.id.length >= 7 ? commit.id.substring(0, 7) : commit.id;
+        _showFluentInfoBar(
+            message: 'Committed $hashStr: ${commit.conventionalTitle}');
       }
     } catch (e) {
       _showFluentInfoBar(message: 'Commit failed: $e', isError: true);
@@ -591,11 +1331,14 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
   void _navigateToWorkspaceView(int tabIndex, {int subView = 0}) {
     setState(() {
+      _showRulesPanel = false;
       _isSessionLauncher = false;
+      _showPlanJourney = false;
       _selectedTabIndex = tabIndex;
       if (tabIndex == 0) {
         _stackedPrSubView = subView;
       }
+      _showBranchSwitchOutcome = false;
     });
   }
 
@@ -604,45 +1347,175 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       case 'launcher':
         setState(() {
           _isSessionLauncher = true;
+          _showPlanJourney = false;
           _selectedSessionId = null;
+          _showBranchSwitchOutcome = false;
+        });
+      case 'sessions':
+        setState(() {
+          _selectedTabIndex = 0;
+          _showBranchSwitchOutcome = false;
+          _isSessionLauncher = false;
+          _showRulesPanel = false;
+          _showPlanJourney = true;
+          if (_selectedSessionId == null) {
+            _planInstructions = '';
+            _conversationTranscript = const [];
+            _selectedScopeSnapshot = null;
+            _reopenedPromptSession = false;
+          }
         });
       case 'stacks':
         _navigateToWorkspaceView(0, subView: 0);
       case 'diffs':
         _navigateToWorkspaceView(0, subView: 1);
+      case 'publish':
+        _navigateToWorkspaceView(0, subView: 3);
+      case 'checks':
+        _navigateToWorkspaceView(0, subView: 4);
       case 'sync':
         _navigateToWorkspaceView(0, subView: 2);
       case 'rebase':
         _navigateToWorkspaceView(2);
       case 'agents':
+        _showAgentSessionRecovery = false;
         _navigateToWorkspaceView(3);
+      case 'switch-branch':
+        unawaited(_openBranchSwitch());
       case 'open':
+        if (_showBranchSwitchOutcome) {
+          setState(() => _showBranchSwitchOutcome = false);
+        }
         _handleOpenRepository();
       case 'settings':
-        showDialog<void>(context: context, builder: (_) => const SettingsDialog());
+        setState(() {
+          _isSessionLauncher = false;
+          _showPlanJourney = false;
+          _showRulesPanel = false;
+          _selectedTabIndex = 4;
+          _showBranchSwitchOutcome = false;
+        });
     }
   }
 
+  Future<void> _openBranchSwitch() async {
+    await ref.read(workspaceProvider.notifier).refreshWorkspace();
+    if (!mounted) return;
+    final workspace = ref.read(workspaceProvider);
+    if (workspace.repositoryPath.trim().isEmpty) {
+      _showBranchSwitchResult(
+        kind: WindowsBranchSwitchOutcomeKind.invalidRepository,
+        repositoryName: 'Invalid folder',
+        branchName: 'Choose a repository first',
+      );
+      return;
+    }
+
+    final statusVerified = !workspace.isLoading &&
+        workspace.errorMessage == null &&
+        workspace.verifiedBranch.isNotEmpty;
+    final taskWarning =
+        workspaceSwitchTaskWarning(workspace, ref.read(llmSelectorProvider));
+    final branch = await WindowsBranchSwitchDialog.show(
+      context,
+      repositoryName: workspace.repositoryName,
+      repositoryPath: workspace.repositoryPath,
+      currentBranch: workspace.verifiedBranch.isEmpty
+          ? workspace.currentBranch
+          : workspace.verifiedBranch,
+      localBranches: workspace.localBranches,
+      isWorktreeStatusVerified: statusVerified,
+      hasUncommittedChanges: workspace.uncommittedDiffs.isNotEmpty,
+      taskWarning: taskWarning,
+    );
+    if (branch == null || !mounted) return;
+
+    try {
+      await ref.read(gitRepositoryProvider).switchWorkspaceBranch(branch);
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (!mounted) return;
+      final updated = ref.read(workspaceProvider);
+      _showBranchSwitchResult(
+        kind: WindowsBranchSwitchOutcomeKind.switched,
+        repositoryName: updated.repositoryName,
+        branchName:
+            updated.verifiedBranch == branch ? updated.verifiedBranch : branch,
+      );
+    } catch (error) {
+      if (!mounted) return;
+      final message = error is ServerException ? error.message : '$error';
+      final isInvalidRepository = message.toLowerCase().contains('not a git') ||
+          message.toLowerCase().contains('not a git working tree');
+      _showBranchSwitchResult(
+        kind: isInvalidRepository
+            ? WindowsBranchSwitchOutcomeKind.invalidRepository
+            : WindowsBranchSwitchOutcomeKind.error,
+        repositoryName:
+            isInvalidRepository ? 'Invalid folder' : workspace.repositoryName,
+        branchName: isInvalidRepository ? 'Choose a repository first' : branch,
+        errorMessage: message,
+      );
+    }
+  }
+
+  void _showBranchSwitchResult({
+    required WindowsBranchSwitchOutcomeKind kind,
+    required String repositoryName,
+    required String branchName,
+    String? errorMessage,
+  }) {
+    setState(() {
+      _branchSwitchOutcomeKind = kind;
+      _branchSwitchRepositoryName = repositoryName;
+      _branchSwitchBranchName = branchName;
+      _branchSwitchError = errorMessage;
+      _showBranchSwitchOutcome = true;
+      _isSessionLauncher = false;
+      _showPlanJourney = false;
+      _showRulesPanel = false;
+      _selectedTabIndex = 0;
+    });
+  }
+
+  String get _activeNavigation {
+    if (_showBranchSwitchOutcome) return 'none';
+    if (_isSessionLauncher) return 'new';
+    if (_showPlanJourney) return 'sessions';
+    if (_showRulesPanel) return 'rules';
+    return switch (_selectedTabIndex) {
+      1 => 'diffs',
+      2 => 'sync',
+      3 => 'agents',
+      4 => 'settings',
+      _ => switch (_stackedPrSubView) {
+          1 => 'diffs',
+          2 => 'sync',
+          3 => 'publish',
+          4 => 'checks',
+          _ => 'stacks',
+        },
+    };
+  }
+
   String _activeTitleLabel(WorkspaceState workspace) {
+    if (_showBranchSwitchOutcome) return 'Workspace switch';
     if (_isSessionLauncher) {
       return 'New stack session';
     }
-    if (_selectedSessionId != null) {
-      final summary = workspace.stackGraph.commits
-          .where((c) => c.id == _selectedSessionId)
-          .firstOrNull
-          ?.summary;
-      if (summary != null && summary.isNotEmpty) return summary;
-    }
+    if (_showPlanJourney) return 'Agent chat';
+    if (_showRulesPanel) return 'Slicing rules';
+    if (_selectedTabIndex == 4) return 'Settings';
     return switch (_selectedTabIndex) {
       0 => switch (_stackedPrSubView) {
-          1 => 'Working Changes & Diffs',
-          2 => 'Sync & Recovery',
-          _ => 'Stacked PRs',
+          1 => 'Working changes',
+          2 => 'Sync & recovery',
+          3 => 'Review & publish',
+          4 => 'Checks',
+          _ => 'Commit stack',
         },
       1 => 'Diff Viewer',
       2 => 'Rebase Playground',
-      3 => 'AI Agents',
+      3 => 'Connected editors',
       _ => 'Otto',
     };
   }
@@ -659,7 +1532,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
     final workspace = ref.watch(workspaceProvider);
     final diffState = ref.watch(diffViewerProvider);
-    final hudState = ref.watch(hotkeyHudProvider);
     final llmState = ref.watch(llmSelectorProvider);
     final rebaseState = ref.watch(rebaseCanvasProvider);
     final authState = ref.watch(authStateProvider);
@@ -676,102 +1548,382 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         ? workspace.uncommittedDiffs
         : workspace.uncommittedDiffs
             .where((f) =>
-                f.filePath.toLowerCase().contains(_searchFilter.toLowerCase()) ||
-                f.hunks.any((h) => h.lines.any(
-                    (l) => l.content.toLowerCase().contains(_searchFilter.toLowerCase()))))
+                f.filePath
+                    .toLowerCase()
+                    .contains(_searchFilter.toLowerCase()) ||
+                f.hunks.any((h) => h.lines.any((l) => l.content
+                    .toLowerCase()
+                    .contains(_searchFilter.toLowerCase()))))
             .toList();
 
-    return Scaffold(
-      backgroundColor: Colors.transparent,
-      body: Container(
-        decoration: BoxDecoration(
-          color: OttoColors.windowBg,
-          borderRadius: BorderRadius.circular(OttoRadii.window),
-          border: Border.all(color: OttoColors.windowBorder, width: 1),
-        ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(OttoRadii.window - 1),
-          child: Stack(
-            children: [
-              Column(
-                children: [
-                  // 1. Unified Titlebar (Figma 254:181 / 254:310)
-                  WindowsTitleBar(
-                    title: 'Otto',
-                    customActions: const [RestartToUpdateButton()],
-                    isSessionLauncher: _isSessionLauncher,
-                    onModeChanged: (v) => setState(() {
-                      _isSessionLauncher = v;
-                      _showRulesPanel = false;
-                    }),
-                    onToggleSidebar: () => setState(() => _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
-                    sessionTitle: _isSessionLauncher
-                        ? 'New stack session'
-                        : (_selectedSessionId != null
-                            ? (workspace.stackGraph.commits
-                                    .where((c) => c.id == _selectedSessionId)
-                                    .firstOrNull
-                                    ?.summary ??
-                                workspace.repositoryName)
-                            : workspace.repositoryName),
-                    onOpenRepository: _handleOpenRepository,
-                    onCommandSearch: () => ref.read(hotkeyHudProvider.notifier).toggleHud(),
-                    onMenuAction: _handleNavigationAction,
-                    onBack: () {
-                      if (_showRulesPanel) {
-                        setState(() => _showRulesPanel = false);
-                      } else if (!_isSessionLauncher && _selectedTabIndex > 0) {
-                        setState(() => _selectedTabIndex--);
-                      } else if (!_isSessionLauncher) {
-                        setState(() {
-                          _isSessionLauncher = true;
-                          _selectedSessionId = null;
-                        });
-                      }
-                    },
-                    onForward: () {
-                      if (_isSessionLauncher) {
-                        setState(() => _isSessionLauncher = false);
-                      } else if (_selectedTabIndex < 3) {
-                        setState(() => _selectedTabIndex++);
-                      }
-                    },
-                    userInitials: _deriveUserInitials(
-                      githubUser: workspace.githubUser,
-                      fullName: authState.session?.fullName,
+    final shape = RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(OttoRadii.button));
+    return Theme(
+      data: Theme.of(context).copyWith(
+        filledButtonTheme: FilledButtonThemeData(
+            style: FilledButton.styleFrom(
+                backgroundColor: OttoColors.accentCyan,
+                foregroundColor: OttoColors.textOnAccent,
+                visualDensity: VisualDensity.standard,
+                minimumSize: const Size(0, 36),
+                shape: shape,
+                textStyle: OttoTypography.control)),
+        outlinedButtonTheme: OutlinedButtonThemeData(
+            style: OutlinedButton.styleFrom(
+                foregroundColor: OttoColors.textPrimary,
+                side: const BorderSide(color: OttoColors.borderInput),
+                visualDensity: VisualDensity.standard,
+                minimumSize: const Size(0, 36),
+                shape: shape,
+                textStyle: OttoTypography.control)),
+        textButtonTheme: TextButtonThemeData(
+            style: TextButton.styleFrom(
+                foregroundColor: OttoColors.accentCyan,
+                shape: shape,
+                textStyle: OttoTypography.control)),
+      ),
+      child: Scaffold(
+        backgroundColor: Colors.transparent,
+        body: Container(
+          decoration: BoxDecoration(
+            color: OttoColors.windowBg,
+            borderRadius: BorderRadius.circular(OttoRadii.window),
+            border: Border.all(color: OttoColors.windowBorder, width: 1),
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(OttoRadii.window - 1),
+            child: Stack(
+              children: [
+                Column(
+                  children: [
+                    // 1. Unified Titlebar (Figma 254:181 / 254:310)
+                    WindowsTitleBar(
+                      title: 'Otto',
+                      customActions: const [RestartToUpdateButton()],
+                      isSessionLauncher: _isSessionLauncher,
+                      onModeChanged: (v) => setState(() {
+                        _isSessionLauncher = v;
+                        _showPlanJourney = false;
+                        _showRulesPanel = false;
+                      }),
+                      onToggleSidebar: () => setState(() =>
+                          _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
+                      sessionTitle: _activeTitleLabel(workspace),
+                      onOpenRepository: _handleOpenRepository,
+                      onCommandSearch: _openPalette,
+                      onMenuAction: _handleNavigationAction,
+                      onBack: () {
+                        if (_showRulesPanel) {
+                          setState(() => _showRulesPanel = false);
+                        } else if (_selectedTabIndex == 4) {
+                          _navigateToWorkspaceView(0);
+                        } else if (!_isSessionLauncher &&
+                            _selectedTabIndex > 0) {
+                          setState(() {
+                            _selectedTabIndex--;
+                            _showPlanJourney = false;
+                          });
+                        } else if (!_isSessionLauncher) {
+                          setState(() {
+                            _isSessionLauncher = true;
+                            _showPlanJourney = false;
+                            _selectedSessionId = null;
+                          });
+                        }
+                      },
+                      onForward: () {
+                        if (_isSessionLauncher) {
+                          setState(() {
+                            _isSessionLauncher = false;
+                            _showPlanJourney = false;
+                          });
+                        } else if (_selectedTabIndex < 3) {
+                          setState(() {
+                            _selectedTabIndex++;
+                            _showPlanJourney = false;
+                          });
+                        }
+                      },
+                      userInitials: _deriveUserInitials(
+                        githubUser: workspace.githubUser,
+                        fullName: authState.session?.fullName,
+                      ),
                     ),
-                  ),
 
-                  // 2. Unified Layout: Persistent Sidebar + Main Canvas
-                  Expanded(
-                    child: _buildUnifiedClaudeDesktopBody(
-                      context: context,
-                      workspace: workspace,
-                      llmState: llmState,
-                      authState: authState,
-                      rebaseState: rebaseState,
-                      filteredDiffs: filteredDiffs,
-                      stagedHunks: stagedHunks,
-                      isDark: isDark,
+                    if (!_isSessionLauncher &&
+                        workspace.repositoryPath.isNotEmpty)
+                      _workspaceContext(workspace),
+                    // 2. Unified Layout: Persistent Sidebar + Main Canvas
+                    Expanded(
+                      child: _buildUnifiedClaudeDesktopBody(
+                        context: context,
+                        workspace: workspace,
+                        llmState: llmState,
+                        authState: authState,
+                        rebaseState: rebaseState,
+                        filteredDiffs: filteredDiffs,
+                        stagedHunks: stagedHunks,
+                        isDark: isDark,
+                      ),
                     ),
-                  ),
-                ],
-              ),
-
-              // Floating HUD Overlay (Activated via hotkey or titlebar terminal icon)
-              if (hudState.isHudVisible)
-                const Positioned(
-                  top: 50,
-                  right: 20,
-                  width: 520,
-                  height: 430,
-                  child: FloatingHudCard(),
+                  ],
                 ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
     );
+  }
+
+  KeyEventResult _shortcut(KeyEvent event) {
+    if (event is! KeyDownEvent ||
+        !mounted ||
+        ModalRoute.of(context)?.isCurrent != true)
+      return KeyEventResult.ignored;
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isAltPressed || keyboard.isMetaPressed)
+      return KeyEventResult.ignored;
+    final key = event.logicalKey;
+    if (!keyboard.isShiftPressed &&
+        (key == LogicalKeyboardKey.f3 ||
+            (keyboard.isControlPressed && key == LogicalKeyboardKey.keyK))) {
+      unawaited(_searchSessions());
+    } else if (keyboard.isControlPressed &&
+        !keyboard.isShiftPressed &&
+        key == LogicalKeyboardKey.keyN) {
+      _newSession();
+    } else if ((key == LogicalKeyboardKey.f1 && !keyboard.isControlPressed) ||
+        (keyboard.isControlPressed &&
+            keyboard.isShiftPressed &&
+            key == LogicalKeyboardKey.keyP)) {
+      unawaited(_openPalette());
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  Future<void> _searchSessions() async {
+    final workspace = ref.read(workspaceProvider);
+    final selected = await showSessionSearch(
+        context,
+        _promptSessions
+            .map((session) =>
+                _toSidebarSession(session, includeTranscript: true))
+            .toList(),
+        workspace.repositoryPath,
+        workspace.currentBranch);
+    if (mounted && selected != null) await _openPromptSession(selected);
+  }
+
+  Future<void> _openPalette() async {
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+    const commands = {
+      'diffs': 'Working changes',
+      'stacks': 'Commit stack',
+      'checks': 'Checks',
+      'publish': 'Review & publish',
+      'sync': 'Sync & recovery',
+      'sessions': 'Agent sessions',
+      'agents': 'Connected editors',
+      'search': 'Search sessions',
+      'launcher': 'New stack session',
+      'open': 'Open repository',
+      'switch-branch': 'Switch branch',
+      'rebase': 'Rebase Playground',
+      'settings': 'Settings',
+      'quit': 'Quit Otto',
+    };
+    var query = '';
+    var selected = 0;
+    const rowHeight = 40.0;
+    final scroll = ScrollController();
+    final route = DialogRoute<String>(
+      context: context,
+      builder: (dialog) => Dialog(
+        backgroundColor: OttoColors.surface,
+        child: SizedBox(
+            width: 480,
+            height: 396,
+            child: StatefulBuilder(builder: (context, update) {
+              final results = commands.entries
+                  .where((entry) => entry.value.toLowerCase().contains(query))
+                  .toList();
+              void move(int delta) {
+                if (results.isEmpty) return;
+                update(() =>
+                    selected = (selected + delta).clamp(0, results.length - 1));
+                if (!scroll.hasClients) return;
+                final position = scroll.position;
+                final top = selected * rowHeight;
+                final bottom = top + rowHeight;
+                if (top < position.pixels) {
+                  scroll.jumpTo(top);
+                } else if (bottom >
+                    position.pixels + position.viewportDimension) {
+                  scroll.jumpTo(bottom - position.viewportDimension);
+                }
+              }
+
+              return Column(children: [
+                Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: CallbackShortcuts(
+                        bindings: {
+                          const SingleActivator(LogicalKeyboardKey.arrowDown):
+                              () => move(1),
+                          const SingleActivator(LogicalKeyboardKey.arrowUp):
+                              () => move(-1),
+                        },
+                        child: TextField(
+                          autofocus: true,
+                          style: TextStyle(color: OttoColors.textPrimary),
+                          // A search with no results must keep accepting input.
+                          onEditingComplete: () {},
+                          decoration: InputDecoration(
+                              hintText: 'Search commands',
+                              prefixIcon: const Icon(Icons.search),
+                              suffixIcon: IconButton(
+                                  tooltip: 'Close command palette',
+                                  icon: const Icon(Icons.close),
+                                  onPressed: () => Navigator.pop(dialog))),
+                          onChanged: (value) {
+                            update(() {
+                              query = value.trim().toLowerCase();
+                              selected = 0;
+                            });
+                            if (scroll.hasClients) scroll.jumpTo(0);
+                          },
+                          onSubmitted: (_) {
+                            if (results.isNotEmpty)
+                              Navigator.pop(dialog, results[selected].key);
+                          },
+                        ))),
+                Expanded(
+                    child: results.isEmpty
+                        ? Center(
+                            child: Text('No matching commands',
+                                style:
+                                    TextStyle(color: OttoColors.textSecondary)))
+                        : ListView(
+                            controller: scroll,
+                            itemExtent: rowHeight,
+                            children: [
+                                for (final (index, entry) in results.indexed)
+                                  ListTile(
+                                      selected: index == selected,
+                                      selectedTileColor: OttoColors.raisedRow,
+                                      selectedColor: OttoColors.accentCyan,
+                                      dense: true,
+                                      textColor: OttoColors.textPrimary,
+                                      title: Text(entry.value),
+                                      trailing: index == selected
+                                          ? Icon(Icons.keyboard_return,
+                                              color: OttoColors.accentCyan)
+                                          : null,
+                                      onTap: () =>
+                                          Navigator.pop(dialog, entry.key)),
+                              ])),
+              ]);
+            })),
+      ),
+    );
+    final choice = await Navigator.of(context, rootNavigator: true).push(route);
+    await route.completed;
+    scroll.dispose();
+    if (!mounted || choice == null) return;
+    if (choice == 'search') return _searchSessions();
+    if (choice == 'quit') return WindowManagerService.instance.requestQuit();
+    if (choice == 'launcher') {
+      _newSession();
+    } else {
+      _handleNavigationAction(choice);
+    }
+  }
+
+  void _newSession() => setState(() {
+        _isSessionLauncher = true;
+        _showPlanJourney = false;
+        _showRulesPanel = false;
+        _selectedSessionId = null;
+        _selectedBaseBranch = null;
+        _showBranchSwitchOutcome = false;
+      });
+
+  LauncherRepoReadiness _launcherReadiness(WorkspaceState workspace) {
+    if (workspace.isLoading) return LauncherRepoReadiness.checking;
+    final error = workspace.errorMessage?.trim();
+    if (error != null && error.isNotEmpty) {
+      final lowered = error.toLowerCase();
+      return RegExp(r'access denied|permission denied|not authorized')
+              .hasMatch(lowered)
+          ? LauncherRepoReadiness.accessDenied
+          : LauncherRepoReadiness.error;
+    }
+    final selectedBranch = _selectedBaseBranch;
+    if (selectedBranch != null &&
+        workspace.localBranches.isNotEmpty &&
+        !workspace.localBranches.contains(selectedBranch)) {
+      return LauncherRepoReadiness.missingBranch;
+    }
+    if (workspace.repositoryPath.isNotEmpty &&
+        workspace.verifiedBranch.isEmpty &&
+        workspace.localBranches.isEmpty) {
+      return LauncherRepoReadiness.empty;
+    }
+    if (workspace.uncommittedDiffs.isNotEmpty) {
+      return LauncherRepoReadiness.dirty;
+    }
+    return workspace.repositoryPath.isEmpty
+        ? LauncherRepoReadiness.unknown
+        : LauncherRepoReadiness.ready;
+  }
+
+  int _activeSliceIndex(WorkspaceState workspace) {
+    final commits = workspace.stackGraph.commits;
+    if (commits.isEmpty) return -1;
+    final selected =
+        commits.indexWhere((c) => c.id == workspace.selectedCommitId);
+    return selected >= 0
+        ? selected
+        : _selectedBranchIndex.clamp(0, commits.length - 1);
+  }
+
+  Widget _workspaceContext(WorkspaceState workspace) {
+    final commits = workspace.stackGraph.commits;
+    final index = _activeSliceIndex(workspace);
+    final id = index < 0 ? null : commits[index].id;
+    final current = id != null &&
+        _checkedSnapshot != null &&
+        _checkedSnapshot == _checkSnapshot(workspace);
+    final result = current ? _checkResults[id] : null;
+    final status = current && _checkRun != null && _runningSlice == id
+        ? 'Running checks'
+        : switch (result?.status) {
+            SliceCheckStatus.passed => 'Checks passed',
+            SliceCheckStatus.failed => 'Checks failed',
+            SliceCheckStatus.timedOut => 'Checks timed out',
+            SliceCheckStatus.unavailable => 'Checks unavailable',
+            SliceCheckStatus.stopped => 'Checks stopped',
+            null => 'Checks not run',
+          };
+    final branch = workspace.verifiedBranch.isEmpty
+        ? workspace.currentBranch
+        : workspace.verifiedBranch;
+    final name = workspace.repositoryName.isEmpty
+        ? paths.basename(workspace.repositoryPath)
+        : workspace.repositoryName;
+    final refName = branch.isEmpty ? 'No branch' : branch;
+    final slice =
+        index < 0 ? 'No slices' : 'Slice ${index + 1} of ${commits.length}';
+    final details = '${workspace.repositoryPath}\n$refName · $slice · $status';
+    return _WorkspaceContextLine(
+        name: name,
+        branch: refName,
+        slice: slice,
+        status: status,
+        details: details);
   }
 
   Widget _buildUnifiedClaudeDesktopBody({
@@ -787,159 +1939,619 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     final user = (authState.session?.fullName.isNotEmpty ?? false)
         ? authState.session!.fullName
         : (workspace.githubUser ?? 'Local user');
-    final sessions = [
-      for (final c in workspace.stackGraph.commits)
-        LauncherSessionItem(
-          id: c.id,
-          title: c.summary,
-          subtitle: '${workspace.repositoryName} · ${c.branchName}',
-          isRunning: llmState.isRefining && _selectedSessionId == c.id,
-          timeLabel: c.isPushed ? 'Pushed' : 'Local',
-        ),
-    ];
-    final adds = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.additions);
-    final dels = workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.deletions);
+    final sessions = _promptSessions.map(_toSidebarSession).toList();
+    final chatKey =
+        (agentDraftWorkspaceKey(workspace.repositoryPath), _selectedSessionId);
+    Future<bool> sendChat(String prompt, [String? provider]) async {
+      LocalPromptMessage? reply;
+      if (provider != null) {
+        reply = await ChatDataSource(ref.read(apiClientProvider))
+            .reply(provider, prompt, _conversationTranscript);
+        if (!mounted ||
+            !_showPlanJourney ||
+            _selectedSessionId != chatKey.$2 ||
+            !_sameRepositoryPath(ref.read(workspaceProvider).repositoryPath,
+                workspace.repositoryPath)) return false;
+      }
+      final saved = await _appendPromptToSession(prompt,
+          providerReply: reply,
+          repositoryPath: workspace.repositoryPath,
+          sessionId: chatKey.$2);
+      if (saved && _chatDrafts[chatKey]?.text.trim() == prompt.trim()) {
+        _chatDrafts.remove(chatKey);
+      }
+      return saved;
+    }
+
+    final adds =
+        workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.additions);
+    final dels =
+        workspace.uncommittedDiffs.fold<int>(0, (s, f) => s + f.deletions);
     final seen = <String>{};
+    final repositoryReadiness = _launcherReadiness(workspace);
     final readyRepos = <LauncherRepoStatus>[
-      if (workspace.repositoryPath.isNotEmpty && seen.add(workspace.repositoryPath))
+      if (workspace.repositoryPath.isNotEmpty &&
+          seen.add(agentDraftWorkspaceKey(workspace.repositoryPath)))
         LauncherRepoStatus(
           name: workspace.repositoryName,
           path: workspace.repositoryPath,
-          changeCount: workspace.uncommittedDiffs.length,
+          changeCount: workspace.isLoading || workspace.errorMessage != null
+              ? null
+              : workspace.uncommittedDiffs.length,
           additions: adds,
           deletions: dels,
+          readiness: repositoryReadiness,
+          message: workspace.errorMessage,
         ),
       for (final p in workspace.recentWorkspaces)
-        if (seen.add(p))
+        if (p.trim().isNotEmpty && seen.add(agentDraftWorkspaceKey(p)))
           LauncherRepoStatus(
-            name: p.split(RegExp(r'[\\/]')).lastWhere((s) => s.isNotEmpty, orElse: () => p),
+            name: p
+                .split(RegExp(r'[\\/]'))
+                .lastWhere((s) => s.isNotEmpty, orElse: () => p),
             path: p,
+            readiness: LauncherRepoReadiness.unknown,
           ),
     ];
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return WorkspaceSplit(
+      initialWidth: 285,
+      leading: true,
+      enabled: _isLauncherSidebarOpen,
       children: [
         if (_isLauncherSidebarOpen)
           WindowsSessionSidebar(
             userName: user,
-            activeNav: _showRulesPanel ? 'rules' : 'new',
+            activeNav: _activeNavigation,
             selectedSessionId: _isSessionLauncher ? null : _selectedSessionId,
+            currentRepositoryPath: workspace.repositoryPath,
+            currentBranch: workspace.currentBranch,
             sessions: sessions,
-            onNewSession: () => setState(() {
-              _isSessionLauncher = true;
-              _showRulesPanel = false;
-              _selectedSessionId = null;
-              _selectedBaseBranch = null;
-            }),
-            onSelectSession: (s) {
-              setState(() {
-                _selectedSessionId = s.id;
-                _isSessionLauncher = false;
-                _showRulesPanel = false;
-                _selectedTabIndex = 0;
-                _stackedPrSubView = 0;
-              });
-              ref.read(workspaceProvider.notifier).selectCommit(s.id);
-            },
+            onSearch: _searchSessions,
+            onNewSession: _newSession,
+            onSelectSession: (s) => unawaited(_openPromptSession(s)),
             onOpenRules: () => setState(() {
               _showRulesPanel = !_showRulesPanel;
               _isSessionLauncher = false;
+              _showPlanJourney = false;
               _selectedTabIndex = 0;
               _stackedPrSubView = 0;
+              _showBranchSwitchOutcome = false;
             }),
-            onOpenSettings: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
-            onAccountTap: () => showDialog<void>(context: context, builder: (_) => const SettingsDialog()),
+            onOpenSettings: () => _handleNavigationAction('settings'),
+            onAccountTap: () => _handleNavigationAction('settings'),
             onMoreAction: _handleNavigationAction,
           ),
         Expanded(
-          child: _isSessionLauncher
-              ? WindowsSessionLauncher(
-                  selectedRepo: workspace.repositoryPath.isNotEmpty ? workspace.repositoryName : null,
-                  selectedBranch: _selectedBaseBranch,
-                  recentRepos: workspace.recentWorkspaces,
-                  branches: {workspace.currentBranch, 'main', 'master', 'develop'}.where((b) => b.isNotEmpty).toList(),
-                  readyRepos: readyRepos,
-                  activeModelName: llmState.selectedProvider.name,
-                  availableModels: llmState.providers.map((p) => p.name).toList(),
-                  isAutoEnabled: _isAutoPilot,
-                  onSelectRepo: _openRepositoryPath,
-                  onSelectBranch: (b) => setState(() => _selectedBaseBranch = b),
-                  onSliceRepo: (r) async {
-                    if (r.path != workspace.repositoryPath) {
-                      await _openRepositoryPath(r.path);
-                    }
-                    _navigateToWorkspaceView(0, subView: 1);
-                  },
-                  onBrowseFolder: _handleOpenRepository,
-                  onSelectModel: (n) {
-                    final m = llmState.providers.where((p) => p.name == n).firstOrNull;
-                    if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m);
-                  },
-                  onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
-                  onSubmitPrompt: (p) {
-                    _navigateToWorkspaceView(0, subView: 1);
-                    ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p);
-                  },
-                )
-              : Container(
+          child: _showBranchSwitchOutcome
+              ? ColoredBox(
                   color: OttoColors.mainBg,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      if (llmState.activeStreamingText != null)
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                          decoration: const BoxDecoration(
-                            color: OttoColors.windowBg,
-                            border: Border(bottom: BorderSide(color: OttoColors.border)),
-                          ),
-                          child: PromptStreamTicker(
-                            text: llmState.activeStreamingText!,
-                            isStreaming: llmState.isRefining,
-                          ),
-                        ),
-                      Expanded(
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 200),
-                          child: KeyedSubtree(
-                            key: ValueKey('$_selectedTabIndex-$_stackedPrSubView-$_showRulesPanel'),
-                            child: switch (_selectedTabIndex) {
-                              0 => _buildFigmaMainWorkspace(
-                                  context: context,
-                                  workspace: workspace,
-                                  llmState: llmState,
-                                  diffs: filteredDiffs,
-                                  stagedHunks: stagedHunks,
-                                ),
-                              1 => _buildDiffViewerOnlyView(
-                                  context: context,
-                                  diffs: filteredDiffs,
-                                  stagedHunks: stagedHunks,
-                                  isDark: isDark,
-                                ),
-                              2 => _buildRebasePlaygroundView(
-                                  context: context,
-                                  workspace: workspace,
-                                  rebaseState: rebaseState,
-                                  isDark: isDark,
-                                ),
-                              3 => _buildAgentSwimlanesView(
-                                  context: context,
-                                  workspace: workspace,
-                                  isDark: isDark,
-                                ),
-                              _ => const SizedBox.shrink(),
+                  child: Center(
+                    child: WindowsBranchSwitchOutcome(
+                      kind: _branchSwitchOutcomeKind ??
+                          WindowsBranchSwitchOutcomeKind.error,
+                      repositoryName: _branchSwitchRepositoryName,
+                      branchName: _branchSwitchBranchName,
+                      errorMessage: _branchSwitchError,
+                      onViewWorkingChanges: () => setState(() {
+                        _showBranchSwitchOutcome = false;
+                        _isSessionLauncher = false;
+                        _showPlanJourney = false;
+                        _showRulesPanel = false;
+                        _selectedTabIndex = 0;
+                        _stackedPrSubView = 1;
+                      }),
+                      onChooseFolder: () {
+                        setState(() {
+                          _showBranchSwitchOutcome = false;
+                          _isSessionLauncher = true;
+                          _showPlanJourney = false;
+                          _showRulesPanel = false;
+                          _selectedTabIndex = 0;
+                        });
+                        unawaited(_handleOpenRepository());
+                      },
+                    ),
+                  ),
+                )
+              : _isSessionLauncher
+                  ? WindowsSessionLauncher(
+                      selectedRepo: workspace.repositoryPath.isNotEmpty
+                          ? workspace.repositoryName
+                          : null,
+                      selectedRepoPath: workspace.repositoryPath,
+                      selectedBranch:
+                          workspace.localBranches.contains(_selectedBaseBranch)
+                              ? _selectedBaseBranch
+                              : (workspace.verifiedBranch.isNotEmpty
+                                  ? workspace.verifiedBranch
+                                  : null),
+                      recentRepos: readyRepos.map((repo) => repo.path).toList(),
+                      branches: workspace.localBranches,
+                      readyRepos: readyRepos,
+                      activeModelName: llmState.selectedProvider.name,
+                      availableModels:
+                          llmState.providers.map((p) => p.name).toList(),
+                      isAutoEnabled: _isAutoPilot,
+                      onSelectRepo: _openRepositoryPath,
+                      onSelectBranch: (b) =>
+                          setState(() => _selectedBaseBranch = b),
+                      onSliceRepo: (r) async {
+                        if (r.path != workspace.repositoryPath) {
+                          await _openRepositoryPath(r.path);
+                        }
+                        _navigateToWorkspaceView(0, subView: 1);
+                      },
+                      onBrowseFolder: _handleOpenRepository,
+                      onRetryRepositoryStatus: (repo) {
+                        if (repo.path == workspace.repositoryPath) {
+                          unawaited(ref
+                              .read(workspaceProvider.notifier)
+                              .refreshWorkspace());
+                        } else {
+                          unawaited(_openRepositoryPath(repo.path));
+                        }
+                      },
+                      onSelectModel: (n) {
+                        final m = llmState.providers
+                            .where((p) => p.name == n)
+                            .firstOrNull;
+                        if (m != null) {
+                          ref
+                              .read(llmSelectorProvider.notifier)
+                              .selectProvider(m);
+                        }
+                      },
+                      readDraft: () => _launcherDrafts[chatKey.$1],
+                      onDraftChanged: (value) {
+                        if (value.text.isEmpty) {
+                          _launcherDrafts.remove(chatKey.$1);
+                        } else {
+                          _launcherDrafts[chatKey.$1] = value;
+                        }
+                      },
+                      onStartSession: (prompt) async {
+                        final saved = await _startPromptSession(prompt,
+                            expectedRepositoryPath: workspace.repositoryPath);
+                        if (saved &&
+                            _launcherDrafts[chatKey.$1]?.text.trim() ==
+                                prompt) {
+                          _launcherDrafts.remove(chatKey.$1);
+                        }
+                        return saved;
+                      },
+                    )
+                  : _showPlanJourney
+                      ? WindowsAgentChatWorkspace(
+                          key: ValueKey(chatKey),
+                          prompt: _planInstructions,
+                          repository: workspace.repositoryName,
+                          branch: workspace.verifiedBranch.isEmpty
+                              ? workspace.currentBranch
+                              : workspace.verifiedBranch,
+                          changedFileCount: workspace.uncommittedDiffs.length,
+                          scope: _selectedScopeSnapshot,
+                          scopeMatches: _selectedScopeSnapshot != null &&
+                              _selectedScopeSnapshot!.repositoryPath ==
+                                  workspace.repositoryPath &&
+                              _selectedScopeSnapshot!.branch ==
+                                  (_selectedBaseBranch ??
+                                      (workspace.verifiedBranch.isNotEmpty
+                                          ? workspace.verifiedBranch
+                                          : workspace.currentBranch)) &&
+                              _selectedScopeSnapshot!
+                                      .workingSnapshotFingerprint ==
+                                  workingSnapshotSignature(workspace),
+                          transcript: _conversationTranscript,
+                          initialDraft:
+                              _chatDrafts[chatKey] ?? const TextEditingValue(),
+                          onDraftChanged: (draft) {
+                            if (draft.text.isEmpty) {
+                              _chatDrafts.remove(chatKey);
+                            } else {
+                              _chatDrafts[chatKey] = draft;
+                            }
+                          },
+                          transcriptReopened: _reopenedPromptSession,
+                          onUnsupportedPublishRequest: (prompt) async {
+                            if (!await sendChat(prompt)) {
+                              throw StateError(
+                                  'Could not save publish review request.');
+                            }
+                          },
+                          onOpenPublishReview: _openPublishReviewFromChat,
+                          onSendPrompt: sendChat,
+                          onAskProvider: sendChat,
+                          chatProviders: {
+                            for (final provider in llmState.providers)
+                              if (provider.isConfigured &&
+                                  const {
+                                    'openai',
+                                    'anthropic',
+                                    'gemini',
+                                    'openrouter',
+                                    'lmstudio',
+                                    'ollama'
+                                  }.contains(provider.id))
+                                provider.id: provider.name,
+                          },
+                          conversationContent: WindowsPlanJourney(
+                            repositoryPath: workspace.repositoryPath,
+                            initialInstructions: _planInstructions,
+                            baseBranch: _selectedBaseBranch ??
+                                (workspace.verifiedBranch.isEmpty
+                                    ? null
+                                    : workspace.verifiedBranch),
+                            currentBranch: workspace.verifiedBranch.isEmpty
+                                ? (workspace.currentBranch.isEmpty
+                                    ? 'not verified'
+                                    : workspace.currentBranch)
+                                : workspace.verifiedBranch,
+                            reopenedPrompt: _reopenedPromptSession,
+                            promptSessionId: _selectedSessionId,
+                            selectedScopeSnapshot: _selectedScopeSnapshot,
+                            onSelectedScopeChanged: (snapshot) => unawaited(
+                              _persistSelectedScopeSnapshot(snapshot),
+                            ),
+                            onLifecycleEvent: (event) => unawaited(
+                              _recordAgentLifecycleEvent(event),
+                            ),
+                            onBackToStack: () =>
+                                _navigateToWorkspaceView(0, subView: 0),
+                            onKeepWorking: () =>
+                                _navigateToWorkspaceView(0, subView: 1),
+                            onReviewSlicingRules: () => setState(() {
+                              _isSessionLauncher = false;
+                              _showPlanJourney = false;
+                              _showRulesPanel = true;
+                              _selectedTabIndex = 0;
+                              _stackedPrSubView = 0;
+                            }),
+                            onApproveCommit: (
+                                {required commit, required hunks}) async {
+                              final created = await ref
+                                  .read(workspaceProvider.notifier)
+                                  .commitSelectedHunks(
+                                    summary: commit.summary,
+                                    type: commit.type,
+                                    scope: commit.scope,
+                                    hunks: hunks,
+                                  );
+                              if (created == null) {
+                                final error =
+                                    ref.read(workspaceProvider).commitError;
+                                _showFluentInfoBar(
+                                  message: error == null || error.isEmpty
+                                      ? 'The local commit could not be created.'
+                                      : 'The local commit could not be created: $error',
+                                  isError: true,
+                                );
+                                return null;
+                              }
+                              _showFluentInfoBar(
+                                  message:
+                                      'Created local commit ${created.conventionalTitle}.');
+                              return created;
                             },
                           ),
+                        )
+                      : Container(
+                          color: OttoColors.mainBg,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (llmState.activeStreamingText != null)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 14, vertical: 8),
+                                  decoration: const BoxDecoration(
+                                    color: OttoColors.windowBg,
+                                    border: Border(
+                                        bottom: BorderSide(
+                                            color: OttoColors.border)),
+                                  ),
+                                  child: PromptStreamTicker(
+                                    text: llmState.activeStreamingText!,
+                                    isStreaming: llmState.isRefining,
+                                  ),
+                                ),
+                              Expanded(
+                                child: AnimatedSwitcher(
+                                  duration: const Duration(milliseconds: 200),
+                                  child: KeyedSubtree(
+                                    key: ValueKey(
+                                        '$_selectedTabIndex-$_stackedPrSubView-$_showRulesPanel'),
+                                    child: switch (_selectedTabIndex) {
+                                      0 => _buildFigmaMainWorkspace(
+                                          context: context,
+                                          workspace: workspace,
+                                          llmState: llmState,
+                                          diffs: filteredDiffs,
+                                          stagedHunks: stagedHunks,
+                                        ),
+                                      1 => _buildDiffViewerOnlyView(
+                                          context: context,
+                                          diffs: filteredDiffs,
+                                          stagedHunks: stagedHunks,
+                                          isDark: isDark,
+                                        ),
+                                      2 => WindowsRebaseJourney(
+                                          onReviewStatus: () =>
+                                              _navigateToWorkspaceView(0,
+                                                  subView: 2),
+                                          onViewWorkingChanges: () =>
+                                              setState(() {
+                                            _selectedTabIndex = 0;
+                                            _stackedPrSubView = 1;
+                                          }),
+                                          onViewDependencies: () =>
+                                              setState(() {
+                                            _selectedTabIndex = 0;
+                                            _stackedPrSubView = 0;
+                                            _isDagMode = true;
+                                          }),
+                                          onChooseBranch: () => setState(() {
+                                            _isSessionLauncher = true;
+                                            _selectedTabIndex = 0;
+                                            _selectedBaseBranch = workspace
+                                                    .verifiedBranch.isNotEmpty
+                                                ? workspace.verifiedBranch
+                                                : workspace.currentBranch;
+                                          }),
+                                        ),
+                                      3 => _buildAgentSwimlanesView(
+                                          context: context,
+                                          workspace: workspace,
+                                          isDark: isDark,
+                                        ),
+                                      4 => WindowsSettingsWorkspace(
+                                          onOpenRules: () {
+                                            _navigateToWorkspaceView(0);
+                                            setState(
+                                                () => _showRulesPanel = true);
+                                          },
+                                          onOpenEditors: () =>
+                                              _handleNavigationAction('agents'),
+                                          onManageAccount: () =>
+                                              showDialog<void>(
+                                            context: context,
+                                            builder: (_) =>
+                                                const SettingsDialog(),
+                                          ),
+                                          onSignIn: () =>
+                                              Navigator.of(context).push(
+                                            MaterialPageRoute<void>(
+                                              builder: (_) =>
+                                                  const ClerkSignInScreen(),
+                                            ),
+                                          ),
+                                        ),
+                                      _ => const SizedBox.shrink(),
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                ),
         ),
       ],
     );
+  }
+
+  Future<void> _approveQuickCommit({
+    required WorkspaceState workspace,
+    required List<DiffHunk> hunks,
+    required String type,
+    required String scope,
+    required String summary,
+  }) async {
+    final normalizedSummary = summary.trim();
+    if (hunks.isEmpty || normalizedSummary.isEmpty) return;
+    final reviewed = jsonEncode(hunks);
+    final lines = hunks.fold<int>(
+      0,
+      (total, hunk) => total + hunk.additionsCount + hunk.deletionsCount,
+    );
+    final maximum = workspace.guardrailPolicy.maxLocPerCommit;
+    if (lines > maximum) {
+      _showFluentInfoBar(
+        message: 'This selection is $lines LOC; the limit is $maximum LOC.',
+        isError: true,
+      );
+      return;
+    }
+    final files = hunks.map((hunk) => hunk.filePath).toSet().toList()..sort();
+    final branch = workspace.verifiedBranch.isEmpty
+        ? 'not verified'
+        : workspace.verifiedBranch;
+    final commitTitle = [
+      '$type${scope.trim().isEmpty ? '' : '(${scope.trim()})'}:',
+      normalizedSummary,
+    ].join(' ');
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: const Color(0xff242628),
+        title: const Text('Review local commit'),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(commitTitle),
+              const SizedBox(height: 8),
+              Text(
+                  '${workspace.repositoryName} · $branch · ${files.length} ${files.length == 1 ? 'file' : 'files'} · +${hunks.fold<int>(0, (n, h) => n + h.additionsCount)} −${hunks.fold<int>(0, (n, h) => n + h.deletionsCount)} lines'),
+              const SizedBox(height: 10),
+              for (final file in files)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child:
+                      Text(file, maxLines: 1, overflow: TextOverflow.ellipsis),
+                ),
+              const SizedBox(height: 10),
+              const Text(
+                  'This creates one local commit from the selected hunks. It does not push.'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: const Text('Create local commit'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final current = ref.read(workspaceProvider);
+    final selection = ref.read(diffViewerProvider);
+    final selected = current.uncommittedDiffs
+        .expand((file) => file.hunks)
+        .where((h) => selection.selectedHunkIds.contains(h.id))
+        .toList();
+    if (workspace.repositoryPath != current.repositoryPath ||
+        workspace.currentBranch != current.currentBranch ||
+        workspace.verifiedBranch != current.verifiedBranch ||
+        selected.length != selection.selectedHunkIds.length ||
+        selected.any((h) => h.lines.any((line) =>
+            line.id.isNotEmpty &&
+            !selection.selectedLineIds.contains(line.id))) ||
+        jsonEncode(selected) != reviewed) {
+      _showFluentInfoBar(
+        message:
+            'The workspace or selection changed. Review the selected hunks again.',
+        isError: true,
+      );
+      return;
+    }
+    final created =
+        await ref.read(workspaceProvider.notifier).commitSelectedHunks(
+              summary: normalizedSummary,
+              type: type,
+              scope: scope.trim().isEmpty ? null : scope.trim(),
+              hunks: hunks,
+            );
+    if (!mounted) return;
+    if (created == null) {
+      final error = ref.read(workspaceProvider).commitError;
+      _showFluentInfoBar(
+        message: error == null || error.isEmpty
+            ? 'The local commit could not be created.'
+            : 'The local commit could not be created: $error',
+        isError: true,
+      );
+      return;
+    }
+    if (identical(selection, ref.read(diffViewerProvider))) {
+      ref.read(diffViewerProvider.notifier).clearSelection();
+    }
+    setState(() => _quickCommitRevision++);
+    _showFluentInfoBar(
+        message: 'Created local commit ${created.conventionalTitle}.');
+  }
+
+  Future<void> _discardWorkingFiles(List<FileDiff> files) async {
+    if (files.isEmpty || !mounted) return;
+    final workspace = ref.read(workspaceProvider);
+    final fileNames = files.map((file) => file.filePath).toSet().toList()
+      ..sort();
+    final additions = files.fold<int>(0, (sum, file) => sum + file.additions);
+    final deletions = files.fold<int>(0, (sum, file) => sum + file.deletions);
+    var confirmed = false;
+    await DestructiveConfirmationDialog.show(
+      context,
+      title: 'Discard working changes?',
+      reviewLabel: 'Review diff',
+      description:
+          'Otto cannot recover discarded edits. Review the selected files before continuing.',
+      targetDetails: [
+        workspace.repositoryPath,
+        'Branch: ${workspace.verifiedBranch.isEmpty ? 'not verified' : workspace.verifiedBranch}',
+        '${fileNames.length} ${fileNames.length == 1 ? 'file' : 'files'} · +$additions −$deletions lines',
+        ...fileNames,
+      ].join('\n'),
+      actionLabel: 'Discard changes',
+      onCancel: () {},
+      onConfirm: () => confirmed = true,
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      final response =
+          await ref.read(apiClientProvider).post<Map<String, dynamic>>(
+        ApiEndpoints.discardWorktree,
+        data: {'paths': fileNames},
+      );
+      if (response.data?['ok'] != true) {
+        throw StateError(response.data?['error']?.toString() ??
+            'The daemon did not confirm the discard operation.');
+      }
+      ref.read(diffViewerProvider.notifier).clearSelection();
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (mounted) {
+        _showFluentInfoBar(
+          message:
+              'Discarded working changes in ${fileNames.length} ${fileNames.length == 1 ? 'file' : 'files'}.',
+        );
+      }
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+          message: 'Could not discard the selected changes: $error',
+          isError: true,
+        );
+      }
+    }
+  }
+
+  Future<void> _confirmDeleteLocalBranch(String branch) async {
+    final workspace = ref.read(workspaceProvider);
+    if (!workspace.localBranches.contains(branch) ||
+        branch == workspace.verifiedBranch ||
+        branch == workspace.currentBranch) {
+      _showFluentInfoBar(
+        message: 'This branch is current or no longer exists locally.',
+        isError: true,
+      );
+      return;
+    }
+    var confirmed = false;
+    await DestructiveConfirmationDialog.show(
+      context,
+      title: 'Delete local branch?',
+      description: 'Check that its commits are available elsewhere.',
+      targetDetails: [workspace.repositoryPath, branch].join('\n'),
+      actionLabel: 'Delete branch',
+      onCancel: () {},
+      onConfirm: () => confirmed = true,
+    );
+    if (!confirmed || !mounted) return;
+    try {
+      final response =
+          await ref.read(apiClientProvider).post<Map<String, dynamic>>(
+        ApiEndpoints.deleteBranch,
+        data: {'branch': branch},
+      );
+      if (response.data?['ok'] != true) {
+        throw StateError(response.data?['error']?.toString() ??
+            'The daemon did not confirm branch deletion.');
+      }
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (mounted) _showFluentInfoBar(message: 'Deleted local branch $branch.');
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+          message: 'Could not delete local branch $branch: $error',
+          isError: true,
+        );
+      }
+    }
   }
 
   Widget _buildFigmaMainWorkspace({
@@ -963,98 +2575,332 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         if (m != null) ref.read(llmSelectorProvider.notifier).selectProvider(m);
       },
       onToggleAuto: () => setState(() => _isAutoPilot = !_isAutoPilot),
-      onStatusRingTap: () => setState(() => _showSyncPopover = !_showSyncPopover),
+      onStatusRingTap: () =>
+          setState(() => _showSyncPopover = !_showSyncPopover),
       onSyncNow: () {
         setState(() => _showSyncPopover = false);
         _handleSyncNow();
       },
-      onRefineWithAi: (p) =>
-          ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p),
-      onSubmitPrompt: (p) =>
-          ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(instructions: p),
+      onRefineWithAi: (p) => ref
+          .read(llmSelectorProvider.notifier)
+          .refineUncommittedDiffs(instructions: p),
+      onSubmitPrompt: (p) => ref
+          .read(llmSelectorProvider.notifier)
+          .refineUncommittedDiffs(instructions: p),
     );
 
     if (_stackedPrSubView == 1) {
-      return OttoWorkingChangesView(
-        diffs: diffs,
-        selectedHunkIds: diffState.selectedHunkIds,
-        selectedFileIndex: _selectedWorkingCommitIndex,
-        maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
-        isSplitDiff: _isSplitDiff,
-        onToggleSplitDiff: (v) => setState(() => _isSplitDiff = v),
-        onSelectFile: (i) => setState(() => _selectedWorkingCommitIndex = i),
-        onToggleHunk: (h) => ref.read(diffViewerProvider.notifier).toggleHunkSelection(h),
-        onAutoSlice: () => ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(),
-        onViewTestDiff: () {
-          final testIdx = diffs.indexWhere((d) => d.filePath.contains('test'));
-          if (testIdx >= 0) setState(() => _selectedWorkingCommitIndex = testIdx);
-        },
-        onQuickCommit: (type, scope, summary) async {
-          if (stagedHunks.isEmpty) return;
-          await ref.read(workspaceProvider.notifier).commitSelectedHunks(
-                summary: summary,
-                type: type,
-                scope: scope.isEmpty ? null : scope,
-                hunks: stagedHunks,
-              );
-        },
-        bottomComposer: composer,
+      return Column(
+        children: [
+          Expanded(
+            child: OttoWorkingChangesView(
+              key: ValueKey((
+                workspace.repositoryPath,
+                workspace.currentBranch,
+                _quickCommitRevision
+              )),
+              commitPending: _quickCommitPending,
+              diffs: diffs,
+              selectedHunkIds: diffState.selectedHunkIds,
+              selectedLineIds: diffState.selectedLineIds,
+              onClearSelection: () =>
+                  ref.read(diffViewerProvider.notifier).clearSelection(),
+              policy: workspace.guardrailPolicy,
+              selectedFileIndex: _selectedWorkingCommitIndex,
+              maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
+              isSplitDiff: _isSplitDiff,
+              onToggleSplitDiff: (v) => setState(() => _isSplitDiff = v),
+              onSelectFile: (i) =>
+                  setState(() => _selectedWorkingCommitIndex = i),
+              diffError: workspace.errorMessage?.isNotEmpty == true
+                  ? workspace.errorMessage
+                  : null,
+              onRetryLoadDiff: () => unawaited(
+                  ref.read(workspaceProvider.notifier).refreshWorkspace()),
+              onBackToStack: () => setState(() => _stackedPrSubView = 0),
+              onToggleHunk: (h) =>
+                  ref.read(diffViewerProvider.notifier).toggleHunkSelection(h),
+              onViewStack: () => _navigateToWorkspaceView(0, subView: 0),
+              onOpenFileLocation: (file) =>
+                  _openDiffFileLocation(workspace.repositoryPath, file),
+              onQuickCommit: (type, scope, summary) async {
+                if (_quickCommitPending) return;
+                setState(() => _quickCommitPending = true);
+                try {
+                  await _approveQuickCommit(
+                    workspace: workspace,
+                    hunks: stagedHunks,
+                    type: type,
+                    scope: scope,
+                    summary: summary,
+                  );
+                } finally {
+                  if (mounted) setState(() => _quickCommitPending = false);
+                }
+              },
+              onDiscardFiles: (files) => unawaited(_discardWorkingFiles(files)),
+              bottomComposer: composer,
+            ),
+          ),
+        ],
+      );
+    }
+
+    if (_stackedPrSubView == 2 || _stackedPrSubView == 3) {
+      return Column(
+        children: [
+          Expanded(
+            child: _stackedPrSubView == 2
+                ? WindowsSyncRebaseOutcomes(
+                    onOpenRebase: () => _navigateToWorkspaceView(2),
+                    onOpenWorkingChanges: () =>
+                        _navigateToWorkspaceView(0, subView: 1),
+                    onReviewUpdatedStack: () => _navigateToWorkspaceView(0),
+                  )
+                : WindowsReviewPublishJourney(
+                    onBackToStack: () => _navigateToWorkspaceView(0),
+                  ),
+          ),
+        ],
       );
     }
 
     final commits = workspace.stackGraph.commits;
-    final selectedCommit = commits.isNotEmpty
-        ? commits[_selectedBranchIndex.clamp(0, commits.length - 1)]
-        : null;
+    final effectiveCommitIndex = _activeSliceIndex(workspace);
+    final selectedCommit =
+        effectiveCommitIndex < 0 ? null : commits[effectiveCommitIndex];
+    final matches = _checkedSnapshot != null &&
+        _checkedSnapshot == _checkSnapshot(workspace);
+    final checking =
+        matches && _runningSlice == selectedCommit?.id && _checkRun != null;
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
+    return Column(
       children: [
         Expanded(
-          child: Column(
+          child: WorkspaceSplit(
+            initialWidth: 390,
+            enabled: commits.isNotEmpty,
             children: [
               Expanded(
-                child: _showRulesPanel
-                    ? OttoGuardrailsPanel(policy: workspace.guardrailPolicy)
-                    : OttoStackTimelinePane(
-                        commits: commits,
-                        selectedBranchIndex: _selectedBranchIndex.clamp(0, (commits.length - 1).clamp(0, 999)),
-                        selectedSliceIndex: _selectedSliceIndex,
-                        isDagMode: _isDagMode,
-                        baseBranch: _selectedBaseBranch ?? 'main',
-                        maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
-                        onModeSwitch: (v) => setState(() => _isDagMode = v),
-                        onSelectBranch: (i) => setState(() => _selectedBranchIndex = i),
-                        onSelectSlice: (i) => setState(() => _selectedSliceIndex = i),
-                        onCancelRebase: () => ref.read(rebaseCanvasProvider.notifier).reset(),
-                        onApplyRebase: () => ref.read(rebaseCanvasProvider.notifier).executeRebase(),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: _showRulesPanel
+                          ? OttoGuardrailsPanel(
+                              policy: workspace.guardrailPolicy)
+                          : WindowsPlanStack(
+                              checksFirst: _stackedPrSubView == 4,
+                              onSuggestSplit: () =>
+                                  unawaited(_startPromptSession(
+                                'Suggest a commit split for my working changes. Show me the plan for review.',
+                              ).then<void>((_) {})),
+                              onViewWorkingChanges: () =>
+                                  setState(() => _stackedPrSubView = 1),
+                              onDeleteBranch: _confirmDeleteLocalBranch,
+                              isDagMode: _isDagMode,
+                              onToggleDagMode: (value) =>
+                                  setState(() => _isDagMode = value),
+                              onCreateNewSlice: _splitSelectedSlice,
+                              onRunSplitChecks: _runSplitSliceChecks,
+                            ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 24),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 600),
+                          child: composer,
+                        ),
                       ),
-              ),
-              Padding(
-                padding: const EdgeInsets.only(bottom: 24),
-                child: Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 600),
-                    child: composer,
-                  ),
+                    ),
+                  ],
                 ),
               ),
+              if (commits.isNotEmpty)
+                OttoCommitInspector(
+                  checksFirst: _stackedPrSubView == 4,
+                  policy: workspace.guardrailPolicy,
+                  commit: selectedCommit,
+                  sliceIndex: effectiveCommitIndex + 1,
+                  totalSlices: commits.length,
+                  maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
+                  onInspectSplitDiff: () => setState(() {
+                    final files =
+                        selectedCommit?.changedFiles.toSet() ?? <String>{};
+                    final index = diffs
+                        .indexWhere((file) => files.contains(file.filePath));
+                    if (index >= 0) _selectedWorkingCommitIndex = index;
+                    _stackedPrSubView = 1;
+                    _isSplitDiff = true;
+                    _showRulesPanel = false;
+                  }),
+                  checkResult:
+                      matches ? _checkResults[selectedCommit?.id] : null,
+                  currentDiffs: workspace.uncommittedDiffs,
+                  isRunningChecks: checking,
+                  onStopChecks: checking ? _checkRun?.cancel : null,
+                  onRunChecks: selectedCommit == null
+                      ? () {}
+                      : () => _runSelectedSliceChecks(selectedCommit),
+                  canRunChecks: selectedCommit != null && _checkRun == null,
+                ),
             ],
           ),
         ),
-        OttoCommitInspector(
-          commit: selectedCommit,
-          sliceIndex: _selectedSliceIndex + 1,
-          totalSlices: 3,
-          maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
-          onInspectSplitDiff: () => setState(() {
-            _stackedPrSubView = 1;
-            _showRulesPanel = false;
-          }),
-          onApproveAndCommit: _handleSyncNow,
-        ),
       ],
     );
+  }
+
+  Future<void> _openDiffFileLocation(
+      String repositoryPath, FileDiff file) async {
+    if (!Platform.isWindows || repositoryPath.trim().isEmpty) return;
+    final normalizedPath =
+        file.filePath.replaceAll(RegExp(r'[\\/]'), Platform.pathSeparator);
+    final absolutePath =
+        File('$repositoryPath${Platform.pathSeparator}$normalizedPath')
+            .absolute
+            .path;
+    try {
+      await Process.start('explorer.exe', ['/select,$absolutePath'],
+          mode: ProcessStartMode.detached);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not open this file in Explorer.')),
+      );
+    }
+  }
+
+  Future<void> _runSelectedSliceChecks(AtomicCommitUnit selected) =>
+      _runSplitSliceChecks([selected]);
+
+  Future<void> _runSplitSliceChecks(
+      List<AtomicCommitUnit> affectedSlices) async {
+    if (_checkRun != null || affectedSlices.isEmpty) return;
+    final workspace = ref.read(workspaceProvider);
+    final snapshot = _checkSnapshot(workspace);
+    final run = SliceCheckCancellation();
+    final results = <(AtomicCommitUnit, SliceCheckResult)>[];
+    setState(() {
+      if (_checkedSnapshot != snapshot) _checkResults.clear();
+      _checkedSnapshot = snapshot;
+      _checkRun = run;
+    });
+    try {
+      for (final slice in affectedSlices) {
+        if (run.isCancelled) break;
+        setState(() {
+          _runningSlice = slice.id;
+          _checkResults.remove(slice.id);
+        });
+        final result = await const SliceCheckRunner().run(
+          repositoryPath: workspace.repositoryPath,
+          changedFiles: slice.changedFiles,
+          cancellation: run,
+        );
+        if (!mounted ||
+            _checkRun != run ||
+            snapshot != _checkSnapshot(ref.read(workspaceProvider))) return;
+        results.add((slice, result));
+        setState(() => _checkResults[slice.id] = result);
+      }
+    } catch (error) {
+      if (mounted && _checkRun == run) {
+        _showFluentInfoBar(
+            message: 'Checks unavailable: $error', isError: true);
+      }
+      return;
+    } finally {
+      if (mounted && _checkRun == run) {
+        setState(() {
+          _runningSlice = null;
+          _checkRun = null;
+        });
+      }
+    }
+    if (!mounted || results.length < 2) return;
+    final summary = results
+        .map((entry) => '${entry.$1.conventionalTitle}: ${entry.$2.summary}')
+        .join('\n');
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(summary),
+        duration: const Duration(seconds: 6),
+      ),
+    );
+  }
+
+  Future<AtomicCommitUnit?> _splitSelectedSlice({
+    required AtomicCommitUnit currentSlice,
+    required String newSliceTitle,
+    required List<DiffHunk> selectedHunks,
+  }) async {
+    final allHunks = currentSlice.includedHunks;
+    if (allHunks == null || allHunks.length < 2) {
+      throw StateError(
+        'This selected slice does not have enough stored hunk detail to split safely. Refresh the stack and try again.',
+      );
+    }
+    if (allHunks.any((hunk) => hunk.id.trim().isEmpty) ||
+        allHunks.map((hunk) => hunk.id).toSet().length != allHunks.length) {
+      throw StateError(
+        'The selected slice has missing or duplicate hunk identities. No split was applied.',
+      );
+    }
+
+    final selectedById = <String, DiffHunk>{};
+    for (final hunk in selectedHunks) {
+      if (selectedById.containsKey(hunk.id)) {
+        throw StateError('A hunk was selected more than once.');
+      }
+      selectedById[hunk.id] = hunk;
+    }
+    if (selectedById.isEmpty || selectedById.length >= allHunks.length) {
+      throw StateError(
+        'Select at least one hunk and leave at least one hunk in the current slice.',
+      );
+    }
+    final byId = {for (final hunk in allHunks) hunk.id: hunk};
+    for (final selected in selectedById.values) {
+      final stored = byId[selected.id];
+      if (stored == null || stored.filePath != selected.filePath) {
+        throw StateError(
+          'The selected changes no longer match this slice. Refresh the stack before splitting.',
+        );
+      }
+    }
+    final remaining = allHunks
+        .where((hunk) => !selectedById.containsKey(hunk.id))
+        .toList(growable: false);
+    final before = ref.read(workspaceProvider);
+    final response = await ref.read(gitRepositoryProvider).splitCommit(
+          commitId: currentSlice.id,
+          partitionedHunks: [remaining, selectedById.values.toList()],
+          newSliceTitle: newSliceTitle,
+        );
+    if (response.length != 2) {
+      throw StateError(
+        'The daemon did not return both split slices. Refresh the stack before continuing.',
+      );
+    }
+    final createdSlice = response.last;
+    if (!mounted ||
+        !ref
+            .read(workspaceProvider.notifier)
+            .applySplit(before, currentSlice.id, response)) {
+      throw StateError(
+          'The workspace changed while the split was being saved. Reopen the stack to review it.');
+    }
+    if (mounted) {
+      setState(() {
+        _checkRun?.cancel();
+        _checkRun = null;
+        _runningSlice = null;
+        _checkedSnapshot = null;
+        _checkResults.clear();
+      });
+    }
+    return createdSlice;
   }
 
   Widget _buildUnifiedWorkspaceHeader({
@@ -1152,9 +2998,13 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(icon, size: 13, color: accent ? const Color(0xFF60CDFF) : const Color(0xFFCCCCCC)),
+            Icon(icon,
+                size: 13,
+                color:
+                    accent ? const Color(0xFF60CDFF) : const Color(0xFFCCCCCC)),
             const SizedBox(width: 6),
-            Text(label, style: const TextStyle(color: Colors.white, fontSize: 12)),
+            Text(label,
+                style: const TextStyle(color: Colors.white, fontSize: 12)),
           ],
         ),
       ),
@@ -1176,7 +3026,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       _ => 'Stacked PRs',
     };
     final pendingSyncCount = workspace.stackGraph.commits
-        .where((c) => c.status != CommitStatus.merged && c.status != CommitStatus.pushed)
+        .where((c) =>
+            c.status != CommitStatus.merged && c.status != CommitStatus.pushed)
         .length;
     final syncSubtitle = workspace.isLoading
         ? 'Syncing workspace...'
@@ -1187,8 +3038,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 : '${workspace.isGithubConnected ? 'GitHub connected' : 'Local workspace'} · $pendingSyncCount pending'));
 
     final subtitle = switch (_stackedPrSubView) {
-      0 => '${workspace.currentBranch} · ${workspace.stackGraph.commits.length} branches · graph valid',
-      1 => '${diffs.length} files (${stagedHunks.length} hunks) · review before committing',
+      0 =>
+        '${workspace.currentBranch} · ${workspace.stackGraph.commits.length} branches · graph valid',
+      1 =>
+        '${diffs.length} files (${stagedHunks.length} hunks) · review before committing',
       2 => syncSubtitle,
       _ => '',
     };
@@ -1339,9 +3192,23 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           // Main View Content
           Expanded(
             child: switch (_stackedPrSubView) {
-              0 => _buildFigmaStackedPrView(context, workspace),
-              1 => _buildFigmaWorkingChangesView(context, workspace, diffs, stagedHunks),
-              2 => _buildFigmaSyncRecoveryView(context, workspace),
+              0 => WindowsPlanStack(
+                  onViewWorkingChanges: () =>
+                      setState(() => _stackedPrSubView = 1),
+                  isDagMode: _isDagMode,
+                  onToggleDagMode: (value) =>
+                      setState(() => _isDagMode = value),
+                  onCreateNewSlice: _splitSelectedSlice,
+                  onRunSplitChecks: _runSplitSliceChecks,
+                ),
+              1 => _buildFigmaWorkingChangesView(
+                  context, workspace, diffs, stagedHunks),
+              2 => WindowsSyncRebaseOutcomes(
+                  onReviewUpdatedStack: () => _navigateToWorkspaceView(0),
+                  onOpenRebase: () => _navigateToWorkspaceView(2),
+                  onOpenWorkingChanges: () =>
+                      _navigateToWorkspaceView(0, subView: 1),
+                ),
               _ => _buildFigmaStackedPrView(context, workspace),
             },
           ),
@@ -1385,6 +3252,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       CommitStatus.inReview => 'In review',
       CommitStatus.readyToPush => 'Ready',
       CommitStatus.pushed => 'Pushed',
+      CommitStatus.pushFailed => 'Push failed',
+      CommitStatus.pushUnknown => 'Push unknown',
+      CommitStatus.pushPendingPr => 'PR pending',
       CommitStatus.merged => 'Merged',
       CommitStatus.conflicted => 'Conflict',
     };
@@ -1396,13 +3266,17 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       CommitStatus.inReview => const Color(0xFFFCE100),
       CommitStatus.readyToPush => const Color(0xFF6CCB5F),
       CommitStatus.pushed => const Color(0xFF60CDFF),
+      CommitStatus.pushFailed => const Color(0xFFFCE100),
+      CommitStatus.pushUnknown => const Color(0xFFFCE100),
+      CommitStatus.pushPendingPr => const Color(0xFF60CDFF),
       CommitStatus.merged => const Color(0xFFA855F7),
       CommitStatus.conflicted => const Color(0xFFFF5252),
     };
   }
 
   /// Exact Windows 11 Stacked PRs View (Figma 90:633).
-  Widget _buildFigmaStackedPrView(BuildContext context, WorkspaceState workspace) {
+  Widget _buildFigmaStackedPrView(
+      BuildContext context, WorkspaceState workspace) {
     final commits = workspace.stackGraph.commits;
 
     if (commits.isEmpty) {
@@ -1460,14 +3334,16 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 ),
                 const SizedBox(height: 20),
                 FluentButton(
-                  onPressed: () => ref.read(workspaceProvider.notifier).refreshWorkspace(),
+                  onPressed: () =>
+                      ref.read(workspaceProvider.notifier).refreshWorkspace(),
                   style: FluentButtonStyle.accent,
                   height: 32,
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: const Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.refresh_rounded, size: 14, color: Colors.white),
+                      Icon(Icons.refresh_rounded,
+                          size: 14, color: Colors.white),
                       SizedBox(width: 6),
                       Text('Check Workspace Changes'),
                     ],
@@ -1485,24 +3361,29 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       final c = entry.value;
       final prLabel = c.prNumber != null
           ? 'PR #${c.prNumber}'
-          : (c.isPushed
-              ? 'PR #${c.id.length > 4 ? c.id.substring(0, 4) : c.id}'
-              : 'Local #${c.id.length > 6 ? c.id.substring(0, 6) : c.id}');
+          : (c.isPushed ? 'Pushed · PR not linked' : 'Local commit');
+      final parent = commits.where((p) => p.id == c.parentCommitId).firstOrNull;
       return {
         'name': c.branchName.isNotEmpty ? c.branchName : c.conventionalTitle,
         'pr': prLabel,
         'status': _getCommitStatusLabel(c.status),
         'indent': c.parentCommitId != null ? 24.0 : 0.0,
         'color': _getCommitStatusColor(c.status),
-        'base': c.parentCommitId ?? 'main',
-        'reviewers': c.author.isNotEmpty ? c.author : 'Self',
-        'checks': c.exceedsLocThreshold ? 'Warning: >80 LOC' : 'Passing',
+        'base': parent?.branchName ??
+            (c.parentCommitId == null
+                ? (workspace.verifiedBranch.isEmpty
+                    ? workspace.currentBranch
+                    : workspace.verifiedBranch)
+                : c.parentCommitId!),
+        'reviewers': 'Not assigned',
+        'checks': c.exceedsLocThreshold ? 'LOC limit exceeded' : 'Not run',
         'pos': '${i + 1} of ${commits.length}',
         'commit': c,
       };
     }).toList();
 
-    final activeBranch = branches[_selectedBranchIndex.clamp(0, branches.length - 1)];
+    final activeBranch =
+        branches[_selectedBranchIndex.clamp(0, branches.length - 1)];
 
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -1519,12 +3400,17 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               onTap: () => setState(() => _selectedBranchIndex = i),
               child: Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                 decoration: BoxDecoration(
-                  color: isSelected ? const Color(0xFF353538) : const Color(0xFF2F2F2F),
+                  color: isSelected
+                      ? const Color(0xFF353538)
+                      : const Color(0xFF2F2F2F),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: isSelected ? const Color(0xFF60CDFF) : Colors.transparent,
+                    color: isSelected
+                        ? const Color(0xFF60CDFF)
+                        : Colors.transparent,
                     width: 1,
                   ),
                 ),
@@ -1603,18 +3489,28 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               const SizedBox(height: 14),
               _buildPrDetailRow('Base', activeBranch['base'] as String),
               const SizedBox(height: 10),
-              _buildPrDetailRow('Reviewers', activeBranch['reviewers'] as String),
+              _buildPrDetailRow(
+                  'Reviewers', activeBranch['reviewers'] as String),
               const SizedBox(height: 10),
               _buildPrDetailRow('Checks', activeBranch['checks'] as String),
               const SizedBox(height: 10),
-              _buildPrDetailRow('Stack position', activeBranch['pos'] as String),
+              _buildPrDetailRow(
+                  'Stack position', activeBranch['pos'] as String),
               const SizedBox(height: 18),
               FluentButton(
-                onPressed: () => _openPullRequest(activeBranch),
+                onPressed:
+                    (activeBranch['commit'] as AtomicCommitUnit?)?.prNumber ==
+                            null
+                        ? null
+                        : () => _openPullRequest(activeBranch),
                 style: FluentButtonStyle.accent,
                 height: 32,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: const Text('Open PR'),
+                child: Text(
+                    (activeBranch['commit'] as AtomicCommitUnit?)?.prNumber ==
+                            null
+                        ? 'No pull request yet'
+                        : 'Open PR'),
               ),
             ],
           ),
@@ -1677,9 +3573,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   /// Exact Windows 11 Sync and Recovery View (Figma 90:969).
-  Widget _buildFigmaSyncRecoveryView(BuildContext context, WorkspaceState workspace) {
+  Widget _buildFigmaSyncRecoveryView(
+      BuildContext context, WorkspaceState workspace) {
     final pendingCommits = workspace.stackGraph.commits
-        .where((c) => c.status != CommitStatus.merged && c.status != CommitStatus.pushed)
+        .where((c) =>
+            c.status != CommitStatus.merged && c.status != CommitStatus.pushed)
         .toList();
 
     if (pendingCommits.isEmpty) {
@@ -1733,7 +3631,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               ),
               const SizedBox(height: 20),
               FluentButton(
-                onPressed: () => ref.read(workspaceProvider.notifier).refreshWorkspace(),
+                onPressed: () =>
+                    ref.read(workspaceProvider.notifier).refreshWorkspace(),
                 style: FluentButtonStyle.standard,
                 height: 32,
                 child: const Text('Check Remote Origin'),
@@ -1880,7 +3779,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   /// Exact Windows 11 Working Changes View (Figma 90:707).
-    Widget _buildFigmaWorkingChangesView(
+  Widget _buildFigmaWorkingChangesView(
     BuildContext context,
     WorkspaceState workspace,
     List<FileDiff> diffs,
@@ -1937,7 +3836,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               ),
               const SizedBox(height: 20),
               FluentButton(
-                onPressed: () => ref.read(workspaceProvider.notifier).refreshWorkspace(),
+                onPressed: () =>
+                    ref.read(workspaceProvider.notifier).refreshWorkspace(),
                 style: FluentButtonStyle.standard,
                 height: 32,
                 child: const Text('Refresh Working Tree'),
@@ -1948,7 +3848,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       );
     }
 
-    final selectedFile = diffs[_selectedWorkingCommitIndex.clamp(0, diffs.length - 1)];
+    final selectedFile =
+        diffs[_selectedWorkingCommitIndex.clamp(0, diffs.length - 1)];
     final diffState = ref.watch(diffViewerProvider);
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
@@ -1979,21 +3880,34 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                           children: [
                             Text(
                               'Changed Files (${diffs.length})',
-                              style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 12, color: Color(0xFFB3B3B3)),
+                              style: const TextStyle(
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 12,
+                                  color: Color(0xFFB3B3B3)),
                             ),
                             TextButton(
                               onPressed: () {
-                                final allHunks = diffs.expand((f) => f.hunks).toList();
-                                final isAllStaged = diffState.selectedHunkIds.length >= allHunks.length;
+                                final allHunks =
+                                    diffs.expand((f) => f.hunks).toList();
+                                final isAllStaged =
+                                    diffState.selectedHunkIds.length >=
+                                        allHunks.length;
                                 if (isAllStaged) {
-                                  ref.read(diffViewerProvider.notifier).clearSelection();
+                                  ref
+                                      .read(diffViewerProvider.notifier)
+                                      .clearSelection();
                                 } else {
-                                  ref.read(diffViewerProvider.notifier).selectAllHunks(allHunks);
+                                  ref
+                                      .read(diffViewerProvider.notifier)
+                                      .selectAllHunks(allHunks);
                                 }
                               },
                               child: Text(
-                                diffState.selectedHunkIds.isNotEmpty ? 'Unstage All' : 'Stage All',
-                                style: const TextStyle(fontSize: 11, color: Color(0xFF60CDFF)),
+                                diffState.selectedHunkIds.isNotEmpty
+                                    ? 'Unstage All'
+                                    : 'Stage All',
+                                style: const TextStyle(
+                                    fontSize: 11, color: Color(0xFF60CDFF)),
                               ),
                             ),
                           ],
@@ -2004,24 +3918,33 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                             itemCount: diffs.length,
                             itemBuilder: (context, idx) {
                               final fd = diffs[idx];
-                              final isFileStaged = fd.hunks.isNotEmpty && fd.hunks.every((h) => diffState.selectedHunkIds.contains(h.id));
+                              final isFileStaged = fd.hunks.isNotEmpty &&
+                                  fd.hunks.every((h) =>
+                                      diffState.selectedHunkIds.contains(h.id));
                               return _buildWorkingFileItem(
                                 fd.filePath,
                                 '${fd.hunks.length} hunks · +${fd.additions} -${fd.deletions}',
                                 isChecked: isFileStaged,
                                 isSelected: _selectedWorkingCommitIndex == idx,
-                                onSelect: () => setState(() => _selectedWorkingCommitIndex = idx),
+                                onSelect: () => setState(
+                                    () => _selectedWorkingCommitIndex = idx),
                                 onToggle: () {
                                   if (isFileStaged) {
                                     for (final h in fd.hunks) {
-                                      if (diffState.selectedHunkIds.contains(h.id)) {
-                                        ref.read(diffViewerProvider.notifier).toggleHunkSelection(h);
+                                      if (diffState.selectedHunkIds
+                                          .contains(h.id)) {
+                                        ref
+                                            .read(diffViewerProvider.notifier)
+                                            .toggleHunkSelection(h);
                                       }
                                     }
                                   } else {
                                     for (final h in fd.hunks) {
-                                      if (!diffState.selectedHunkIds.contains(h.id)) {
-                                        ref.read(diffViewerProvider.notifier).toggleHunkSelection(h);
+                                      if (!diffState.selectedHunkIds
+                                          .contains(h.id)) {
+                                        ref
+                                            .read(diffViewerProvider.notifier)
+                                            .toggleHunkSelection(h);
                                       }
                                     }
                                   }
@@ -2079,30 +4002,41 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                               itemCount: selectedFile.hunks.length,
                               itemBuilder: (context, hIdx) {
                                 final h = selectedFile.hunks[hIdx];
-                                final isHunkStaged = diffState.selectedHunkIds.contains(h.id);
+                                final isHunkStaged =
+                                    diffState.selectedHunkIds.contains(h.id);
                                 return Container(
                                   margin: const EdgeInsets.only(bottom: 12),
                                   decoration: BoxDecoration(
                                     color: const Color(0xFF242424),
                                     borderRadius: BorderRadius.circular(6),
-                                    border: isHunkStaged ? Border.all(color: const Color(0xFF60CDFF).withOpacity(0.5)) : null,
+                                    border: isHunkStaged
+                                        ? Border.all(
+                                            color: const Color(0xFF60CDFF)
+                                                .withOpacity(0.5))
+                                        : null,
                                   ),
                                   padding: const EdgeInsets.all(8),
                                   child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
                                     children: [
                                       Row(
                                         children: [
                                           Checkbox(
                                             value: isHunkStaged,
-                                            activeColor: const Color(0xFF60CDFF),
-                                            onChanged: (_) => ref.read(diffViewerProvider.notifier).toggleHunkSelection(h),
+                                            activeColor:
+                                                const Color(0xFF60CDFF),
+                                            onChanged: (_) => ref
+                                                .read(
+                                                    diffViewerProvider.notifier)
+                                                .toggleHunkSelection(h),
                                           ),
                                           Expanded(
                                             child: Text(
                                               '@@ Hunk #${hIdx + 1} (${h.header.isNotEmpty ? h.header : h.filePath})',
                                               style: const TextStyle(
-                                                fontFamily: FluentTypography.monoFamily,
+                                                fontFamily:
+                                                    FluentTypography.monoFamily,
                                                 fontSize: 11,
                                                 color: Color(0xFF60CDFF),
                                               ),
@@ -2110,12 +4044,19 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                                             ),
                                           ),
                                           TextButton(
-                                            onPressed: () => ref.read(diffViewerProvider.notifier).toggleHunkSelection(h),
+                                            onPressed: () => ref
+                                                .read(
+                                                    diffViewerProvider.notifier)
+                                                .toggleHunkSelection(h),
                                             child: Text(
-                                              isHunkStaged ? 'Unstage' : 'Stage Hunk',
+                                              isHunkStaged
+                                                  ? 'Unstage'
+                                                  : 'Stage Hunk',
                                               style: TextStyle(
                                                 fontSize: 11,
-                                                color: isHunkStaged ? const Color(0xFF6CCB5F) : const Color(0xFF60CDFF),
+                                                color: isHunkStaged
+                                                    ? const Color(0xFF6CCB5F)
+                                                    : const Color(0xFF60CDFF),
                                               ),
                                             ),
                                           ),
@@ -2125,9 +4066,12 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                                       for (final line in h.lines)
                                         _buildDiffLineText(
                                           line.content,
-                                          isAddition: line.type == DiffLineType.addition,
-                                          isDeletion: line.type == DiffLineType.deletion,
-                                          isNormal: line.type == DiffLineType.context,
+                                          isAddition: line.type ==
+                                              DiffLineType.addition,
+                                          isDeletion: line.type ==
+                                              DiffLineType.deletion,
+                                          isNormal:
+                                              line.type == DiffLineType.context,
                                         ),
                                     ],
                                   ),
@@ -2143,7 +4087,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               ),
             ),
             const SizedBox(height: 12),
-            _buildFluentQuickCommitStrip(stagedHunks: stagedHunks, isDark: isDark),
+            _buildFluentQuickCommitStrip(
+                stagedHunks: stagedHunks, isDark: isDark),
           ],
         );
       },
@@ -2173,10 +4118,14 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   width: 16,
                   height: 16,
                   decoration: BoxDecoration(
-                    color: isChecked ? const Color(0xFF60CDFF) : Colors.transparent,
+                    color: isChecked
+                        ? const Color(0xFF60CDFF)
+                        : Colors.transparent,
                     borderRadius: BorderRadius.circular(4),
                     border: Border.all(
-                      color: isChecked ? const Color(0xFF60CDFF) : const Color(0xFF9A9A9A),
+                      color: isChecked
+                          ? const Color(0xFF60CDFF)
+                          : const Color(0xFF9A9A9A),
                     ),
                   ),
                   child: isChecked
@@ -2194,7 +4143,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       style: TextStyle(
                         fontFamily: FluentTypography.fontFamily,
                         fontSize: 13,
-                        fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                        fontWeight:
+                            isSelected ? FontWeight.w600 : FontWeight.w400,
                         color: Colors.white,
                       ),
                       maxLines: 1,
@@ -2247,7 +4197,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   /// Exact Windows 11 Diff Viewer View (Figma 90:896).
-    Widget _buildDiffViewerOnlyView({
+  Widget _buildDiffViewerOnlyView({
     required BuildContext context,
     required List<FileDiff> diffs,
     required List<DiffHunk> stagedHunks,
@@ -2312,7 +4262,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   alignment: WrapAlignment.center,
                   children: [
                     FluentButton(
-                      onPressed: () => ref.read(workspaceProvider.notifier).refreshWorkspace(),
+                      onPressed: () => ref
+                          .read(workspaceProvider.notifier)
+                          .refreshWorkspace(),
                       style: FluentButtonStyle.standard,
                       height: 32,
                       child: const Text('Check for Changes'),
@@ -2332,7 +4284,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       );
     }
 
-    final activeFile = diffs[_selectedWorkingCommitIndex.clamp(0, diffs.length - 1)];
+    final activeFile =
+        diffs[_selectedWorkingCommitIndex.clamp(0, diffs.length - 1)];
     final diffState = ref.watch(diffViewerProvider);
 
     return Container(
@@ -2373,21 +4326,29 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   TextButton.icon(
                     onPressed: () {
                       final allHunks = diffs.expand((f) => f.hunks).toList();
-                      final isAllStaged = diffState.selectedHunkIds.length >= allHunks.length;
+                      final isAllStaged =
+                          diffState.selectedHunkIds.length >= allHunks.length;
                       if (isAllStaged) {
                         ref.read(diffViewerProvider.notifier).clearSelection();
                       } else {
-                        ref.read(diffViewerProvider.notifier).selectAllHunks(allHunks);
+                        ref
+                            .read(diffViewerProvider.notifier)
+                            .selectAllHunks(allHunks);
                       }
                     },
                     icon: Icon(
-                      diffState.selectedHunkIds.isNotEmpty ? Icons.clear_all_rounded : Icons.select_all_rounded,
+                      diffState.selectedHunkIds.isNotEmpty
+                          ? Icons.clear_all_rounded
+                          : Icons.select_all_rounded,
                       size: 14,
                       color: const Color(0xFF60CDFF),
                     ),
                     label: Text(
-                      diffState.selectedHunkIds.isNotEmpty ? 'Unstage All' : 'Stage All Hunks',
-                      style: const TextStyle(fontSize: 12, color: Color(0xFF60CDFF)),
+                      diffState.selectedHunkIds.isNotEmpty
+                          ? 'Unstage All'
+                          : 'Stage All Hunks',
+                      style: const TextStyle(
+                          fontSize: 12, color: Color(0xFF60CDFF)),
                     ),
                   ),
                 ],
@@ -2408,17 +4369,25 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   final f = diffs[fIdx];
                   final parts = f.filePath.replaceAll(r'\', '/').split('/');
                   final shortName = parts.isNotEmpty ? parts.last : f.filePath;
-                  final stagedCount = f.hunks.where((h) => diffState.selectedHunkIds.contains(h.id)).length;
+                  final stagedCount = f.hunks
+                      .where((h) => diffState.selectedHunkIds.contains(h.id))
+                      .length;
                   return GestureDetector(
-                    onTap: () => setState(() => _selectedWorkingCommitIndex = fIdx),
+                    onTap: () =>
+                        setState(() => _selectedWorkingCommitIndex = fIdx),
                     child: Container(
                       margin: const EdgeInsets.only(right: 8),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
                       decoration: BoxDecoration(
-                        color: isSelected ? const Color(0xFF383838) : const Color(0xFF262626),
+                        color: isSelected
+                            ? const Color(0xFF383838)
+                            : const Color(0xFF262626),
                         borderRadius: BorderRadius.circular(4),
                         border: Border.all(
-                          color: isSelected ? const Color(0xFF60CDFF) : const Color(0xFF3A3A3A),
+                          color: isSelected
+                              ? const Color(0xFF60CDFF)
+                              : const Color(0xFF3A3A3A),
                         ),
                       ),
                       child: Row(
@@ -2428,21 +4397,25 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                             shortName,
                             style: TextStyle(
                               fontSize: 12,
-                              fontWeight: isSelected ? FontWeight.w600 : FontWeight.w400,
+                              fontWeight: isSelected
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
                               color: Colors.white,
                             ),
                           ),
                           if (stagedCount > 0) ...[
                             const SizedBox(width: 6),
                             Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 1),
                               decoration: BoxDecoration(
                                 color: const Color(0xFF60CDFF).withOpacity(0.2),
                                 borderRadius: BorderRadius.circular(8),
                               ),
                               child: Text(
                                 '$stagedCount',
-                                style: const TextStyle(fontSize: 10, color: Color(0xFF60CDFF)),
+                                style: const TextStyle(
+                                    fontSize: 10, color: Color(0xFF60CDFF)),
                               ),
                             ),
                           ],
@@ -2468,13 +4441,17 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 itemCount: activeFile.hunks.length,
                 itemBuilder: (context, hIdx) {
                   final hunk = activeFile.hunks[hIdx];
-                  final isHunkStaged = diffState.selectedHunkIds.contains(hunk.id);
+                  final isHunkStaged =
+                      diffState.selectedHunkIds.contains(hunk.id);
                   return Container(
                     margin: const EdgeInsets.only(bottom: 12),
                     decoration: BoxDecoration(
                       color: const Color(0xFF242424),
                       borderRadius: BorderRadius.circular(6),
-                      border: isHunkStaged ? Border.all(color: const Color(0xFF60CDFF).withOpacity(0.5)) : null,
+                      border: isHunkStaged
+                          ? Border.all(
+                              color: const Color(0xFF60CDFF).withOpacity(0.5))
+                          : null,
                     ),
                     padding: const EdgeInsets.all(8),
                     child: Column(
@@ -2485,7 +4462,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                             Checkbox(
                               value: isHunkStaged,
                               activeColor: const Color(0xFF60CDFF),
-                              onChanged: (_) => ref.read(diffViewerProvider.notifier).toggleHunkSelection(hunk),
+                              onChanged: (_) => ref
+                                  .read(diffViewerProvider.notifier)
+                                  .toggleHunkSelection(hunk),
                             ),
                             Expanded(
                               child: Text(
@@ -2499,12 +4478,16 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                               ),
                             ),
                             TextButton(
-                              onPressed: () => ref.read(diffViewerProvider.notifier).toggleHunkSelection(hunk),
+                              onPressed: () => ref
+                                  .read(diffViewerProvider.notifier)
+                                  .toggleHunkSelection(hunk),
                               child: Text(
                                 isHunkStaged ? 'Unstage' : 'Stage Hunk',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: isHunkStaged ? const Color(0xFF6CCB5F) : const Color(0xFF60CDFF),
+                                  color: isHunkStaged
+                                      ? const Color(0xFF6CCB5F)
+                                      : const Color(0xFF60CDFF),
                                 ),
                               ),
                             ),
@@ -2527,7 +4510,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           ),
 
           const SizedBox(height: 12),
-          _buildFluentQuickCommitStrip(stagedHunks: stagedHunks, isDark: isDark),
+          _buildFluentQuickCommitStrip(
+              stagedHunks: stagedHunks, isDark: isDark),
         ],
       ),
     );
@@ -2647,7 +4631,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               ),
               child: Row(
                 children: [
-                  const Icon(Icons.warning_amber_rounded, color: Color(0xFFFF8A80), size: 16),
+                  const Icon(Icons.warning_amber_rounded,
+                      color: Color(0xFFFF8A80), size: 16),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -2664,7 +4649,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             ),
           ],
           const SizedBox(height: 16),
-
           Expanded(
             child: Container(
               padding: const EdgeInsets.all(12),
@@ -2686,7 +4670,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 },
                 onReorder: (oldIndex, newIndex) {
                   final notifier = ref.read(rebaseCanvasProvider.notifier);
-                  if (ref.read(rebaseCanvasProvider).orderedCommitIds.length != orderedCommits.length) {
+                  if (ref.read(rebaseCanvasProvider).orderedCommitIds.length !=
+                      orderedCommits.length) {
                     notifier.reset();
                   }
                   notifier.reorderCommit(oldIndex, newIndex);
@@ -2701,7 +4686,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       index: index,
                       sha: c.id.length > 7 ? c.id.substring(0, 7) : c.id,
                       title: c.summary,
-                      dep: c.branchName.isNotEmpty ? 'Branch: ${c.branchName}' : null,
+                      dep: c.branchName.isNotEmpty
+                          ? 'Branch: ${c.branchName}'
+                          : null,
                       isSelected: _selectedRebaseRow == c.id,
                       onTap: () => setState(() => _selectedRebaseRow = c.id),
                     ),
@@ -2710,9 +4697,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               ),
             ),
           ),
-
           const SizedBox(height: 16),
-
           Row(
             mainAxisAlignment: MainAxisAlignment.end,
             children: [
@@ -2732,19 +4717,20 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 onPressed: (!rebaseState.isValid || rebaseState.isRebasing)
                     ? null
                     : () async {
-                        final ok = await ref.read(rebaseCanvasProvider.notifier).executeRebase();
-                        if (ok) {
-                          await ref.read(workspaceProvider.notifier).refreshWorkspace();
-                          _showFluentInfoBar(message: 'Stack rebase validated and executed successfully.');
-                        } else {
-                          final err = ref.read(rebaseCanvasProvider).errorMessage ?? 'Rebase failed';
-                          _showFluentInfoBar(message: 'Rebase error: $err', isError: true);
-                        }
+                        final todo = [
+                          for (final commit in orderedCommits)
+                            '${(_rebaseActions[commit.id] ?? 'pick').padRight(7)} ${commit.id} ${commit.conventionalTitle}',
+                        ].join('\n');
+                        await Clipboard.setData(ClipboardData(text: todo));
+                        _showFluentInfoBar(
+                          message:
+                              'Todo plan copied. Run Git outside Otto, then refresh Git status.',
+                        );
                       },
                 style: FluentButtonStyle.accent,
                 height: 32,
                 padding: const EdgeInsets.symmetric(horizontal: 16),
-                child: Text(rebaseState.isRebasing ? 'Applying...' : 'Apply rebase'),
+                child: const Text('Copy todo plan'),
               ),
             ],
           ),
@@ -2863,7 +4849,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   color: Colors.white,
                 ),
                 items: ['pick', 'squash', 'reword', 'drop']
-                    .map((act) => DropdownMenuItem(value: act, child: Text(act)))
+                    .map(
+                        (act) => DropdownMenuItem(value: act, child: Text(act)))
                     .toList(),
                 onChanged: (val) {
                   if (val != null) {
@@ -2893,63 +4880,205 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     );
   }
 
-  /// Figma AI Agent Picker (90:1036).
-  Widget _buildFigmaAgentPicker(BuildContext context, WorkspaceState workspace) {
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        const Text(
-          'AI Agents',
-          style: TextStyle(
-            fontFamily: FluentTypography.fontFamily,
-            fontSize: 24,
-            fontWeight: FontWeight.w600,
-            color: Colors.white,
+  Future<void> _refreshEditorStatus() async {
+    if (_refreshingEditor) return;
+    final path = ref.read(workspaceProvider).repositoryPath;
+    final editor = _sessionEditorId;
+    setState(() {
+      _refreshingEditor = true;
+      _editorRefreshMessage = null;
+    });
+    var updated = false;
+    try {
+      updated =
+          await ref.read(workspaceProvider.notifier).refreshEditorStatus();
+    } catch (_) {
+      updated = false;
+    } finally {
+      if (mounted) setState(() => _refreshingEditor = false);
+    }
+    if (!mounted ||
+        !_showAgentSessionRecovery ||
+        editor != _sessionEditorId ||
+        ref.read(workspaceProvider).repositoryPath != path) return;
+    setState(() => _editorRefreshMessage = updated
+        ? 'Editor status refreshed.'
+        : 'Could not refresh status. Check the local daemon and try again.');
+  }
+
+  Widget _buildFigmaAgentPicker(
+      BuildContext context, WorkspaceState workspace) {
+    final agents = workspace.activeAgents.isNotEmpty
+        ? workspace.activeAgents
+        : IdeAgentProfile.defaults;
+    final editors = agents.map(_editorLinkFromProfile).toList(growable: false);
+    final connected =
+        editors.where((e) => e.status == EditorLinkStatus.connected);
+
+    Future<void> connect(EditorLink editor) async {
+      final profile =
+          agents.where((agent) => agent.id == editor.id).firstOrNull;
+      if (profile == null) return;
+      if (workspace.repositoryPath.trim().isEmpty) {
+        _showFluentInfoBar(
+            message: 'Open a repository before connecting an editor.',
+            isError: true);
+        setState(() {
+          _isSessionLauncher = true;
+          _selectedTabIndex = 0;
+        });
+        return;
+      }
+      await WindowsAgentConnector.connect(
+        ref: ref,
+        context: context,
+        agent: profile,
+        repoPath: workspace.repositoryPath,
+        showInfoBar: _showFluentInfoBar,
+      );
+    }
+
+    if (_showAgentSessionRecovery) {
+      final profile = agents
+          .where((agent) =>
+              agent.isActive &&
+              (_sessionEditorId == null || agent.id == _sessionEditorId))
+          .firstOrNull;
+      if (profile != null) {
+        return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton.icon(
+                  onPressed: () =>
+                      setState(() => _showAgentSessionRecovery = false),
+                  icon: const Icon(Icons.arrow_back, size: 16),
+                  label: const Text('Editors'),
+                ),
+              ),
+              Expanded(
+                child: WindowsAgentSessionRecovery(
+                  agentName: profile.name,
+                  agentIsActive: profile.isActive,
+                  agentStatus: profile.status,
+                  repositoryName: workspace.repositoryName,
+                  repositoryPath: workspace.repositoryPath.isEmpty
+                      ? null
+                      : workspace.repositoryPath,
+                  branch: workspace.verifiedBranch.isEmpty
+                      ? workspace.currentBranch
+                      : workspace.verifiedBranch,
+                  currentPrompt: profile.currentPrompt,
+                  activeFiles: profile.activeFiles,
+                  lastActiveAt: profile.lastActiveAt,
+                  recoveryAvailability:
+                      AgentSessionRecoveryAvailability.unavailable,
+                  recoveryDetail:
+                      'The connected daemon reports live agent status, but saved conversations and resumable checkpoints are not available.',
+                  onRefreshStatus: _refreshEditorStatus,
+                  refreshMessage: _editorRefreshMessage,
+                  isRefreshing: _refreshingEditor || workspace.isLoading,
+                ),
+              ),
+            ]);
+      }
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+        Align(
+          alignment: Alignment.centerLeft,
+          child: TextButton.icon(
+            onPressed: () => setState(() => _showAgentSessionRecovery = false),
+            icon: const Icon(Icons.arrow_back, size: 16),
+            label: const Text('Editors'),
           ),
         ),
-        const SizedBox(height: 4),
-        const Text(
-          'Connect your AI agents to Otto',
-          style: TextStyle(
-            fontFamily: FluentTypography.fontFamily,
-            fontSize: 13,
-            fontWeight: FontWeight.w400,
-            color: Color(0xFFB3B3B3),
-          ),
+        const Expanded(
+          child: Center(child: Text('No live agent session is available.')),
         ),
-        const SizedBox(height: 16),
+      ]);
+    }
 
-        Expanded(
-          child: LayoutBuilder(
-            builder: (context, constraints) {
-              final crossAxisCount = constraints.maxWidth < 650
-                  ? 1
-                  : (constraints.maxWidth < 950 ? 2 : (constraints.maxWidth < 1250 ? 3 : 4));
-              final aspectRatio = constraints.maxWidth < 650 ? 1.9 : 1.18;
-
-              final agents = workspace.activeAgents.isNotEmpty
-                  ? workspace.activeAgents
-                  : IdeAgentProfile.defaults;
-
-              return GridView.count(
-                crossAxisCount: crossAxisCount,
-                crossAxisSpacing: 12,
-                mainAxisSpacing: 12,
-                childAspectRatio: aspectRatio,
-                children: [
-                  for (final agent in agents)
-                    WindowsAgentCard(
-                      agent: agent,
-                      workspace: workspace,
-                      showInfoBar: _showFluentInfoBar,
-                      onOpenProject: _openRepositoryPath,
-                    ),
-                ],
-              );
-            },
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+        if (connected.isNotEmpty)
+          TextButton.icon(
+            onPressed: () => setState(() {
+              _sessionEditorId = null;
+              _editorRefreshMessage = null;
+              _showAgentSessionRecovery = true;
+            }),
+            icon: const Icon(Icons.history_toggle_off, size: 16),
+            label: const Text('Agent session'),
           ),
+      ]),
+      Expanded(
+        child: EditorConnectionScreen(
+          editors: editors,
+          onOpenSession: (editor) => setState(() {
+            _sessionEditorId = editor.id;
+            _editorRefreshMessage = null;
+            _showAgentSessionRecovery = true;
+          }),
+          isLoading: workspace.isLoading,
+          onConnect: connect,
+          onDisconnect: (editor) async {
+            final profile = agents.where((a) => a.id == editor.id).firstOrNull;
+            if (profile == null || !profile.isActive) return;
+            await DestructiveConfirmationDialog.show(
+              context,
+              title: 'Disconnect ${profile.name}?',
+              description:
+                  'Otto will remove this editor connection from the current workspace. You can connect it again later.',
+              targetDetails:
+                  '${profile.name}\n${workspace.repositoryPath.isEmpty ? 'No repository selected' : workspace.repositoryPath}',
+              actionLabel: 'Disconnect',
+              onCancel: () {},
+              onConfirm: () {
+                unawaited(WindowsAgentConnector.disconnect(
+                  ref: ref,
+                  agent: profile,
+                  showInfoBar: _showFluentInfoBar,
+                ));
+              },
+            );
+          },
+          onRetry: connect,
+          onOpenProject: (project) =>
+              unawaited(_openRepositoryPath(project.path)),
+          onOpenLocalProjects: (_) => unawaited(_handleOpenRepository()),
         ),
-      ],
+      ),
+    ]);
+  }
+
+  EditorLink _editorLinkFromProfile(IdeAgentProfile profile) {
+    final status = profile.isActive
+        ? EditorLinkStatus.connected
+        : profile.isAwaitingConfirmation
+            ? EditorLinkStatus.awaitingApproval
+            : switch (profile.status.toLowerCase()) {
+                'connecting' => EditorLinkStatus.connecting,
+                'error' || 'failed' => EditorLinkStatus.error,
+                'unsupported' => EditorLinkStatus.unsupported,
+                'idle' || 'disconnected' || '' => EditorLinkStatus.disconnected,
+                _ => EditorLinkStatus.unknown,
+              };
+    final detail = switch (status) {
+      EditorLinkStatus.connected => 'Connected to this workspace',
+      EditorLinkStatus.awaitingApproval => 'Confirm connection in the browser',
+      EditorLinkStatus.approvalNotConfirmed =>
+        'Editor permission was not confirmed',
+      EditorLinkStatus.connecting => 'Otto is connecting to this editor',
+      EditorLinkStatus.error => profile.status,
+      EditorLinkStatus.unsupported => 'This editor is not supported',
+      EditorLinkStatus.unknown => 'Connection status is not available',
+      EditorLinkStatus.disconnected => null,
+    };
+    return EditorLink(
+      id: profile.id,
+      name: profile.name,
+      status: status,
+      detail: detail,
     );
   }
 
@@ -3057,7 +5186,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   /// Connected Agent Detail View.
-  Widget _buildFigmaConnectedAgentDetail(BuildContext context, String agentName) {
+  Widget _buildFigmaConnectedAgentDetail(
+      BuildContext context, String agentName) {
     final policy = ref.watch(workspaceProvider).guardrailPolicy;
     final authSession = ref.watch(authStateProvider).session;
     return LayoutBuilder(
@@ -3084,16 +5214,24 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              _buildDetailRow('Account', authSession?.email ?? 'Local Workspace'),
+              _buildDetailRow(
+                  'Account', authSession?.email ?? 'Local Workspace'),
               const SizedBox(height: 8),
-              _buildDetailRow('Plan', authSession != null ? 'Pro' : 'Community'),
+              _buildDetailRow(
+                  'Plan', authSession != null ? 'Pro' : 'Community'),
               const SizedBox(height: 8),
               _buildDetailRow(
                 'Last synced',
-                _lastSyncedAt != null ? _formatRelativeTime(_lastSyncedAt!) : 'Not synced yet',
+                _lastSyncedAt != null
+                    ? _formatRelativeTime(_lastSyncedAt!)
+                    : 'Not synced yet',
               ),
               const SizedBox(height: 8),
-              _buildDetailRow('Credentials', authSession != null ? 'Authenticated (Google)' : 'Disconnected'),
+              _buildDetailRow(
+                  'Credentials',
+                  authSession != null
+                      ? 'Authenticated (Google)'
+                      : 'Disconnected'),
             ],
           ),
         );
@@ -3118,9 +5256,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 ),
               ),
               const SizedBox(height: 12),
-              _buildDetailRow('Max LOC / commit', '${policy.maxLocPerCommit} LOC'),
+              _buildDetailRow(
+                  'Max LOC / commit', '${policy.maxLocPerCommit} LOC'),
               const SizedBox(height: 8),
-              _buildDetailRow('Max files / commit', '${policy.maxFilesPerCommit} files'),
+              _buildDetailRow(
+                  'Max files / commit', '${policy.maxFilesPerCommit} files'),
               const SizedBox(height: 8),
               _buildDetailRow(
                 'Conventional commits',
@@ -3263,7 +5403,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     const SizedBox(width: 8),
                     FluentButton(
                       onPressed: () {
-                        _showFluentInfoBar(message: 'Reauthorization initiated for $agentName');
+                        _showFluentInfoBar(
+                            message:
+                                'Reauthorization initiated for $agentName');
                       },
                       style: FluentButtonStyle.standard,
                       child: const Text('Reauthorize'),
@@ -3382,11 +5524,15 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       ? (isDark
                           ? FluentMicaColors.accentLight.withOpacity(0.18)
                           : FluentMicaColors.accentDefault.withOpacity(0.12))
-                      : (isDark ? const Color(0xFF2C2C2C) : const Color(0xFFEFEFEF)),
+                      : (isDark
+                          ? const Color(0xFF2C2C2C)
+                          : const Color(0xFFEFEFEF)),
                   borderRadius: BorderRadius.circular(4),
                   border: Border.all(
                     color: hasStaged
-                        ? (isDark ? FluentMicaColors.accentLight : FluentMicaColors.accentDefault)
+                        ? (isDark
+                            ? FluentMicaColors.accentLight
+                            : FluentMicaColors.accentDefault)
                         : Colors.transparent,
                   ),
                 ),
@@ -3397,18 +5543,28 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       Icons.check_box_outlined,
                       size: 13,
                       color: hasStaged
-                          ? (isDark ? FluentMicaColors.accentLight : FluentMicaColors.accentDefault)
-                          : (isDark ? FluentMicaColors.textTertiaryDark : FluentMicaColors.textTertiaryLight),
+                          ? (isDark
+                              ? FluentMicaColors.accentLight
+                              : FluentMicaColors.accentDefault)
+                          : (isDark
+                              ? FluentMicaColors.textTertiaryDark
+                              : FluentMicaColors.textTertiaryLight),
                     ),
                     const SizedBox(width: 6),
                     Text(
-                      isNarrow ? '${stagedHunks.length}' : '${stagedHunks.length} hunks staged',
+                      isNarrow
+                          ? '${stagedHunks.length}'
+                          : '${stagedHunks.length} hunks staged',
                       style: FluentTypography.captionStrong.copyWith(
                         fontSize: 11,
                         fontFeatures: const [FontFeature.tabularFigures()],
                         color: hasStaged
-                            ? (isDark ? FluentMicaColors.accentLight : FluentMicaColors.accentDefault)
-                            : (isDark ? FluentMicaColors.textTertiaryDark : FluentMicaColors.textTertiaryLight),
+                            ? (isDark
+                                ? FluentMicaColors.accentLight
+                                : FluentMicaColors.accentDefault)
+                            : (isDark
+                                ? FluentMicaColors.textTertiaryDark
+                                : FluentMicaColors.textTertiaryLight),
                       ),
                     ),
                   ],
@@ -3422,7 +5578,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 height: 32,
                 padding: const EdgeInsets.symmetric(horizontal: 8),
                 decoration: BoxDecoration(
-                  color: isDark ? const Color(0xFF262626) : const Color(0xFFF9F9F9),
+                  color: isDark
+                      ? const Color(0xFF262626)
+                      : const Color(0xFFF9F9F9),
                   borderRadius: BorderRadius.circular(4),
                   border: Border.all(
                     color: isDark
@@ -3442,11 +5600,20 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     dropdownColor: isDark
                         ? FluentMicaColors.layerBackgroundDark
                         : FluentMicaColors.layerBackgroundLight,
-                    items: ['feat', 'fix', 'refactor', 'perf', 'docs', 'test', 'chore']
+                    items: [
+                      'feat',
+                      'fix',
+                      'refactor',
+                      'perf',
+                      'docs',
+                      'test',
+                      'chore'
+                    ]
                         .map((t) => DropdownMenuItem(value: t, child: Text(t)))
                         .toList(),
                     onChanged: (val) {
-                      if (val != null) setState(() => _selectedCommitType = val);
+                      if (val != null)
+                        setState(() => _selectedCommitType = val);
                     },
                   ),
                 ),
@@ -3461,7 +5628,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   height: 32,
                   padding: const EdgeInsets.symmetric(horizontal: 8),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF262626) : const Color(0xFFF9F9F9),
+                    color: isDark
+                        ? const Color(0xFF262626)
+                        : const Color(0xFFF9F9F9),
                     borderRadius: BorderRadius.circular(4),
                     border: Border.all(
                       color: isDark
@@ -3494,7 +5663,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                   height: 32,
                   padding: const EdgeInsets.symmetric(horizontal: 10),
                   decoration: BoxDecoration(
-                    color: isDark ? const Color(0xFF262626) : const Color(0xFFF9F9F9),
+                    color: isDark
+                        ? const Color(0xFF262626)
+                        : const Color(0xFFF9F9F9),
                     borderRadius: BorderRadius.circular(4),
                     border: Border.all(
                       color: isDark
@@ -3510,7 +5681,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       isDense: true,
                       contentPadding: const EdgeInsets.symmetric(vertical: 8),
                       border: InputBorder.none,
-                      hintText: isNarrow ? 'Summary...' : 'Commit summary (Ctrl+Enter to commit)',
+                      hintText: isNarrow
+                          ? 'Summary...'
+                          : 'Commit summary (Ctrl+Enter to commit)',
                       hintStyle: FluentTypography.caption.copyWith(
                         color: isDark
                             ? FluentMicaColors.textTertiaryDark
@@ -3544,7 +5717,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
               if (!isNarrow) ...[
                 // Split Commit Dialog Launcher
                 FluentButton(
-                  onPressed: hasStaged ? () => _handleSplitCommit(stagedHunks) : null,
+                  onPressed:
+                      hasStaged ? () => _handleSplitCommit(stagedHunks) : null,
                   style: FluentButtonStyle.standard,
                   tooltip: 'Slice staged diffs into dedicated atomic PR commit',
                   child: const Text('Split Commit...'),
@@ -3554,7 +5728,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
               // Commit Staged Button (Accent Style)
               FluentButton(
-                onPressed: (hasStaged && !_isCommitting && _summaryController.text.trim().isNotEmpty)
+                onPressed: (hasStaged &&
+                        !_isCommitting &&
+                        _summaryController.text.trim().isNotEmpty)
                     ? () => _submitQuickCommit(stagedHunks)
                     : null,
                 style: FluentButtonStyle.accent,
@@ -3566,7 +5742,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       const SizedBox(
                         width: 12,
                         height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
                       ),
                       const SizedBox(width: 6),
                     ],

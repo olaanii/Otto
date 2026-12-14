@@ -11,7 +11,7 @@ Future<void> main() async {
   // Resolve daemon lockfile (%LOCALAPPDATA%\Otto\daemon.json) and supervise
   // the bundled Otto.exe daemon if not already running.
   await DaemonSupervisor.instance.ensureRunning(
-    startupTimeout: const Duration(seconds: 3),
+    startupTimeout: const Duration(seconds: 10),
   );
 
   // Initialize Windows system tray menu before window setup so close-to-tray
@@ -19,7 +19,7 @@ Future<void> main() async {
   await TrayService.instance.initialize(
     onOpenOtto: WindowManagerService.instance.showAndFocus,
     onRestartDaemon: DaemonSupervisor.instance.restartDaemon,
-    onQuit: WindowManagerService.instance.quitApplication,
+    onQuit: WindowManagerService.instance.requestQuit,
   );
 
   // Initialize desktop window customizations (frameless design for Moonjar custom titlebar)

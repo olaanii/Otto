@@ -36,7 +36,7 @@ class WindowsCommandBar extends StatefulWidget {
   const WindowsCommandBar({
     super.key,
     required this.currentBranch,
-    this.repositoryName = 'Otto',
+    this.repositoryName = '',
     this.pendingCommitCount = 0,
     this.isSyncing = false,
     this.isRefining = false,
@@ -69,6 +69,7 @@ class WindowsCommandBar extends StatefulWidget {
 class _WindowsCommandBarState extends State<WindowsCommandBar>
     with SingleTickerProviderStateMixin {
   late AnimationController _syncRotateController;
+  bool _disableMotion = false;
 
   @override
   void initState() {
@@ -77,17 +78,28 @@ class _WindowsCommandBarState extends State<WindowsCommandBar>
       vsync: this,
       duration: const Duration(milliseconds: 900),
     );
-    if (widget.isSyncing) {
-      _syncRotateController.repeat();
-    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    _disableMotion = MediaQuery.of(context).disableAnimations;
+    _syncRotationPlayback();
   }
 
   @override
   void didUpdateWidget(WindowsCommandBar oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.isSyncing && !_syncRotateController.isAnimating) {
+    _syncRotationPlayback();
+  }
+
+  void _syncRotationPlayback() {
+    if (widget.isSyncing &&
+        !_disableMotion &&
+        !_syncRotateController.isAnimating) {
       _syncRotateController.repeat();
-    } else if (!widget.isSyncing && _syncRotateController.isAnimating) {
+    } else if ((!widget.isSyncing || _disableMotion) &&
+        _syncRotateController.isAnimating) {
       _syncRotateController.stop();
       _syncRotateController.reset();
     }
@@ -102,201 +114,221 @@ class _WindowsCommandBarState extends State<WindowsCommandBar>
   @override
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
-    final isWide = constraints.maxWidth >= 1080;
-    return Container(
-      height: 48,
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      decoration: const BoxDecoration(
-        color: Color(0xFF202020),
-        border: Border(
-          bottom: BorderSide(
-            color: Color(0xFF3A3A3A),
-            width: 1,
+      final isWide = constraints.maxWidth >= 1080;
+      return Container(
+        height: 48,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: const BoxDecoration(
+          color: Color(0xFF202020),
+          border: Border(
+            bottom: BorderSide(
+              color: Color(0xFF3A3A3A),
+              width: 1,
+            ),
           ),
         ),
-      ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: ConstrainedBox(
-          constraints: BoxConstraints(
-            minWidth: math.max(0.0, constraints.maxWidth - 24),
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // 1. Interactive Repository & Branch Selector Pill
-                  _RepoAndBranchPill(
-                    repositoryName: widget.repositoryName.isNotEmpty ? widget.repositoryName : 'Otto',
-                    branch: widget.currentBranch,
-                    tooltip: 'Active Repository: ${widget.repositoryName} • Branch: ${widget.currentBranch} (Click to switch)',
-                    onTap: widget.onOpenRepository,
-                  ),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              minWidth: math.max(0.0, constraints.maxWidth - 24),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    // 1. Interactive Repository & Branch Selector Pill
+                    _RepoAndBranchPill(
+                      repositoryName: widget.repositoryName.isNotEmpty
+                          ? widget.repositoryName
+                          : 'Choose repository',
+                      branch: widget.currentBranch,
+                      tooltip: widget.repositoryName.isNotEmpty
+                          ? 'Active Repository: ${widget.repositoryName} • Branch: ${widget.currentBranch} (Click to switch)'
+                          : 'Choose a repository folder to review changes and commit locally',
+                      onTap: widget.onOpenRepository,
+                    ),
 
-                  const SizedBox(width: 8),
+                    const SizedBox(width: 8),
 
-                  // 2. Figma Button/Default: Sync now
-                  FluentButton(
-                    onPressed: widget.isSyncing ? null : widget.onSyncNow,
-                    style: FluentButtonStyle.standard,
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    tooltip: 'Push ${widget.pendingCommitCount} stacked commits to GitHub remote',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        AnimatedBuilder(
-                          animation: _syncRotateController,
-                          builder: (_, child) {
-                            return Transform.rotate(
-                              angle: _syncRotateController.value * 2 * math.pi,
-                              child: child,
-                            );
-                          },
-                          child: const Icon(
-                            Icons.sync_rounded,
-                            size: 14,
-                            color: Colors.white,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Text(
-                          widget.isSyncing ? 'Syncing...' : 'Sync now',
-                          style: const TextStyle(
-                            fontFamily: FluentTypography.fontFamily,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w500,
-                            color: Colors.white,
-                          ),
-                        ),
-                        if (widget.pendingCommitCount > 0) ...[
-                          const SizedBox(width: 6),
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                            decoration: BoxDecoration(
-                              color: const Color(0xFF60CDFF).withOpacity(0.2),
-                              borderRadius: BorderRadius.circular(10),
+                    // 2. Figma Button/Default: Sync now
+                    FluentButton(
+                      onPressed: widget.isSyncing ? null : widget.onSyncNow,
+                      style: FluentButtonStyle.standard,
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      tooltip:
+                          'Push ${widget.pendingCommitCount} stacked commits to GitHub remote',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          AnimatedBuilder(
+                            animation: _syncRotateController,
+                            builder: (_, child) {
+                              return Transform.rotate(
+                                angle:
+                                    _syncRotateController.value * 2 * math.pi,
+                                child: child,
+                              );
+                            },
+                            child: const Icon(
+                              Icons.sync_rounded,
+                              size: 14,
+                              color: Colors.white,
                             ),
-                            child: Text(
-                              '${widget.pendingCommitCount}',
-                              style: FluentTypography.captionStrong.copyWith(
-                                fontSize: 10,
-                                color: const Color(0xFF60CDFF),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            widget.isSyncing ? 'Syncing...' : 'Sync now',
+                            style: const TextStyle(
+                              fontFamily: FluentTypography.fontFamily,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w500,
+                              color: Colors.white,
+                            ),
+                          ),
+                          if (widget.pendingCommitCount > 0) ...[
+                            const SizedBox(width: 6),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 5, vertical: 1),
+                              decoration: BoxDecoration(
+                                color: const Color(0xFF60CDFF).withOpacity(0.2),
+                                borderRadius: BorderRadius.circular(10),
                               ),
+                              child: Text(
+                                '${widget.pendingCommitCount}',
+                                style: FluentTypography.captionStrong.copyWith(
+                                  fontSize: 10,
+                                  color: const Color(0xFF60CDFF),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+
+                    const SizedBox(width: 8),
+
+                    // 3. Figma Button/Primary: Refine with AI
+                    FluentButton(
+                      onPressed:
+                          widget.isRefining ? null : widget.onRefineWithAi,
+                      style: FluentButtonStyle.accent,
+                      height: 32,
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      tooltip:
+                          'AI-assisted atomic diff slicing and Conventional Commit generator',
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (widget.isRefining)
+                            const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                valueColor:
+                                    AlwaysStoppedAnimation<Color>(Colors.black),
+                              ),
+                            )
+                          else
+                            const Icon(Icons.auto_awesome_rounded,
+                                size: 14, color: Colors.black),
+                          const SizedBox(width: 6),
+                          Text(
+                            widget.isRefining
+                                ? 'AI Refining...'
+                                : 'Refine with AI',
+                            style: const TextStyle(
+                              fontFamily: FluentTypography.fontFamily,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.black,
                             ),
                           ),
                         ],
-                      ],
+                      ),
                     ),
-                  ),
 
-                  const SizedBox(width: 8),
+                    if (isWide) ...[
+                      const SizedBox(width: 8),
+                      _ActiveModelPill(
+                        modelName: widget.activeModelName ??
+                            'Google Antigravity (Pro)',
+                        availableModels: widget.availableModels.isNotEmpty
+                            ? widget.availableModels
+                            : const [
+                                'Google Antigravity (Pro Subscription)',
+                                'Gemini 2.5 Flash',
+                                'Claude 3.5 Sonnet',
+                                'OpenAI GPT-4o',
+                                'Local Ollama'
+                              ],
+                        onSelectModel: widget.onSelectModel,
+                        onOpenSettings: widget.onOpenSettings,
+                      ),
+                    ],
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const SizedBox(width: 12),
 
-                  // 3. Figma Button/Primary: Refine with AI
-                  FluentButton(
-                    onPressed: widget.isRefining ? null : widget.onRefineWithAi,
-                    style: FluentButtonStyle.accent,
-                    height: 32,
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    tooltip: 'AI-assisted atomic diff slicing and Conventional Commit generator',
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (widget.isRefining)
-                          const SizedBox(
-                            width: 12,
-                            height: 12,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              valueColor: AlwaysStoppedAnimation<Color>(Colors.black),
-                            ),
-                          )
-                        else
-                          const Icon(Icons.auto_awesome_rounded, size: 14, color: Colors.black),
-                        const SizedBox(width: 6),
-                        Text(
-                          widget.isRefining ? 'AI Refining...' : 'Refine with AI',
-                          style: const TextStyle(
-                            fontFamily: FluentTypography.fontFamily,
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                            color: Colors.black,
-                          ),
-                        ),
-                      ],
+                    // 4. Figma Auto-Pilot Label & Switch
+                    const Text(
+                      'Auto-Pilot',
+                      style: TextStyle(
+                        fontFamily: FluentTypography.fontFamily,
+                        fontSize: 12,
+                        fontWeight: FontWeight.w400,
+                        color: Color(0xFFB3B3B3),
+                      ),
                     ),
-                  ),
-
-                  if (isWide) ...[
                     const SizedBox(width: 8),
-                    _ActiveModelPill(
-                      modelName: widget.activeModelName ?? 'Google Antigravity (Pro)',
-                      availableModels: widget.availableModels.isNotEmpty
-                          ? widget.availableModels
-                          : const ['Google Antigravity (Pro Subscription)', 'Gemini 2.5 Flash', 'Claude 3.5 Sonnet', 'OpenAI GPT-4o', 'Local Ollama'],
-                      onSelectModel: widget.onSelectModel,
+                    FluentToggleSwitch(
+                      value: widget.isAutoPilot,
+                      onChanged: (val) => widget.onAutoPilotChanged?.call(val),
+                      tooltip:
+                          'Automatically slice diffs as IDE agents generate code',
+                    ),
+
+                    const SizedBox(width: 14),
+
+                    // 5. Overflow Commands ('...')
+                    _OverflowMenuButton(
+                      onOpenRebase: widget.onOpenRebase,
+                      onToggleHud: widget.onToggleHud,
                       onOpenSettings: widget.onOpenSettings,
+                      onOpenShortcuts: widget.onOpenShortcuts,
+                      onOpenRepository: widget.onOpenRepository,
+                    ),
+
+                    const SizedBox(width: 8),
+
+                    // 6. User Profile / GitHub Pill
+                    _ClerkUserPill(
+                      userSession: widget.userSession,
+                      isGithubConnected: widget.isGithubConnected,
+                      githubUser: widget.githubUser,
+                      githubAvatarUrl: widget.githubAvatarUrl,
+                      onOpenSettings: widget.onOpenSettings,
+                      onConnectGithub: widget.onConnectGithub,
+                      onDisconnectGithub: widget.onDisconnectGithub,
+                      onSignOut: widget.onSignOut,
+                      onSignIn: widget.onSignIn,
                     ),
                   ],
-                ],
-              ),
-
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const SizedBox(width: 12),
-
-                  // 4. Figma Auto-Pilot Label & Switch
-                  const Text(
-                    'Auto-Pilot',
-                    style: TextStyle(
-                      fontFamily: FluentTypography.fontFamily,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w400,
-                      color: Color(0xFFB3B3B3),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FluentToggleSwitch(
-                    value: widget.isAutoPilot,
-                    onChanged: (val) => widget.onAutoPilotChanged?.call(val),
-                    tooltip: 'Automatically slice diffs as IDE agents generate code',
-                  ),
-
-                  const SizedBox(width: 14),
-
-                  // 5. Overflow Commands ('...')
-                  _OverflowMenuButton(
-                    onOpenRebase: widget.onOpenRebase,
-                    onToggleHud: widget.onToggleHud,
-                    onOpenSettings: widget.onOpenSettings,
-                    onOpenShortcuts: widget.onOpenShortcuts,
-                    onOpenRepository: widget.onOpenRepository,
-                  ),
-
-                  const SizedBox(width: 8),
-
-                  // 6. User Profile / GitHub Pill
-                  _ClerkUserPill(
-                    userSession: widget.userSession,
-                    isGithubConnected: widget.isGithubConnected,
-                    githubUser: widget.githubUser,
-                    githubAvatarUrl: widget.githubAvatarUrl,
-                    onOpenSettings: widget.onOpenSettings,
-                    onConnectGithub: widget.onConnectGithub,
-                    onDisconnectGithub: widget.onDisconnectGithub,
-                    onSignOut: widget.onSignOut,
-                    onSignIn: widget.onSignIn,
-                  ),
-                ],
-              ),
-            ],
+                ),
+              ],
+            ),
           ),
         ),
-      ),
-    );
+      );
     });
   }
 }
@@ -327,7 +359,8 @@ class _ActiveModelPill extends StatelessWidget {
             child: Row(
               children: [
                 if (m == modelName)
-                  const Icon(Icons.check_rounded, size: 14, color: Color(0xFF60CDFF))
+                  const Icon(Icons.check_rounded,
+                      size: 14, color: Color(0xFF60CDFF))
                 else
                   const SizedBox(width: 14),
                 const SizedBox(width: 8),
@@ -342,7 +375,8 @@ class _ActiveModelPill extends StatelessWidget {
             children: [
               Icon(Icons.tune_rounded, size: 14),
               SizedBox(width: 8),
-              Text('Configure Models & Keys...', style: TextStyle(fontSize: 12.5)),
+              Text('Configure Models & Keys...',
+                  style: TextStyle(fontSize: 12.5)),
             ],
           ),
         ),
@@ -382,7 +416,8 @@ class _ActiveModelPill extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 4),
-            const Icon(Icons.keyboard_arrow_down_rounded, size: 14, color: Color(0xFFB3B3B3)),
+            const Icon(Icons.keyboard_arrow_down_rounded,
+                size: 14, color: Color(0xFFB3B3B3)),
           ],
         ),
       ),
@@ -426,7 +461,8 @@ class _RepoAndBranchPill extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Icon(Icons.folder_open_rounded, size: 13, color: Color(0xFF60CDFF)),
+              const Icon(Icons.folder_open_rounded,
+                  size: 13, color: Color(0xFF60CDFF)),
               const SizedBox(width: 4),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 68),
@@ -443,9 +479,11 @@ class _RepoAndBranchPill extends StatelessWidget {
               ),
               const Padding(
                 padding: EdgeInsets.symmetric(horizontal: 4.0),
-                child: Text('•', style: TextStyle(color: Color(0xFF888888), fontSize: 11)),
+                child: Text('•',
+                    style: TextStyle(color: Color(0xFF888888), fontSize: 11)),
               ),
-              const Icon(Icons.fork_right_rounded, size: 13, color: Color(0xFF888888)),
+              const Icon(Icons.fork_right_rounded,
+                  size: 13, color: Color(0xFF888888)),
               const SizedBox(width: 2),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 58),
@@ -461,7 +499,8 @@ class _RepoAndBranchPill extends StatelessWidget {
                 ),
               ),
               const SizedBox(width: 2),
-              const Icon(Icons.arrow_drop_down_rounded, size: 15, color: Color(0xFFB3B3B3)),
+              const Icon(Icons.arrow_drop_down_rounded,
+                  size: 15, color: Color(0xFFB3B3B3)),
             ],
           ),
         ),
@@ -507,18 +546,25 @@ class _ClerkUserPill extends StatelessWidget {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(8),
           side: BorderSide(
-            color: isDark ? FluentMicaColors.cardStrokeDark : FluentMicaColors.cardStrokeLight,
+            color: isDark
+                ? FluentMicaColors.cardStrokeDark
+                : FluentMicaColors.cardStrokeLight,
           ),
         ),
-        color: isDark ? FluentMicaColors.layerBackgroundDark : FluentMicaColors.layerBackgroundLight,
+        color: isDark
+            ? FluentMicaColors.layerBackgroundDark
+            : FluentMicaColors.layerBackgroundLight,
         itemBuilder: (context) => [
           PopupMenuItem(
             enabled: false,
             child: Row(
               children: [
-                const Icon(Icons.check_circle_rounded, size: 14, color: Color(0xFF6CCB5F)),
+                const Icon(Icons.check_circle_rounded,
+                    size: 14, color: Color(0xFF6CCB5F)),
                 const SizedBox(width: 8),
-                Text('@$githubUser (Connected)', style: const TextStyle(fontWeight: FontWeight.w600, fontSize: 13)),
+                Text('@$githubUser (Connected)',
+                    style: const TextStyle(
+                        fontWeight: FontWeight.w600, fontSize: 13)),
               ],
             ),
           ),
@@ -529,7 +575,8 @@ class _ClerkUserPill extends StatelessWidget {
               children: [
                 const Icon(Icons.settings_outlined, size: 14),
                 const SizedBox(width: 8),
-                Text('Workspace & LLM Settings', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+                Text('Workspace & LLM Settings',
+                    style: FluentTypography.body.copyWith(fontSize: 12.5)),
               ],
             ),
           ),
@@ -537,9 +584,12 @@ class _ClerkUserPill extends StatelessWidget {
             value: 'disconnect',
             child: Row(
               children: [
-                const Icon(Icons.link_off_rounded, size: 14, color: FluentMicaColors.gitRemoved),
+                const Icon(Icons.link_off_rounded,
+                    size: 14, color: FluentMicaColors.gitRemoved),
                 const SizedBox(width: 8),
-                Text('Disconnect GitHub', style: FluentTypography.body.copyWith(fontSize: 12.5, color: FluentMicaColors.gitRemoved)),
+                Text('Disconnect GitHub',
+                    style: FluentTypography.body.copyWith(
+                        fontSize: 12.5, color: FluentMicaColors.gitRemoved)),
               ],
             ),
           ),
@@ -562,7 +612,8 @@ class _ClerkUserPill extends StatelessWidget {
               Container(
                 width: 8,
                 height: 8,
-                decoration: const BoxDecoration(color: Color(0xFF6CCB5F), shape: BoxShape.circle),
+                decoration: const BoxDecoration(
+                    color: Color(0xFF6CCB5F), shape: BoxShape.circle),
               ),
               const SizedBox(width: 6),
               Text(
@@ -639,14 +690,23 @@ class _ClerkUserPill extends StatelessWidget {
                     user.fullName,
                     style: FluentTypography.bodyStrong.copyWith(
                       fontSize: 13,
-                      color: isDark ? FluentMicaColors.textPrimaryDark : FluentMicaColors.textPrimaryLight,
+                      color: isDark
+                          ? FluentMicaColors.textPrimaryDark
+                          : FluentMicaColors.textPrimaryLight,
                     ),
                   ),
                   const SizedBox(width: 6),
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-                    decoration: BoxDecoration(color: const Color(0xFF1B5E20), borderRadius: BorderRadius.circular(4)),
-                    child: const Text('Antigravity Pro', style: TextStyle(fontSize: 9, fontWeight: FontWeight.w700, color: Color(0xFF81C784))),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                        color: const Color(0xFF1B5E20),
+                        borderRadius: BorderRadius.circular(4)),
+                    child: const Text('Antigravity Pro',
+                        style: TextStyle(
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                            color: Color(0xFF81C784))),
                   ),
                 ],
               ),
@@ -655,19 +715,25 @@ class _ClerkUserPill extends StatelessWidget {
                 user.email,
                 style: FluentTypography.caption.copyWith(
                   fontSize: 11,
-                  color: isDark ? FluentMicaColors.textSecondaryDark : FluentMicaColors.textSecondaryLight,
+                  color: isDark
+                      ? FluentMicaColors.textSecondaryDark
+                      : FluentMicaColors.textSecondaryLight,
                 ),
               ),
               const SizedBox(height: 4),
               const Text(
                 'Google AI Pro Plan • \$0 extra token fees',
-                style: TextStyle(fontSize: 10, fontWeight: FontWeight.w500, color: Color(0xFF60CDFF)),
+                style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w500,
+                    color: Color(0xFF60CDFF)),
               ),
               if (user.isGithubConnected) ...[
                 const SizedBox(height: 6),
                 Row(
                   children: [
-                    const Icon(Icons.link_rounded, size: 12, color: FluentMicaColors.gitAdded),
+                    const Icon(Icons.link_rounded,
+                        size: 12, color: FluentMicaColors.gitAdded),
                     const SizedBox(width: 4),
                     Text(
                       '@${user.githubUsername ?? "github"}',
@@ -689,7 +755,8 @@ class _ClerkUserPill extends StatelessWidget {
             children: [
               const Icon(Icons.tune_rounded, size: 14),
               const SizedBox(width: 8),
-              Text('Git Guardrail Settings', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+              Text('Git Guardrail Settings',
+                  style: FluentTypography.body.copyWith(fontSize: 12.5)),
             ],
           ),
         ),
@@ -697,7 +764,8 @@ class _ClerkUserPill extends StatelessWidget {
           value: 'signout',
           child: Row(
             children: [
-              const Icon(Icons.logout_rounded, size: 14, color: FluentMicaColors.gitRemoved),
+              const Icon(Icons.logout_rounded,
+                  size: 14, color: FluentMicaColors.gitRemoved),
               const SizedBox(width: 8),
               Text(
                 'Sign Out',
@@ -763,8 +831,14 @@ class _ClerkUserPill extends StatelessWidget {
             const SizedBox(width: 4),
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
-              decoration: BoxDecoration(color: const Color(0xFF1B5E20), borderRadius: BorderRadius.circular(3)),
-              child: const Text('PRO', style: TextStyle(fontSize: 8, fontWeight: FontWeight.w800, color: Color(0xFF81C784))),
+              decoration: BoxDecoration(
+                  color: const Color(0xFF1B5E20),
+                  borderRadius: BorderRadius.circular(3)),
+              child: const Text('PRO',
+                  style: TextStyle(
+                      fontSize: 8,
+                      fontWeight: FontWeight.w800,
+                      color: Color(0xFF81C784))),
             ),
             const SizedBox(width: 4),
             Icon(
@@ -822,7 +896,8 @@ class _OverflowMenuButton extends StatelessWidget {
             children: [
               const Icon(Icons.folder_open_rounded, size: 14),
               const SizedBox(width: 8),
-              Text('Open Git Repository...', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+              Text('Open Git Repository...',
+                  style: FluentTypography.body.copyWith(fontSize: 12.5)),
             ],
           ),
         ),
@@ -832,7 +907,8 @@ class _OverflowMenuButton extends StatelessWidget {
             children: [
               const Icon(Icons.tune_rounded, size: 14),
               const SizedBox(width: 8),
-              Text('Interactive Rebase Canvas', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+              Text('Interactive Rebase Canvas',
+                  style: FluentTypography.body.copyWith(fontSize: 12.5)),
             ],
           ),
         ),
@@ -842,7 +918,8 @@ class _OverflowMenuButton extends StatelessWidget {
             children: [
               const Icon(Icons.picture_in_picture_alt_rounded, size: 14),
               const SizedBox(width: 8),
-              Text('Toggle Floating HUD Overlay', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+              Text('Toggle Floating HUD Overlay',
+                  style: FluentTypography.body.copyWith(fontSize: 12.5)),
             ],
           ),
         ),
@@ -852,7 +929,8 @@ class _OverflowMenuButton extends StatelessWidget {
             children: [
               const Icon(Icons.keyboard_outlined, size: 14),
               const SizedBox(width: 8),
-              Text('Keyboard Shortcuts (Ctrl+/)', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+              Text('Keyboard Shortcuts (Ctrl+/)',
+                  style: FluentTypography.body.copyWith(fontSize: 12.5)),
             ],
           ),
         ),
@@ -862,7 +940,8 @@ class _OverflowMenuButton extends StatelessWidget {
             children: [
               const Icon(Icons.settings_outlined, size: 14),
               const SizedBox(width: 8),
-              Text('Workspace & LLM Settings', style: FluentTypography.body.copyWith(fontSize: 12.5)),
+              Text('Workspace & LLM Settings',
+                  style: FluentTypography.body.copyWith(fontSize: 12.5)),
             ],
           ),
         ),

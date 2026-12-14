@@ -1,19 +1,26 @@
+import '../design_capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_launcher_composer.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_launcher.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_session_search.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_shell_screen.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar_widgets.dart';
 import 'windows_desktop_ui_test.dart' show createTestApp;
 
 void main() {
-  testWidgets('TitleModeSwitch toggles between Studio and Session Launcher', (tester) async {
+  registerDesignFonts();
+  testWidgets('TitleModeSwitch toggles between Studio and Session Launcher',
+      (tester) async {
     bool launcherMode = true;
     await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
-        body: TitleModeSwitch(isSessionLauncher: launcherMode, onChanged: (v) => launcherMode = v),
+        body: TitleModeSwitch(
+            isSessionLauncher: launcherMode,
+            onChanged: (v) => launcherMode = v),
       ),
     ));
     await tester.tap(find.byTooltip('Studio Workspace'));
@@ -22,9 +29,12 @@ void main() {
     expect(launcherMode, isTrue);
   });
 
-  testWidgets('WindowsTitleBar renders Session Launcher chrome from node 210:422', (tester) async {
+  testWidgets(
+      'WindowsTitleBar renders Session Launcher chrome from node 210:422',
+      (tester) async {
     bool toggledSidebar = false;
     await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
         appBar: WindowsTitleBar(
           isSessionLauncher: true,
@@ -40,11 +50,17 @@ void main() {
     expect(toggledSidebar, isTrue);
   });
 
-  testWidgets('WindowsSessionSidebar renders nav actions and footer', (tester) async {
+  testWidgets('WindowsSessionSidebar renders nav actions and footer',
+      (tester) async {
     bool openedSettings = false;
     await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
-        body: WindowsSessionSidebar(userName: 'olani', onNewSession: () {}, onOpenRules: () {}, onOpenSettings: () => openedSettings = true),
+        body: WindowsSessionSidebar(
+            userName: 'olani',
+            onNewSession: () {},
+            onOpenRules: () {},
+            onOpenSettings: () => openedSettings = true),
       ),
     ));
     expect(find.text('New'), findsOneWidget);
@@ -54,15 +70,26 @@ void main() {
     expect(openedSettings, isTrue);
   });
 
-  testWidgets('WindowsSessionSidebar groups and selects sessions', (tester) async {
+  testWidgets('WindowsSessionSidebar groups and selects sessions',
+      (tester) async {
     LauncherSessionItem? selected;
     await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
         body: WindowsSessionSidebar(
           userName: 'olani',
           sessions: const [
-            LauncherSessionItem(id: 's1', title: 'DAG model', subtitle: 'otto · feat/dag-model', isRunning: true),
-            LauncherSessionItem(id: 's2', title: 'Rebase onto main', subtitle: 'tally · main', group: 'Yesterday', timeLabel: '1d'),
+            LauncherSessionItem(
+                id: 's1',
+                title: 'DAG model',
+                subtitle: 'otto · feat/dag-model',
+                isRunning: true),
+            LauncherSessionItem(
+                id: 's2',
+                title: 'Rebase onto main',
+                subtitle: 'tally · main',
+                group: 'Yesterday',
+                timeLabel: '1d'),
           ],
           onSelectSession: (s) => selected = s,
           onNewSession: () {},
@@ -80,47 +107,277 @@ void main() {
     await tester.pump();
     await tester.enterText(find.byType(TextField), 'Rebase');
     await tester.pump();
-    expect(find.text('DAG model'), findsNothing);
-    expect(find.text('Rebase onto main'), findsOneWidget);
+    final searchDialog = find.byType(WindowsSessionSearch);
+    expect(
+      find.descendant(of: searchDialog, matching: find.text('DAG model')),
+      findsNothing,
+    );
+    expect(
+      find.descendant(
+          of: searchDialog, matching: find.text('Rebase onto main')),
+      findsOneWidget,
+    );
   });
 
-  testWidgets('WindowsSessionLauncher selects repository and base branch', (tester) async {
+  testWidgets('WindowsSessionLauncher selects repository and base branch',
+      (tester) async {
     String? branch;
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WindowsSessionLauncher(
-      recentRepos: const ['otto'], onSelectRepo: (_) {}, onSelectBranch: (b) => branch = b, onBrowseFolder: () {},
-    ))));
-    expect(find.text('Choose repository'), findsOneWidget);
-    expect(find.text('Needed to start'), findsOneWidget);
-    await tester.tap(find.text('Choose base branch'));
+    String? opened;
+    await tester.pumpWidget(MaterialApp(
+        debugShowCheckedModeBanner: !captureDesigns,
+        theme: ThemeData(
+            brightness: captureDesigns ? Brightness.dark : Brightness.light,
+            splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: WindowsSessionLauncher(
+          selectedRepo: 'otto',
+          selectedRepoPath: '/otto',
+          selectedBranch: 'main',
+          recentRepos: const ['/otto', '/tally'],
+          branches: const ['main', 'feature/real'],
+          onSelectRepo: (path) => opened = path,
+          onSelectBranch: (b) => branch = b,
+          onBrowseFolder: () {},
+        ))));
+    expect(find.text('Search repositories'), findsOneWidget);
+    await captureDesign(tester, '02');
+    await tester.tap(find.text('main').first);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('main'));
-    expect(branch, 'main');
+    await tester.tap(find.text('feature/real'));
+    expect(branch, 'feature/real');
+    await tester.ensureVisible(find.text('tally'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('tally'));
+    await tester.pump();
+    expect(opened, isNull);
+    expect(find.text('main'), findsNothing);
+    await tester.tap(find.widgetWithText(FilledButton, 'Open repository'));
+    expect(opened, '/tally');
   });
 
-  testWidgets('WindowsSessionLauncher renders Ready to slice rows and Slice action', (tester) async {
+  testWidgets(
+      'repository search stays focused and stationary as results change',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: Scaffold(
+        body: WindowsSessionLauncher(
+          selectedRepo: 'empty',
+          selectedRepoPath: '/projects/empty',
+          selectedBranch: 'main',
+          recentRepos: const [
+            '/projects/alpha',
+            '/projects/beta',
+            '/projects/gamma',
+            '/projects/delta',
+          ],
+          readyRepos: const [
+            LauncherRepoStatus(
+              name: 'empty',
+              path: '/projects/empty',
+              changeCount: 0,
+              readiness: LauncherRepoReadiness.empty,
+            ),
+          ],
+          branches: const ['main'],
+          onSelectRepo: (_) {},
+          onSelectBranch: (_) {},
+          onBrowseFolder: () {},
+        ),
+      ),
+    ));
+
+    final search = find.byKey(const ValueKey('repository-search'));
+    final editable =
+        find.descendant(of: search, matching: find.byType(EditableText));
+    expect(find.text('alpha'), findsOneWidget);
+    await tester.tap(search);
+    final initialPosition = tester.getTopLeft(search);
+    await tester.enterText(search, 'Z');
+    await tester.pumpAndSettle();
+    expect(find.text('No matching repositories'), findsOneWidget);
+    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+    expect(tester.getTopLeft(search), initialPosition);
+
+    tester.testTextInput.updateEditingValue(TextEditingValue(
+      text: 'ZZ',
+      selection: const TextSelection.collapsed(offset: 2),
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(search).controller!.text, 'ZZ');
+    expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
+    expect(tester.getTopLeft(search), initialPosition);
+
+    tester.testTextInput.updateEditingValue(TextEditingValue(
+      text: 'Z',
+      selection: const TextSelection.collapsed(offset: 1),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Clear search'));
+    await tester.pumpAndSettle();
+    expect(find.text('alpha'), findsOneWidget);
+    expect(tester.getTopLeft(search), initialPosition);
+  });
+
+  testWidgets(
+      'WindowsSessionLauncher renders Ready to slice rows and Slice action',
+      (tester) async {
     LauncherRepoStatus? sliced;
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: WindowsSessionLauncher(
-      readyRepos: const [
-        LauncherRepoStatus(name: 'otto_ui', path: '/otto', changeCount: 4, additions: 52, deletions: 9),
-        LauncherRepoStatus(name: 'tally', path: '/tally'),
-      ],
-      onSelectRepo: (_) {}, onSelectBranch: (_) {}, onSliceRepo: (r) => sliced = r, onBrowseFolder: () {},
-    ))));
-    expect(find.text('Ready to slice'), findsOneWidget);
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: WindowsSessionLauncher(
+          selectedRepo: 'otto_ui',
+          selectedRepoPath: '/otto',
+          readyRepos: const [
+            LauncherRepoStatus(
+                name: 'otto_ui',
+                path: '/otto',
+                changeCount: 4,
+                additions: 52,
+                deletions: 9),
+            LauncherRepoStatus(name: 'tally', path: '/tally'),
+          ],
+          onSelectRepo: (_) {},
+          onSelectBranch: (_) {},
+          onSliceRepo: (r) => sliced = r,
+          onBrowseFolder: () {},
+        ))));
     expect(find.text('4 changes · +52 −9'), findsOneWidget);
-    expect(find.text('Up to date'), findsOneWidget);
-    await tester.tap(find.text('Slice'));
+    expect(find.text('Recent repository · status not checked'), findsOneWidget);
+    await tester.ensureVisible(find.text('Review working changes'));
+    await tester.tap(find.text('Review working changes'));
     expect(sliced?.name, 'otto_ui');
     expect(find.byType(LauncherComposer), findsOneWidget);
   });
 
-  testWidgets('LauncherComposer submits prompt and toggles Auto', (tester) async {
+  testWidgets('repository access and readiness states have explicit recovery',
+      (tester) async {
+    final retried = <String>[];
+    var choseFolder = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: Scaffold(
+        body: WindowsSessionLauncher(
+          selectedRepo: 'denied',
+          selectedRepoPath: '/denied',
+          branches: const [],
+          readyRepos: const [
+            LauncherRepoStatus(
+              name: 'denied',
+              path: '/denied',
+              readiness: LauncherRepoReadiness.accessDenied,
+              message: 'Folder permissions need attention.',
+            ),
+            LauncherRepoStatus(
+              name: 'dirty',
+              path: '/dirty',
+              changeCount: 3,
+              additions: 8,
+              deletions: 2,
+              readiness: LauncherRepoReadiness.dirty,
+            ),
+            LauncherRepoStatus(
+              name: 'missing-branch',
+              path: '/missing-branch',
+              readiness: LauncherRepoReadiness.missingBranch,
+            ),
+            LauncherRepoStatus(
+              name: 'empty',
+              path: '/empty',
+              readiness: LauncherRepoReadiness.empty,
+            ),
+          ],
+          onSelectRepo: (_) {},
+          onSelectBranch: (_) {},
+          onSliceRepo: (_) {},
+          onBrowseFolder: () => choseFolder = true,
+          onRetryRepositoryStatus: (repo) => retried.add(repo.path),
+        ),
+      ),
+    ));
+
+    expect(find.text('Repository access denied'), findsOneWidget);
+    expect(find.text('Folder permissions need attention.'), findsOneWidget);
+    expect(
+      tester
+          .widget<FilledButton>(
+            find.widgetWithText(FilledButton, 'Open repository'),
+          )
+          .onPressed,
+      isNull,
+    );
+    await tester.tap(find.text('Retry checks'));
+    expect(retried, ['/denied']);
+    await tester.ensureVisible(find.text('Choose another folder'));
+    await tester.tap(find.text('Choose another folder'));
+    expect(choseFolder, isTrue);
+
+    await tester.ensureVisible(find.text('dirty'));
+    await tester.tap(find.text('dirty'));
+    await tester.pumpAndSettle();
+    expect(find.text('Working tree has changes'), findsOneWidget);
+    expect(find.textContaining('3 changes are present'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('missing-branch'));
+    await tester.tap(find.text('missing-branch'));
+    await tester.pumpAndSettle();
+    expect(find.text('Branch unavailable'), findsNWidgets(2));
+    expect(find.text('Choose another folder'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('empty'));
+    await tester.tap(find.text('empty'));
+    await tester.pumpAndSettle();
+    expect(find.text('Empty repository'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('recovery repository state remains scrollable in compact window',
+      (tester) async {
+    tester.view.physicalSize = const Size(320, 240);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(MaterialApp(
+      theme: ThemeData(splashFactory: NoSplash.splashFactory),
+      home: Scaffold(
+        body: WindowsSessionLauncher(
+          selectedRepo: 'blocked',
+          selectedRepoPath: '/blocked',
+          readyRepos: const [
+            LauncherRepoStatus(
+              name: 'blocked',
+              path: '/blocked',
+              readiness: LauncherRepoReadiness.accessDenied,
+            ),
+          ],
+          onSelectRepo: (_) {},
+          onSelectBranch: (_) {},
+          onBrowseFolder: () {},
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Repository access denied'), findsOneWidget);
+    expect(find.text('Choose another folder'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('LauncherComposer submits prompt and toggles Auto',
+      (tester) async {
     String? prompt;
     bool autoToggled = false;
-    await tester.pumpWidget(MaterialApp(home: Scaffold(body: LauncherComposer(
-      activeModelName: 'Claude 3.5 Sonnet', availableModels: const [], isAutoEnabled: true,
-      onBrowseFolder: () {}, onSubmitPrompt: (p) => prompt = p, onToggleAuto: () => autoToggled = true,
-    ))));
+    await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(splashFactory: NoSplash.splashFactory),
+        home: Scaffold(
+            body: LauncherComposer(
+          activeModelName: 'Claude 3.5 Sonnet',
+          availableModels: const [],
+          isAutoEnabled: true,
+          onBrowseFolder: () {},
+          onSubmitPrompt: (p) => prompt = p,
+          onToggleAuto: () => autoToggled = true,
+        ))));
     await tester.enterText(find.byType(TextField), 'slice auth changes');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     expect(prompt, 'slice auth changes');
@@ -128,11 +385,14 @@ void main() {
     expect(autoToggled, isTrue);
   });
 
-  testWidgets('WindowsShellScreen Session Launcher mode renders and opens workspace in unified layout', (tester) async {
+  testWidgets(
+      'WindowsShellScreen Session Launcher mode renders and opens workspace in unified layout',
+      (tester) async {
     tester.view.physicalSize = const Size(1440, 900);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.resetPhysicalSize);
-    await tester.pumpWidget(createTestApp(child: const WindowsShellScreen(initialSessionLauncher: true)));
+    await tester.pumpWidget(createTestApp(
+        child: const WindowsShellScreen(initialSessionLauncher: true)));
     await tester.pumpAndSettle();
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsOneWidget);
@@ -143,7 +403,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsNothing);
-    expect(find.text('Stack'), findsOneWidget);
+    expect(find.text('Stack'), findsNWidgets(2));
     expect(find.text('Commit'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

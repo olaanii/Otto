@@ -70,8 +70,12 @@ type incomingDiffLine struct {
 
 type incomingDiffHunk struct {
 	DiffHunk
-	Header string             `json:"header,omitempty"`
-	Lines  []incomingDiffLine `json:"lines,omitempty"`
+	Header   string             `json:"header,omitempty"`
+	Lines    []incomingDiffLine `json:"lines,omitempty"`
+	OldStart *int               `json:"oldStart,omitempty"`
+	OldLines *int               `json:"oldLines,omitempty"`
+	NewStart *int               `json:"newStart,omitempty"`
+	NewLines *int               `json:"newLines,omitempty"`
 }
 
 func inferIntentFromPathAndLines(filePath string, lines []incomingDiffLine, additions, deletions int) CommitType {
@@ -137,7 +141,14 @@ func normalizeIncomingHunk(in incomingDiffHunk) DiffHunk {
 	}
 	h.FilePath = filepath.ToSlash(strings.TrimSpace(h.FilePath))
 	if strings.TrimSpace(h.DiffSnippet) == "" && (strings.TrimSpace(in.Header) != "" || len(in.Lines) > 0) {
-		h.DiffSnippet = formatLinesAsSnippet(in.Header, in.Lines)
+		header := in.Header
+		if !strings.HasPrefix(header, "@@ ") && in.OldStart != nil && in.OldLines != nil && in.NewStart != nil && in.NewLines != nil {
+			header = fmt.Sprintf("@@ -%d,%d +%d,%d @@", *in.OldStart, *in.OldLines, *in.NewStart, *in.NewLines)
+			if strings.TrimSpace(in.Header) != "" {
+				header += " " + strings.TrimSpace(in.Header)
+			}
+		}
+		h.DiffSnippet = formatLinesAsSnippet(header, in.Lines)
 	}
 	if h.ModuleScope == "" && h.FilePath != "" {
 		h.ModuleScope = git.ExtractModuleScope(h.FilePath)
@@ -154,6 +165,40 @@ func normalizeIncomingHunkSlice(raw []incomingDiffHunk) []DiffHunk {
 		out = append(out, normalizeIncomingHunk(item))
 	}
 	return out
+}
+
+func parseSplitSliceTitle(value string) (commitType, scope, summary string, ok bool) {
+	parts := strings.SplitN(strings.TrimSpace(value), ":", 2)
+	if len(parts) != 2 {
+		return "", "", "", false
+	}
+	prefix := strings.TrimSpace(parts[0])
+	if open := strings.IndexByte(prefix, '('); open >= 0 {
+		if !strings.HasSuffix(prefix, ")") || open == 0 {
+			return "", "", "", false
+		}
+		commitType = strings.TrimSpace(prefix[:open])
+		scope = strings.TrimSpace(prefix[open+1 : len(prefix)-1])
+		if scope == "" || strings.ContainsAny(scope, "()\r\n") {
+			return "", "", "", false
+		}
+	} else {
+		commitType = prefix
+	}
+	commitType = strings.ToLower(commitType)
+	supported := map[string]bool{
+		"feat": true, "fix": true, "refactor": true, "perf": true,
+		"docs": true, "test": true, "chore": true, "build": true,
+		"ci": true, "revert": true,
+	}
+	if !supported[commitType] {
+		return "", "", "", false
+	}
+	summary = strings.TrimSpace(parts[1])
+	if summary == "" || strings.ContainsAny(summary, "\r\n") {
+		return "", "", "", false
+	}
+	return commitType, scope, summary, true
 }
 
 func gitHubAPIBaseURL() string {
@@ -569,17 +614,11 @@ func stageHunksInRepo(ctx context.Context, targetDir string, hunks []DiffHunk, e
 				patch = fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n%s", fp, fp, fp, fp, patch)
 			}
 			if err := applyPatchToIndex(ctx, targetDir, patch); err != nil {
-				if h.FilePath != "" && isGitUntracked(ctx, targetDir, h.FilePath) {
-					addScopedFile(h.FilePath)
-					continue
-				}
 				return err
 			}
 			continue
 		}
-		if h.FilePath != "" {
-			addScopedFile(h.FilePath)
-		}
+		return fmt.Errorf("cannot stage hunk %q: exact patch is missing", h.ID)
 	}
 
 	for _, fp := range explicitFiles {
@@ -677,23 +716,23 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	}
 
 	var req struct {
-		CommitIDs       []string `json:"commit_ids"`
-		CommitIDsAlt    []string `json:"commitIds"`
-		SelectedHunkIDs []string `json:"selectedHunkIds"`
-		PushAll         bool     `json:"pushAll"`
-		Remote          string   `json:"remote"`
-		OpenDraftPRs    *bool    `json:"open_draft_prs"`
-		Draft           *bool    `json:"draft"`
-		AutoOpenPRs     *bool    `json:"autoOpenPrs"`
-		CreatePRs       *bool    `json:"create_prs"`
-		DryRun          bool     `json:"dry_run"`
-		DryRunAlt       bool     `json:"dryRun"`
-		ForceWithLease  bool     `json:"force_with_lease"`
+		CommitIDs          []string          `json:"commit_ids"`
+		CommitIDsAlt       []string          `json:"commitIds"`
+		SelectedHunkIDs    []string          `json:"selectedHunkIds"`
+		PushAll            bool              `json:"pushAll"`
+		Remote             string            `json:"remote"`
+		OpenDraftPRs       *bool             `json:"open_draft_prs"`
+		Draft              *bool             `json:"draft"`
+		AutoOpenPRs        *bool             `json:"autoOpenPrs"`
+		CreatePRs          *bool             `json:"create_prs"`
+		DryRun             bool              `json:"dry_run"`
+		DryRunAlt          bool              `json:"dryRun"`
+		ForceWithLease     bool              `json:"force_with_lease"`
+		ExpectedRemoteSHAs map[string]string `json:"expected_remote_shas"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
-
 	s.mu.RLock()
 	targetDir := s.resolveTargetDirLocked()
 	staged := append([]AtomicCommitUnit{}, s.state.StagedAtomicStack...)
@@ -760,12 +799,52 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	if remote == "" {
 		remote = "origin"
 	}
+	if strings.HasPrefix(remote, "-") {
+		writeJSONError(w, http.StatusBadRequest, "Git remote name is invalid")
+		return
+	}
 	remoteURLOut, remoteErr := hiddenCmdContext(ctx, "git", "-C", targetDir, "remote", "get-url", remote).Output()
 	if remoteErr != nil || strings.TrimSpace(string(remoteURLOut)) == "" {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Git remote %q is not configured", remote))
 		return
 	}
 	remoteURL := strings.TrimSpace(string(remoteURLOut))
+
+	// Validate every force lease against live remote refs before changing the
+	// checked-out branch or index. A lease mismatch must leave local state alone.
+	if req.ForceWithLease {
+		plannedBranches := make(map[string]bool, len(toPush))
+		for _, unit := range toPush {
+			branch := strings.TrimSpace(unit.BranchName)
+			if branch == "" {
+				branch = fmt.Sprintf("%s-%s", strings.TrimRight(policy.BranchPrefix, "/-"), unit.ID)
+			}
+			plannedBranches[branch] = true
+			expected, ok := req.ExpectedRemoteSHAs[branch]
+			if !ok || strings.TrimSpace(expected) == "" {
+				writeJSONError(w, http.StatusConflict, fmt.Sprintf("Force push for %s requires the remote SHA reviewed by the user", branch))
+				return
+			}
+			state, checkErr := inspectRemoteBranch(ctx, targetDir, remote, branch)
+			if checkErr != nil {
+				writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Could not verify remote branch %s before force push: %v", branch, checkErr))
+				return
+			}
+			if state.Status != "remote_diverged" || state.RemoteSHA != expected {
+				writeJSONError(w, http.StatusConflict, fmt.Sprintf("Remote branch %s changed after review; refresh the push plan", branch))
+				return
+			}
+		}
+		for branch := range req.ExpectedRemoteSHAs {
+			if !plannedBranches[branch] {
+				writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Force lease references unselected branch %s", branch))
+				return
+			}
+		}
+	} else if len(req.ExpectedRemoteSHAs) != 0 {
+		writeJSONError(w, http.StatusBadRequest, "Remote SHA leases require force_with_lease")
+		return
+	}
 
 	if req.DryRun || req.DryRunAlt {
 		planned := make([]map[string]any, 0, len(toPush))
@@ -778,13 +857,21 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 			if base == "" {
 				base = policy.BaseBranch
 			}
-			planned = append(planned, map[string]any{
+			remoteState, remoteCheckErr := inspectRemoteBranch(ctx, targetDir, remote, branch)
+			row := map[string]any{
 				"id":           u.ID,
 				"branch":       branch,
 				"parentBranch": base,
 				"remote":       remote,
 				"header":       u.ConventionalHeader,
-			})
+				"sha":          u.Sha,
+				"remoteStatus": remoteState.Status,
+				"remoteSha":    remoteState.RemoteSHA,
+			}
+			if remoteCheckErr != nil {
+				row["remoteCheckError"] = remoteCheckErr.Error()
+			}
+			planned = append(planned, row)
 		}
 		writeJSONResponse(w, http.StatusOK, map[string]any{
 			"ok":             true,
@@ -823,13 +910,21 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	if createPRs && cfg.Connected && ghToken != "" && owner != "" && repo != "" {
 		ghClient = github.NewSyncClient(ghToken, owner, repo)
 	}
+	// The stack path must obey the same scoped-commit safety gate as the
+	// individual commit endpoint, before it changes the checked-out branch.
+	for _, unit := range toPush {
+		if unit.Sha == "" && (len(unit.Hunks) > 0 || len(unit.Files) > 0) {
+			writeJSONError(w, http.StatusConflict, "Publishing uncommitted stack slices is disabled until the daemon can create every branch commit atomically. No branch, index, or working-tree changes were made.")
+			return
+		}
+	}
 
 	origBranch, _ := gitExec.CurrentBranch(ctx)
 	pushedHunkIDs := make(map[string]bool)
 	pushedUnits := make([]AtomicCommitUnit, 0, len(toPush))
 	latestPr := latestExistingPr
 
-	for _, unit := range toPush {
+	for index, unit := range toPush {
 		headBranch := strings.TrimSpace(unit.BranchName)
 		if headBranch == "" {
 			headBranch = fmt.Sprintf("%s-%s", strings.TrimRight(policy.BranchPrefix, "/-"), unit.ID)
@@ -840,20 +935,25 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 		}
 		unit.BranchName = headBranch
 		unit.ParentBranch = parentBranch
+		s.broadcastEvent("stack_push_progress", map[string]any{
+			"completed": index, "total": len(toPush), "current": index + 1,
+			"branch": headBranch, "phase": "pushing",
+		})
 
 		if err := gitCheckoutOrCreateBranch(ctx, targetDir, headBranch, parentBranch); err != nil {
 			code := http.StatusInternalServerError
 			if strings.Contains(strings.ToLower(err.Error()), "overwritten") || strings.Contains(strings.ToLower(err.Error()), "conflict") {
 				code = http.StatusConflict
 			}
-			writeJSONError(w, code, err.Error())
+			unit.BranchName = headBranch
+			failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", err.Error(), code)
 			return
 		}
 
 		if unit.Sha == "" {
 			if len(unit.Hunks) > 0 || len(unit.Files) > 0 {
 				if err := stageHunksInRepo(ctx, targetDir, unit.Hunks, unit.Files); err != nil {
-					writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to stage changes for %s: %v", headBranch, err))
+					failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", fmt.Sprintf("Failed to stage changes for %s: %v", headBranch, err), http.StatusInternalServerError)
 					return
 				}
 				msg := strings.TrimSpace(unit.FullMessage)
@@ -866,7 +966,7 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 				shortSHA, _, _, cCode, cErr := commitStagedInRepo(ctx, targetDir, msg, user, userConnected)
 				if cErr != nil {
 					if !errors.Is(cErr, git.ErrNothingToCommit) {
-						writeJSONError(w, cCode, cErr.Error())
+						failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", cErr.Error(), cCode)
 						return
 					}
 					if headSHA, shaErr := gitExec.HeadSHA(ctx); shaErr == nil {
@@ -888,21 +988,33 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 			}
 		}
 
-		pushArgs := []string{"-C", targetDir, "push", "-u", remote, headBranch}
-		if req.ForceWithLease {
-			pushArgs = append(pushArgs, "--force-with-lease")
+		pushArgs := []string{"-C", targetDir, "push", "-u"}
+		if expected, ok := req.ExpectedRemoteSHAs[headBranch]; req.ForceWithLease && ok {
+			pushArgs = append(pushArgs, "--force-with-lease=refs/heads/"+headBranch+":"+expected)
 		}
+		pushArgs = append(pushArgs, remote, headBranch)
 		pushOut, pushErr := hiddenCmdContext(ctx, "git", pushArgs...).CombinedOutput()
 		if pushErr != nil {
-			code := http.StatusBadGateway
-			if strings.Contains(strings.ToLower(string(pushOut)), "rejected") || strings.Contains(strings.ToLower(string(pushOut)), "non-fast-forward") {
-				code = http.StatusConflict
+			remoteState, remoteCheckErr := inspectRemoteBranch(ctx, targetDir, remote, headBranch)
+			if remoteCheckErr != nil || remoteState.Status == "unknown" {
+				failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "unknown", fmt.Sprintf("Push result for %s is unknown: %s; remote check failed: %v", headBranch, strings.TrimSpace(string(pushOut)), remoteCheckErr), http.StatusBadGateway)
+				return
 			}
-			writeJSONError(w, code, fmt.Sprintf("Failed to push branch %s to %s: %s", headBranch, remote, strings.TrimSpace(string(pushOut))))
-			return
+			if remoteState.Status != "pushed" {
+				code := http.StatusBadGateway
+				if strings.Contains(strings.ToLower(string(pushOut)), "rejected") || strings.Contains(strings.ToLower(string(pushOut)), "non-fast-forward") {
+					code = http.StatusConflict
+				}
+				failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", fmt.Sprintf("Failed to push branch %s to %s: %s (remote status: %s)", headBranch, remote, strings.TrimSpace(string(pushOut)), remoteState.Status), code)
+				return
+			}
 		}
 
 		if ghClient != nil {
+			s.broadcastEvent("stack_push_progress", map[string]any{
+				"completed": index, "total": len(toPush), "current": index + 1,
+				"branch": headBranch, "phase": "opening_pr",
+			})
 			header := strings.TrimSpace(unit.ConventionalHeader)
 			if header == "" {
 				header = strings.TrimSpace(unit.Title)
@@ -914,7 +1026,11 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 
 			if unit.PrNumber > 0 {
 				if err := ghClient.UpdatePRBase(ctx, unit.PrNumber, parentBranch); err != nil {
-					writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to update PR #%d base branch: %v", unit.PrNumber, err))
+					unit.Status = "push_pending_pr"
+					unit.PushOutcome = "pr_failed"
+					unit.PushError = fmt.Sprintf("Branch %s was pushed, but PR #%d could not be retargeted: %v", headBranch, unit.PrNumber, err)
+					unit.Sha = branchTipSHA(ctx, targetDir, headBranch)
+					failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "pr_failed", unit.PushError, http.StatusBadGateway)
 					return
 				}
 				if pr, gErr := ghClient.GetPRStatus(ctx, unit.PrNumber); gErr == nil && pr != nil {
@@ -922,9 +1038,42 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 				}
 				unit.Status = "pr_open"
 			} else {
-				pr, prErr := ghClient.CreateStackedPR(ctx, header, body, headBranch, parentBranch, isDraft)
+				var pr *github.PullRequest
+				var prErr error
+				if unit.PushOutcome == "pr_failed" || unit.PushOutcome == "unknown" {
+					pr, prErr = ghClient.FindOpenPRByHead(ctx, headBranch)
+				}
+				if prErr == nil && pr == nil {
+					pr, prErr = ghClient.CreateStackedPR(ctx, header, body, headBranch, parentBranch, isDraft)
+				}
 				if prErr != nil {
-					writeJSONError(w, http.StatusBadGateway, fmt.Sprintf("Failed to create stacked PR for %s: %v", headBranch, prErr))
+					unit.Status = "push_pending_pr"
+					unit.PushOutcome = "pr_failed"
+					unit.PushError = fmt.Sprintf("Branch %s was pushed, but its pull request is unresolved: %v", headBranch, prErr)
+					unit.Sha = branchTipSHA(ctx, targetDir, headBranch)
+					if found, checkErr := ghClient.FindOpenPRByHead(ctx, headBranch); checkErr != nil {
+						unit.PushOutcome = "unknown"
+						unit.PushError = fmt.Sprintf("Branch %s was pushed; pull-request status is unknown: %v; reconciliation failed: %v", headBranch, prErr, checkErr)
+					} else if found != nil {
+						unit.PrNumber = found.Number
+						unit.PrURL = found.HTMLURL
+						unit.Status = "pr_open"
+						unit.PushOutcome = "pushed"
+						unit.PushError = ""
+						pr = found
+						prErr = nil
+					}
+					if prErr != nil {
+						outcome := unit.PushOutcome
+						failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, outcome, unit.PushError, http.StatusBadGateway)
+						return
+					}
+				}
+				if pr == nil {
+					unit.PushOutcome = "unknown"
+					unit.Status = "push_pending_pr"
+					unit.PushError = "Pull-request status could not be confirmed after publishing."
+					failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "unknown", unit.PushError, http.StatusBadGateway)
 					return
 				}
 				unit.PrNumber = pr.Number
@@ -937,6 +1086,12 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 		} else {
 			unit.Status = "pushed"
 		}
+		unit.PushOutcome = "pushed"
+		unit.PushError = ""
+		s.broadcastEvent("stack_push_progress", map[string]any{
+			"completed": index + 1, "total": len(toPush), "current": index + 1,
+			"branch": headBranch, "phase": "complete",
+		})
 
 		for _, h := range unit.Hunks {
 			if h.ID != "" {
@@ -956,6 +1111,7 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	for i := len(pushedUnits) - 1; i >= 0; i-- {
 		s.state.PushedStack = append([]AtomicCommitUnit{pushedUnits[i]}, s.state.PushedStack...)
 	}
+	s.rememberActivePushedStackLocked()
 	s.state.StagedAtomicStack = remainingStaged
 	if len(remainingStaged) == 0 {
 		s.state.WorkingTreeHunks = []DiffHunk{}
@@ -1011,6 +1167,7 @@ func (s *DaemonServer) handleAIRefineStack(w http.ResponseWriter, r *http.Reques
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
 	}
+	baseRef := strings.TrimSpace(req.BaseRef)
 
 	s.mu.RLock()
 	policy := normalizePolicy(s.state.Policy)
@@ -1021,6 +1178,15 @@ func (s *DaemonServer) handleAIRefineStack(w http.ResponseWriter, r *http.Reques
 	savedHunks := append([]DiffHunk{}, s.state.WorkingTreeHunks...)
 	gw := s.buildConfiguredLLMGatewayLocked()
 	s.mu.RUnlock()
+	if baseRef != "" {
+		if err := hiddenCmdContext(r.Context(), "git", "check-ref-format", "--branch", baseRef).Run(); err != nil || !gitBranchExists(r.Context(), targetDir, baseRef) {
+			http.Error(w, "Selected base branch is not available in this repository", http.StatusBadRequest)
+			return
+		}
+	}
+	if baseRef != "" {
+		policy.BaseBranch = baseRef
+	}
 
 	var inputHunks []DiffHunk
 	if len(req.Hunks) > 0 {
@@ -1037,7 +1203,7 @@ func (s *DaemonServer) handleAIRefineStack(w http.ResponseWriter, r *http.Reques
 	} else if len(savedHunks) > 0 {
 		inputHunks = savedHunks
 	} else {
-		_, _, analyzedHunks, _, _, aErr := s.analyzeWorkspace(r.Context(), targetDir, false, req.BaseRef, nil)
+		_, _, analyzedHunks, _, _, aErr := s.analyzeWorkspace(r.Context(), targetDir, false, baseRef, nil)
 		if aErr == nil {
 			inputHunks = analyzedHunks
 		}
@@ -1224,8 +1390,50 @@ Respond ONLY with a JSON array:
 	return units, resp.Model, nil
 }
 
+// workspaceBranch reports the actual checked-out branch, including an unborn
+// branch. An empty value means that HEAD is detached or the branch is unknown.
+func workspaceBranch(path string) string {
+	if strings.TrimSpace(path) == "" {
+		return ""
+	}
+	if out, err := hiddenCmd("git", "-C", path, "symbolic-ref", "--short", "HEAD").Output(); err == nil {
+		return strings.TrimSpace(string(out))
+	}
+	return ""
+}
+
+// workspaceBranches lists local branch names without changing the checkout.
+func workspaceBranches(path string) []string {
+	branches := []string{}
+	if strings.TrimSpace(path) == "" {
+		return branches
+	}
+	out, err := hiddenCmd("git", "-C", path, "for-each-ref", "--format=%(refname:short)", "refs/heads/").Output()
+	if err != nil {
+		return branches
+	}
+	current := workspaceBranch(path)
+	found := false
+	for _, line := range strings.Split(string(out), "\n") {
+		name := strings.TrimSpace(line)
+		if name != "" {
+			branches = append(branches, name)
+			found = found || name == current
+		}
+	}
+	// An unborn branch has a symbolic HEAD but no branch ref yet.
+	if current != "" && !found {
+		branches = append(branches, current)
+	}
+	return branches
+}
+
 // RegisterIntegrationEndpoints attaches real GitHub, Workspace, Git, and LLM routes to the daemon.
 func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
+	// Destructive Git operations require the same authentication and rate limiting as commits.
+	mux.HandleFunc("/api/git/delete-branch", s.wrapHandler(true, true, s.handleGitDeleteBranch))
+	mux.HandleFunc("/api/git/discard-worktree", s.wrapHandler(true, true, s.handleGitDiscardWorktree))
+	mux.HandleFunc("/api/workspace/switch-branch", s.wrapHandler(false, true, s.handleWorkspaceSwitchBranch))
 	// POST /api/workspace/open
 	mux.HandleFunc("/api/workspace/open", s.wrapHandler(false, true, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1280,7 +1488,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 
 		s.mu.Lock()
-		s.antigravity.WorktreePath = topLevel
+		s.switchPushedStackWorkspaceLocked(topLevel)
 
 		filtered := []string{topLevel}
 		for _, p := range s.state.RecentWorkspaces {
@@ -1290,23 +1498,18 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		}
 		s.state.RecentWorkspaces = filtered
 
-		branchOut, _ := hiddenCmd("git", "-C", topLevel, "rev-parse", "--abbrev-ref", "HEAD").Output()
-		activeBranch := strings.TrimSpace(string(branchOut))
-		if activeBranch == "" {
-			activeBranch = "main"
-		}
+		activeBranch := workspaceBranch(topLevel)
 		s.state.GitHubConfig.DefaultBranch = activeBranch
 
 		remoteOut, _ := hiddenCmd("git", "-C", topLevel, "remote", "get-url", "origin").Output()
 		remoteURL := strings.TrimSpace(string(remoteOut))
+		s.state.GitHubConfig.Owner = ""
+		s.state.GitHubConfig.Repo = ""
 		if remoteURL != "" {
 			if o, repo, _, pErr := ParseGitRemote(remoteURL); pErr == nil {
 				s.state.GitHubConfig.Owner = o
 				s.state.GitHubConfig.Repo = repo
 			}
-		} else {
-			s.state.GitHubConfig.Owner = ""
-			s.state.GitHubConfig.Repo = ""
 		}
 
 		logOut, _ := hiddenCmd("git", "-C", topLevel, "log", "-n", "10", "--pretty=format:%h%x09%an%x09%s").Output()
@@ -1329,6 +1532,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			}
 		}
 		s.state.StagedAtomicStack = realCommits
+		s.state.AnalysisKey, s.state.SplitKey = "", ""
 
 		s.saveStateLocked()
 		recentCopy := append([]string{}, s.state.RecentWorkspaces...)
@@ -1362,6 +1566,8 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"ok":                 true,
 			"current":            current,
+			"currentBranch":      workspaceBranch(current),
+			"branches":           workspaceBranches(current),
 			"recent":             recent,
 			"discoveredProjects": discovered,
 		})
@@ -1773,6 +1979,51 @@ Respond ONLY with valid JSON:
 	mux.HandleFunc("/llm/commit-message", commitMsgHandler)
 	mux.HandleFunc("/api/llm/commit-message", commitMsgHandler)
 
+	// Conversation requests must never fall back to a different provider,
+	// a CLI with workspace access, or a commit message derived from the diff.
+	mux.HandleFunc("/api/llm/chat", s.wrapHandler(true, true, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var body struct {
+			Provider string        `json:"provider"`
+			Messages []llm.Message `json:"messages"`
+		}
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&body); err != nil ||
+			len(body.Messages) == 0 || len(body.Messages) > 21 || body.Messages[len(body.Messages)-1].Role != "user" {
+			writeJSONError(w, http.StatusBadRequest, "Invalid conversation")
+			return
+		}
+		for _, m := range body.Messages {
+			if (m.Role != "user" && m.Role != "assistant") || strings.TrimSpace(m.Content) == "" {
+				writeJSONError(w, http.StatusBadRequest, "Invalid message")
+				return
+			}
+		}
+		id := mapPreferredProviderID(body.Provider)
+		s.mu.RLock()
+		provider, found := s.buildConfiguredLLMGatewayLocked().GetProvider(id)
+		s.mu.RUnlock()
+		_, cli := provider.(*CliHarnessProvider)
+		if !found || cli {
+			writeJSONError(w, http.StatusServiceUnavailable, "Chat provider unavailable")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
+		defer cancel()
+		reply, err := provider.Generate(ctx, llm.CompletionRequest{
+			Messages: body.Messages, Temperature: 0.2, MaxTokens: 2048,
+		})
+		if err != nil || reply == nil || strings.TrimSpace(reply.Content) == "" {
+			writeJSONError(w, http.StatusBadGateway, "No reply from the selected provider")
+			return
+		}
+		writeJSONResponse(w, http.StatusOK, map[string]any{
+			"provider": body.Provider, "content": strings.TrimSpace(reply.Content),
+		})
+	}))
+
 	// POST /api/llm/generate-stream (SSE token streaming over BYOK gateway, CLI bridge, or deterministic AST fallback)
 	mux.HandleFunc("/api/llm/generate-stream", s.wrapHandler(true, true, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -1914,7 +2165,6 @@ Respond ONLY with valid JSON:
 
 		s.mu.RLock()
 		targetDir := s.resolveTargetDirLocked()
-		workingHunks := append([]DiffHunk{}, s.state.WorkingTreeHunks...)
 		user := s.antigravity.User
 		userConnected := s.antigravity.Connected
 		s.mu.RUnlock()
@@ -1928,39 +2178,56 @@ Respond ONLY with valid JSON:
 
 		reqHunkIDs := append([]string{}, body.HunkIDs...)
 		reqHunkIDs = append(reqHunkIDs, body.HunkIDsAlt...)
-		incomingHunks := normalizeIncomingHunkSlice(body.Hunks)
-
-		hunkIndex := make(map[string]DiffHunk, len(workingHunks))
-		for _, wh := range workingHunks {
-			hunkIndex[wh.ID] = wh
+		for _, h := range body.Hunks {
+			if strings.TrimSpace(h.ID) == "" {
+				writeJSONError(w, http.StatusBadRequest, "Each selected hunk must include its current hunk ID")
+				return
+			}
+			reqHunkIDs = append(reqHunkIDs, strings.TrimSpace(h.ID))
 		}
-
-		var selectedHunks []DiffHunk
+		hasScopedSelection := len(reqHunkIDs) > 0 || len(body.Files) > 0
+		selectedHunks := []DiffHunk{}
 		selectedIDSet := make(map[string]bool)
-		for _, id := range reqHunkIDs {
-			if wh, ok := hunkIndex[id]; ok {
-				selectedHunks = append(selectedHunks, wh)
-				selectedIDSet[id] = true
+		if hasScopedSelection {
+			// Selection is resolved against a fresh daemon-side diff. Never trust
+			// patch text or paths supplied by the client to define commit contents.
+			if err := recoverScopedCommitIfNeeded(ctx, targetDir); err != nil {
+				writeJSONError(w, http.StatusConflict, "An interrupted scoped commit requires recovery: "+err.Error())
+				return
 			}
+			_, _, liveHunks, _, _, analyzeErr := s.analyzeWorkspace(ctx, targetDir, false, "", nil)
+			if analyzeErr != nil {
+				writeJSONError(w, http.StatusConflict, "Could not refresh working tree hunks: "+analyzeErr.Error())
+				return
+			}
+			resolvedHunks, resolvedIDs, resolveErr := resolveScopedCommitSelection(liveHunks, reqHunkIDs, body.Files)
+			if resolveErr != nil {
+				writeJSONError(w, http.StatusConflict, resolveErr.Error())
+				return
+			}
+			selectedHunks, selectedIDSet = resolvedHunks, resolvedIDs
+			prepared, prepareErr := prepareScopedIndexes(ctx, targetDir, selectedHunks)
+			if prepareErr != nil {
+				writeJSONError(w, http.StatusConflict, "Could not safely prepare selected changes: "+prepareErr.Error())
+				return
+			}
+			defer os.Remove(prepared.CommitIndex)
+			defer os.Remove(prepared.ReconciledIndex)
+			fullSHA, commitErr := commitScopedIndexes(ctx, targetDir, prepared, commitMsg, user, userConnected)
+			if commitErr != nil {
+				writeJSONError(w, http.StatusConflict, "Could not safely commit selected changes: "+commitErr.Error())
+				return
+			}
+			shortSHA := fullSHA
+			if len(shortSHA) > 7 {
+				shortSHA = shortSHA[:7]
+			}
+			out := "Created scoped local commit " + shortSHA
+			finishCommitResponse(w, s, ctx, targetDir, commitMsg, body.Type, body.Scope, selectedHunks, selectedIDSet, shortSHA, fullSHA, out)
+			return
 		}
-		for _, ih := range incomingHunks {
-			if ih.ID != "" {
-				if wh, ok := hunkIndex[ih.ID]; ok && !selectedIDSet[ih.ID] {
-					selectedHunks = append(selectedHunks, wh)
-					selectedIDSet[ih.ID] = true
-					continue
-				}
-			}
-			if ih.FilePath != "" {
-				selectedHunks = append(selectedHunks, ih)
-				if ih.ID != "" {
-					selectedIDSet[ih.ID] = true
-				}
-			}
-		}
-
-		if len(reqHunkIDs) > 0 && len(selectedHunks) == 0 && len(body.Files) == 0 {
-			writeJSONError(w, http.StatusBadRequest, "None of the requested hunkIds matched active working tree hunks")
+		if err := recoverScopedCommitIfNeeded(ctx, targetDir); err != nil {
+			writeJSONError(w, http.StatusConflict, "An interrupted scoped commit requires recovery: "+err.Error())
 			return
 		}
 
@@ -1968,11 +2235,6 @@ Respond ONLY with valid JSON:
 			cachedOut, _ := hiddenCmdContext(ctx, "git", "-C", targetDir, "diff", "--cached", "--name-only").Output()
 			if strings.TrimSpace(string(cachedOut)) == "" {
 				writeJSONError(w, http.StatusBadRequest, "No hunks, files, or staged changes specified for commit")
-				return
-			}
-		} else {
-			if err := stageHunksInRepo(ctx, targetDir, selectedHunks, body.Files); err != nil {
-				writeJSONError(w, http.StatusConflict, err.Error())
 				return
 			}
 		}
@@ -1987,74 +2249,7 @@ Respond ONLY with valid JSON:
 			return
 		}
 
-		// Build created commit record and prune committed hunks from state.
-		var committedFiles []string
-		fileSeen := make(map[string]bool)
-		addLoc, delLoc := 0, 0
-		for _, h := range selectedHunks {
-			addLoc += h.Additions
-			delLoc += h.Deletions
-			if h.FilePath != "" && !fileSeen[h.FilePath] {
-				fileSeen[h.FilePath] = true
-				committedFiles = append(committedFiles, h.FilePath)
-			}
-		}
-		for _, f := range body.Files {
-			norm := filepath.ToSlash(f)
-			if norm != "" && !fileSeen[norm] {
-				fileSeen[norm] = true
-				committedFiles = append(committedFiles, norm)
-			}
-		}
-
-		cType := CommitType(body.Type)
-		if cType == "" {
-			cType = "feat"
-		}
-		unit := AtomicCommitUnit{
-			ID:                 shortSHA,
-			Sha:                shortSHA,
-			Type:               cType,
-			Scope:              body.Scope,
-			Title:              commitMsg,
-			Summary:            commitMsg,
-			ConventionalHeader: commitMsg,
-			Header:             commitMsg,
-			FullMessage:        commitMsg,
-			Files:              committedFiles,
-			Hunks:              selectedHunks,
-			TotalAdditions:     addLoc,
-			TotalDeletions:     delLoc,
-			TotalLoc:           addLoc + delLoc,
-			LOC:                addLoc + delLoc,
-			BranchName:         "",
-			Status:             "staged",
-			CreatedAt:          time.Now().UTC().Format(time.RFC3339),
-		}
-		if curBranch, bErr := gitExec.CurrentBranch(ctx); bErr == nil {
-			unit.BranchName = curBranch
-		}
-
-		s.mu.Lock()
-		remaining := make([]DiffHunk, 0, len(s.state.WorkingTreeHunks))
-		for _, wh := range s.state.WorkingTreeHunks {
-			if !selectedIDSet[wh.ID] {
-				remaining = append(remaining, wh)
-			}
-		}
-		s.state.WorkingTreeHunks = remaining
-		s.saveStateLocked()
-		s.mu.Unlock()
-
-		s.broadcastEvent("commit_created", unit)
-		writeJSONResponse(w, http.StatusOK, map[string]any{
-			"ok":      true,
-			"sha":     shortSHA,
-			"fullSha": fullSHA,
-			"message": commitMsg,
-			"output":  out,
-			"commit":  unit,
-		})
+		finishCommitResponse(w, s, ctx, targetDir, commitMsg, body.Type, body.Scope, nil, nil, shortSHA, fullSHA, out)
 	}))
 
 	// POST /api/git/split
@@ -2065,10 +2260,11 @@ Respond ONLY with valid JSON:
 		}
 
 		var body struct {
-			CommitID   string               `json:"commit_id"`
-			Partitions [][]incomingDiffHunk `json:"partitions"`
-			FilePath   string               `json:"file_path"`
-			MaxLOC     int                  `json:"max_loc"`
+			CommitID      string               `json:"commit_id"`
+			Partitions    [][]incomingDiffHunk `json:"partitions"`
+			NewSliceTitle string               `json:"new_slice_title"`
+			FilePath      string               `json:"file_path"`
+			MaxLOC        int                  `json:"max_loc"`
 		}
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&body)
@@ -2080,9 +2276,9 @@ Respond ONLY with valid JSON:
 
 		// Mode 1: Partition an existing staged commit unit by commit_id + partitions.
 		if strings.TrimSpace(body.CommitID) != "" || len(body.Partitions) > 0 {
-			if strings.TrimSpace(body.CommitID) == "" || len(body.Partitions) == 0 {
+			if strings.TrimSpace(body.CommitID) == "" || len(body.Partitions) < 2 {
 				s.mu.Unlock()
-				writeJSONError(w, http.StatusBadRequest, "Both commit_id and non-empty partitions are required")
+				writeJSONError(w, http.StatusBadRequest, "commit_id and at least two non-empty partitions are required")
 				return
 			}
 
@@ -2100,6 +2296,70 @@ Respond ONLY with valid JSON:
 			}
 
 			orig := s.state.StagedAtomicStack[targetIdx]
+			storedHunks := make(map[string]DiffHunk, len(orig.Hunks))
+			for _, hunk := range orig.Hunks {
+				if strings.TrimSpace(hunk.ID) == "" || hunk.FilePath == "" {
+					s.mu.Unlock()
+					writeJSONError(w, http.StatusConflict, "Selected slice has incomplete stored hunk identities; refresh its hunk detail before splitting")
+					return
+				}
+				if _, exists := storedHunks[hunk.ID]; exists {
+					s.mu.Unlock()
+					writeJSONError(w, http.StatusConflict, "Selected slice has duplicate stored hunk identities and cannot be split safely")
+					return
+				}
+				storedHunks[hunk.ID] = hunk
+			}
+			if len(storedHunks) == 0 {
+				s.mu.Unlock()
+				writeJSONError(w, http.StatusConflict, "Selected slice does not include stored hunk detail and cannot be split safely")
+				return
+			}
+			storedPartitions := make([][]DiffHunk, len(body.Partitions))
+			seenHunks := make(map[string]bool, len(storedHunks))
+			for partIndex, rawPart := range body.Partitions {
+				if len(rawPart) == 0 {
+					s.mu.Unlock()
+					writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Partition %d cannot be empty", partIndex+1))
+					return
+				}
+				for _, incoming := range rawPart {
+					candidate := normalizeIncomingHunk(incoming)
+					stored, exists := storedHunks[candidate.ID]
+					if !exists || seenHunks[candidate.ID] {
+						s.mu.Unlock()
+						writeJSONError(w, http.StatusBadRequest, "Split partitions must contain each stored selected-slice hunk exactly once")
+						return
+					}
+					if filepath.ToSlash(candidate.FilePath) != filepath.ToSlash(stored.FilePath) ||
+						candidate.Additions != stored.Additions ||
+						candidate.Deletions != stored.Deletions ||
+						(stored.DiffSnippet != "" && candidate.DiffSnippet != stored.DiffSnippet) {
+						s.mu.Unlock()
+						writeJSONError(w, http.StatusBadRequest, "Split partition hunk content does not match the selected slice")
+						return
+					}
+					seenHunks[candidate.ID] = true
+					storedPartitions[partIndex] = append(storedPartitions[partIndex], stored)
+				}
+			}
+			if len(seenHunks) != len(storedHunks) {
+				s.mu.Unlock()
+				writeJSONError(w, http.StatusBadRequest, "Split partitions must preserve every stored selected-slice hunk")
+				return
+			}
+
+			newType, newScope, newSummary := "", "", ""
+			if strings.TrimSpace(body.NewSliceTitle) != "" {
+				var ok bool
+				newType, newScope, newSummary, ok = parseSplitSliceTitle(body.NewSliceTitle)
+				if !ok {
+					s.mu.Unlock()
+					writeJSONError(w, http.StatusBadRequest, "New slice title must use a supported conventional commit format, such as test(parser): cover the focused change")
+					return
+				}
+			}
+
 			newUnits := make([]AtomicCommitUnit, 0, len(body.Partitions))
 			parentBranch := orig.ParentBranch
 			if parentBranch == "" {
@@ -2107,13 +2367,7 @@ Respond ONLY with valid JSON:
 			}
 			nowStr := time.Now().UTC().Format(time.RFC3339)
 
-			for idx, rawPart := range body.Partitions {
-				if len(rawPart) == 0 {
-					s.mu.Unlock()
-					writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Partition %d cannot be empty", idx+1))
-					return
-				}
-				partHunks := normalizeIncomingHunkSlice(rawPart)
+			for idx, partHunks := range storedPartitions {
 				add, del := 0, 0
 				fileSeen := make(map[string]bool)
 				var files []string
@@ -2127,9 +2381,6 @@ Respond ONLY with valid JSON:
 				}
 				totalLoc := add + del
 				scope := orig.Scope
-				if scope == "" && len(partHunks) > 0 {
-					scope = partHunks[0].ModuleScope
-				}
 				cType := orig.Type
 				if cType == "" {
 					cType = "feat"
@@ -2137,6 +2388,11 @@ Respond ONLY with valid JSON:
 				summary := fmt.Sprintf("%s (part %d/%d)", orig.Title, idx+1, len(body.Partitions))
 				if orig.Title == "" {
 					summary = fmt.Sprintf("split %s part %d", scope, idx+1)
+				}
+				if idx == len(body.Partitions)-1 && newSummary != "" {
+					cType = CommitType(newType)
+					scope = newScope
+					summary = newSummary
 				}
 				header := slicer.FormatHeader(string(cType), scope, summary)
 				bullets := slicer.GenerateRationaleBullets(string(cType), scope, files, totalLoc, "")
@@ -2198,6 +2454,7 @@ Respond ONLY with valid JSON:
 			}
 
 			s.state.StagedAtomicStack = updatedStack
+			s.state.SplitKey = editedPlanKey(s.state.AnalysisKey, updatedStack)
 			s.saveStateLocked()
 			s.mu.Unlock()
 

@@ -12,12 +12,14 @@ class RefineStackWithAiUseCase {
     required List<FileDiff> diffs,
     required LlmProviderConfig provider,
     String? promptInstructions,
+    String? baseBranch,
   }) async {
     if (diffs.isEmpty) return const [];
     return llmRepository.refineStackWithAi(
       diffs: diffs,
       provider: provider,
       additionalContext: promptInstructions,
+      baseBranch: baseBranch,
     );
   }
 }

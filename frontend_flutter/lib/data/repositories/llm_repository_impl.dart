@@ -28,12 +28,14 @@ class LlmRepositoryImpl implements ILlmRepository {
     required List<FileDiff> diffs,
     required LlmProviderConfig provider,
     String? additionalContext,
+    String? baseBranch,
   }) async {
     try {
       final list = await restDataSource.refineStackWithAi(
         diffs: diffs,
         provider: provider,
         additionalContext: additionalContext,
+        baseBranch: baseBranch,
       );
       return list.map((m) => AtomicCommitUnit.fromJson(m)).toList();
     } catch (e) {

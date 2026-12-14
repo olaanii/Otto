@@ -58,11 +58,10 @@ Future<void> _captureFrame(
         as RenderRepaintBoundary;
     final image = await boundary.toImage(pixelRatio: 1.0);
     final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
-    final dir = Directory(
-      r'C:\Users\hp\.gemini\antigravity\brain\016360b0-344f-49fc-b10e-dfcfffd3582a\scratch\rendered_frames',
-    );
+    image.dispose();
+    final dir = Directory('build/design-review');
     dir.createSync(recursive: true);
-    File('${dir.path}\\$filename').writeAsBytesSync(
+    File('${dir.path}/$filename').writeAsBytesSync(
       byteData!.buffer.asUint8List(),
     );
   });

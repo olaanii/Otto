@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../core/platform/hotkey_service.dart';
 import '../../core/platform/window_manager_service.dart';
@@ -49,7 +50,15 @@ class HotkeyHudNotifier extends StateNotifier<HotkeyHudState> {
     );
   }
 
+  // Windows hosts the same tray and global shortcut in a modal palette.
+  Future<void> Function()? openPalette;
+
   Future<void> toggleHud() async {
+    final palette = openPalette;
+    if (palette != null) return palette();
+    // During sign-in the Windows shell is absent. The hotkey has already
+    // restored the window, so keep its normal size and stacking order.
+    if (Platform.isWindows) return;
     final nextState = !state.isHudVisible;
     state = state.copyWith(isHudVisible: nextState);
     await _windowManager.setHudOverlayMode(enabled: nextState);

@@ -119,41 +119,70 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                     ),
               ),
 
-              PopupMenuButton<String>(
-                tooltip: 'Menu',
-                offset: const Offset(0, 26),
-                color: OttoColors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(OttoRadii.chip),
-                  side: const BorderSide(color: OttoColors.border),
-                ),
-                onSelected: (value) {
-                  if (value == 'open') {
-                    widget.onOpenRepository?.call();
-                  } else {
-                    widget.onMenuAction?.call(value);
-                  }
-                },
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'open', child: Text('Open Repository...', style: TextStyle(fontSize: 12))),
-                  PopupMenuItem(value: 'launcher', child: Text('New Stack Session', style: TextStyle(fontSize: 12))),
-                  PopupMenuItem(value: 'stacks', child: Text('Stacked PRs', style: TextStyle(fontSize: 12))),
-                  PopupMenuItem(value: 'diffs', child: Text('Working Changes & Diffs', style: TextStyle(fontSize: 12))),
-                  PopupMenuItem(value: 'rebase', child: Text('Rebase Playground', style: TextStyle(fontSize: 12))),
-                  PopupMenuItem(value: 'agents', child: Text('AI Agents', style: TextStyle(fontSize: 12))),
-                  PopupMenuItem(value: 'settings', child: Text('Settings', style: TextStyle(fontSize: 12))),
-                ],
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Center(
-                    child: SvgPicture.asset(
-                      'assets/icons/icon_menu.svg',
-                      width: 16,
-                      height: 16,
-                    ),
-                  ),
-                ),
+              Semantics(
+                button: true,
+                label: 'Menu',
+                child: Tooltip(
+                    message: 'Menu',
+                    excludeFromSemantics: true,
+                    child: PopupMenuButton<String>(
+                      tooltip: '',
+                      offset: const Offset(0, 26),
+                      color: OttoColors.surface,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(OttoRadii.chip),
+                        side: const BorderSide(color: OttoColors.border),
+                      ),
+                      onSelected: (value) {
+                        if (value == 'open') {
+                          widget.onOpenRepository?.call();
+                        } else {
+                          widget.onMenuAction?.call(value);
+                        }
+                      },
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(
+                            value: 'open',
+                            child: Text('Open Repository...',
+                                style: TextStyle(fontSize: 12))),
+                        PopupMenuItem(
+                            value: 'launcher',
+                            child: Text('New Stack Session',
+                                style: TextStyle(fontSize: 12))),
+                        PopupMenuItem(
+                            value: 'stacks',
+                            child: Text('Stacked PRs',
+                                style: TextStyle(fontSize: 12))),
+                        PopupMenuItem(
+                            value: 'diffs',
+                            child: Text('Working Changes & Diffs',
+                                style: TextStyle(fontSize: 12))),
+                        PopupMenuItem(
+                            value: 'rebase',
+                            child: Text('Rebase Playground',
+                                style: TextStyle(fontSize: 12))),
+                        PopupMenuItem(
+                            value: 'agents',
+                            child: Text('AI Agents',
+                                style: TextStyle(fontSize: 12))),
+                        PopupMenuItem(
+                            value: 'settings',
+                            child: Text('Settings',
+                                style: TextStyle(fontSize: 12))),
+                      ],
+                      child: SizedBox(
+                        width: 24,
+                        height: 24,
+                        child: Center(
+                          child: SvgPicture.asset(
+                            'assets/icons/icon_menu.svg',
+                            excludeFromSemantics: true,
+                            width: 16,
+                            height: 16,
+                          ),
+                        ),
+                      ),
+                    )),
               ),
               const SizedBox(width: 4),
               TitleNavArrow(
@@ -248,37 +277,39 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 ),
               ),
 
-          // Custom Actions
-          if (widget.customActions != null) ...widget.customActions!,
+              // Custom Actions
+              if (widget.customActions != null) ...widget.customActions!,
 
-          // Right: Windows 11 Caption Buttons
-          if (!kIsWeb && (Platform.isWindows || Platform.isMacOS || Platform.isLinux))
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                _CaptionButton(
-                  tooltip: 'Minimize',
-                  height: widget.height,
-                  icon: const _MinimizeIcon(),
-                  onPressed: () => _wm.minimize(),
+              // Right: Windows 11 Caption Buttons
+              if (!kIsWeb &&
+                  (Platform.isWindows || Platform.isMacOS || Platform.isLinux))
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _CaptionButton(
+                      tooltip: 'Minimize',
+                      height: widget.height,
+                      icon: const _MinimizeIcon(),
+                      onPressed: () => _wm.minimize(),
+                    ),
+                    _CaptionButton(
+                      tooltip: _isMaximized ? 'Restore Down' : 'Maximize',
+                      height: widget.height,
+                      icon: _isMaximized
+                          ? const _RestoreIcon()
+                          : const _MaximizeIcon(),
+                      onPressed: () => _wm.maximizeOrRestore(),
+                    ),
+                    _CaptionButton(
+                      tooltip:
+                          _wm.closesToTray ? 'Hide in system tray' : 'Close',
+                      height: widget.height,
+                      isClose: true,
+                      icon: const _CloseIcon(),
+                      onPressed: () => _wm.close(),
+                    ),
+                  ],
                 ),
-                _CaptionButton(
-                  tooltip: _isMaximized ? 'Restore Down' : 'Maximize',
-                  height: widget.height,
-                  icon: _isMaximized
-                      ? const _RestoreIcon()
-                      : const _MaximizeIcon(),
-                  onPressed: () => _wm.maximizeOrRestore(),
-                ),
-                _CaptionButton(
-                  tooltip: 'Close',
-                  height: widget.height,
-                  isClose: true,
-                  icon: const _CloseIcon(),
-                  onPressed: () => _wm.close(),
-                ),
-              ],
-            ),
             ],
           );
         },
@@ -328,7 +359,9 @@ class _CaptionButtonState extends State<_CaptionButton> {
       if (_isPressed) {
         bg = isDark ? const Color(0x1AFFFFFF) : const Color(0x14000000);
       } else if (_isHovered) {
-        bg = isDark ? FluentMicaColors.captionHoverDark : FluentMicaColors.captionHoverLight;
+        bg = isDark
+            ? FluentMicaColors.captionHoverDark
+            : FluentMicaColors.captionHoverLight;
       } else {
         bg = Colors.transparent;
       }
@@ -340,29 +373,33 @@ class _CaptionButtonState extends State<_CaptionButton> {
             ? FluentMicaColors.textPrimaryDark
             : FluentMicaColors.textPrimaryLight);
 
-    return Tooltip(
-      message: widget.tooltip,
-      waitDuration: const Duration(milliseconds: 700),
-      child: MouseRegion(
-        cursor: SystemMouseCursors.basic,
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() {
-          _isHovered = false;
-          _isPressed = false;
-        }),
-        child: GestureDetector(
-          onTapDown: (_) => setState(() => _isPressed = true),
-          onTapUp: (_) => setState(() => _isPressed = false),
-          onTapCancel: () => setState(() => _isPressed = false),
-          onTap: widget.onPressed,
-          child: Container(
-            width: 46,
-            height: widget.height,
-            color: bg,
-            alignment: Alignment.center,
-            child: IconTheme(
-              data: IconThemeData(color: iconColor, size: 10),
-              child: widget.icon,
+    return Semantics(
+      button: true,
+      label: widget.tooltip,
+      child: Tooltip(
+        message: widget.tooltip,
+        waitDuration: const Duration(milliseconds: 700),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.basic,
+          onEnter: (_) => setState(() => _isHovered = true),
+          onExit: (_) => setState(() {
+            _isHovered = false;
+            _isPressed = false;
+          }),
+          child: GestureDetector(
+            onTapDown: (_) => setState(() => _isPressed = true),
+            onTapUp: (_) => setState(() => _isPressed = false),
+            onTapCancel: () => setState(() => _isPressed = false),
+            onTap: widget.onPressed,
+            child: Container(
+              width: 46,
+              height: widget.height,
+              color: bg,
+              alignment: Alignment.center,
+              child: IconTheme(
+                data: IconThemeData(color: iconColor, size: 10),
+                child: widget.icon,
+              ),
             ),
           ),
         ),

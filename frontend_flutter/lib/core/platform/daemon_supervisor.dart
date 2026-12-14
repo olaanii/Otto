@@ -125,7 +125,8 @@ class DaemonSupervisor {
   StreamSubscription<List<int>>? _stderrSub;
   Future<bool>? _startupInFlight;
 
-  bool get hasManagedProcess => _managedProcess != null || _inProcessDaemonActive;
+  bool get hasManagedProcess =>
+      _managedProcess != null || _inProcessDaemonActive;
   int? get managedPid => _managedProcess?.pid;
 
   bool get isDesktop =>
@@ -189,8 +190,10 @@ class DaemonSupervisor {
       return _joinPath([home, 'AppData', 'Local', 'Otto'], separator: sep);
     }
 
-    final home =
-        homeDirectory ?? env['HOME']?.trim() ?? env['USERPROFILE']?.trim() ?? '';
+    final home = homeDirectory ??
+        env['HOME']?.trim() ??
+        env['USERPROFILE']?.trim() ??
+        '';
     if (os == 'macos') {
       return _joinPath(
         [home, 'Library', 'Application Support', 'Otto'],
@@ -370,7 +373,8 @@ class DaemonSupervisor {
         if (parent.isEmpty || parent == currentDir) break;
         currentDir = parent;
         addPath(_joinPath([currentDir, libName], separator: sep));
-        addPath(_joinPath([currentDir, 'build', 'windows', libName], separator: sep));
+        addPath(_joinPath([currentDir, 'build', 'windows', libName],
+            separator: sep));
       }
     }
 
@@ -407,8 +411,7 @@ class DaemonSupervisor {
     return null;
   }
 
-  /// Probes the active daemon health endpoint (`/api/antigravity/status` with
-  /// `/api/health` fallback).
+  /// Use the lightweight endpoint first. Older daemons may only expose status.
   Future<bool> isHealthy({
     Duration timeout = const Duration(milliseconds: 500),
     String? baseUrlOverride,
@@ -416,7 +419,10 @@ class DaemonSupervisor {
     final baseUrl = baseUrlOverride ?? ApiEndpoints.baseUrl;
     final client = HttpClient()..connectionTimeout = timeout;
     try {
-      for (final path in [ApiEndpoints.antigravityStatus, ApiEndpoints.health]) {
+      for (final path in [
+        ApiEndpoints.health,
+        ApiEndpoints.antigravityStatus
+      ]) {
         try {
           final uri = Uri.parse('$baseUrl$path');
           final req = await client.getUrl(uri).timeout(timeout);
@@ -424,7 +430,14 @@ class DaemonSupervisor {
             req.headers.set('X-Otto-Nonce', ApiEndpoints.daemonNonce);
           }
           final resp = await req.close().timeout(timeout);
-          await resp.drain<void>();
+          if (path == ApiEndpoints.health && resp.statusCode == 200) {
+            final body = await utf8.decoder.bind(resp).join().timeout(timeout);
+            final data = jsonDecode(body);
+            return data is Map &&
+                data['service'] == 'otto-daemon' &&
+                data['ok'] == true;
+          }
+          await resp.drain<void>().timeout(timeout);
           if (resp.statusCode >= 200 && resp.statusCode < 300) {
             return true;
           }
@@ -433,6 +446,7 @@ class DaemonSupervisor {
           }
         } catch (e) {
           debugPrint('Daemon health probe failed for $baseUrl$path: $e');
+          return false;
         }
       }
       return false;
@@ -463,12 +477,38 @@ class DaemonSupervisor {
     return _startupInFlight!;
   }
 
+  // Windows can retain the old lockfile after an abrupt quit. Probe only
+  // live owners. When access is denied we still try HTTP before launching.
+  bool _ownerExited(int? owner) {
+    if (!Platform.isWindows || owner == null) return false;
+    final kernel = ffi.DynamicLibrary.open('kernel32.dll');
+    final open = kernel.lookupFunction<
+        ffi.IntPtr Function(ffi.Uint32, ffi.Int32, ffi.Uint32),
+        int Function(int, int, int)>('OpenProcess');
+    final close = kernel.lookupFunction<ffi.Int32 Function(ffi.IntPtr),
+        int Function(int)>('CloseHandle');
+    final error = kernel
+        .lookupFunction<ffi.Uint32 Function(), int Function()>('GetLastError');
+    const synchronize = 0x00100000;
+    const invalidParameter = 87;
+    final handle = open(synchronize, 0, owner);
+    if (handle == 0) return error() == invalidParameter;
+    try {
+      final wait = kernel.lookupFunction<
+          ffi.Uint32 Function(ffi.IntPtr, ffi.Uint32),
+          int Function(int, int)>('WaitForSingleObject');
+      return wait(handle, 0) == 0;
+    } finally {
+      close(handle);
+    }
+  }
+
   Future<bool> _ensureRunningInternal({
     required Duration startupTimeout,
     required Duration pollInterval,
   }) async {
-    await refreshEndpointsFromLockfile();
-    if (await isHealthy()) {
+    final previous = await refreshEndpointsFromLockfile();
+    if (previous != null && !_ownerExited(previous.pid) && await isHealthy()) {
       return true;
     }
 
@@ -482,16 +522,18 @@ class DaemonSupervisor {
       try {
         _daemonLib ??= ffi.DynamicLibrary.open(dllPath);
         final startFn = _daemonLib!
-            .lookupFunction<_StartOttoDaemonNative, _StartOttoDaemonDart>('StartOttoDaemon');
+            .lookupFunction<_StartOttoDaemonNative, _StartOttoDaemonDart>(
+                'StartOttoDaemon');
         _stopDaemonFfi ??= _daemonLib!
-            .lookupFunction<_StopOttoDaemonNative, _StopOttoDaemonDart>('StopOttoDaemon');
+            .lookupFunction<_StopOttoDaemonNative, _StopOttoDaemonDart>(
+                'StopOttoDaemon');
         final rc = startFn();
         if (rc == 0) {
           _inProcessDaemonActive = true;
           final deadline = DateTime.now().add(startupTimeout);
           while (DateTime.now().isBefore(deadline)) {
-            await refreshEndpointsFromLockfile();
-            if (await isHealthy(timeout: const Duration(milliseconds: 350))) {
+            final active = await refreshEndpointsFromLockfile();
+            if (active?.pid == pid && await isHealthy()) {
               return true;
             }
             await Future<void>.delayed(pollInterval);
@@ -538,8 +580,8 @@ class DaemonSupervisor {
 
       final deadline = DateTime.now().add(startupTimeout);
       while (!exitedEarly && DateTime.now().isBefore(deadline)) {
-        await refreshEndpointsFromLockfile();
-        if (await isHealthy(timeout: const Duration(milliseconds: 350))) {
+        final active = await refreshEndpointsFromLockfile();
+        if (active?.pid == process.pid && await isHealthy()) {
           return true;
         }
         await Future<void>.delayed(pollInterval);

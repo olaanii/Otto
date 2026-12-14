@@ -1,12 +1,25 @@
 import 'package:uuid/uuid.dart';
+import 'diff_hunk.dart';
 
 enum CommitStatus {
   draft,
   inReview,
   readyToPush,
   pushed,
+  pushFailed,
+  pushUnknown,
+  pushPendingPr,
   merged,
   conflicted,
+}
+
+/// Identity returned by the planning service, resolved against the input diff.
+class ProposalHunkRef {
+  final String id;
+  final String filePath;
+  const ProposalHunkRef({required this.id, required this.filePath});
+
+  Map<String, dynamic> toJson() => {'id': id, 'filePath': filePath};
 }
 
 /// Represents an individual atomic commit within an Otto stacked PR chain.
@@ -26,7 +39,16 @@ class AtomicCommitUnit {
   final String? parentCommitId;
   final bool isPushed;
   final CommitStatus status;
+  final String? pushError;
   final String? agentProfileId;
+
+  /// Null means the source did not include explicit hunk membership.
+  final List<ProposalHunkRef>? proposedHunks;
+
+  /// Full hunk content returned for a local stack commit, when available.
+  /// This is kept separate from proposal references because proposal hunk IDs
+  /// are resolved against the current uncommitted diff instead.
+  final List<DiffHunk>? includedHunks;
 
   AtomicCommitUnit({
     String? id,
@@ -44,7 +66,10 @@ class AtomicCommitUnit {
     this.parentCommitId,
     this.isPushed = false,
     this.status = CommitStatus.draft,
+    this.pushError,
     this.agentProfileId,
+    this.proposedHunks,
+    this.includedHunks,
   })  : id = id ?? const Uuid().v4(),
         timestamp = timestamp ?? DateTime.now();
 
@@ -74,7 +99,10 @@ class AtomicCommitUnit {
     String? parentCommitId,
     bool? isPushed,
     CommitStatus? status,
+    String? pushError,
     String? agentProfileId,
+    List<ProposalHunkRef>? proposedHunks,
+    List<DiffHunk>? includedHunks,
   }) {
     return AtomicCommitUnit(
       id: id ?? this.id,
@@ -92,7 +120,10 @@ class AtomicCommitUnit {
       parentCommitId: parentCommitId ?? this.parentCommitId,
       isPushed: isPushed ?? this.isPushed,
       status: status ?? this.status,
+      pushError: pushError ?? this.pushError,
       agentProfileId: agentProfileId ?? this.agentProfileId,
+      proposedHunks: proposedHunks ?? this.proposedHunks,
+      includedHunks: includedHunks ?? this.includedHunks,
     );
   }
 
@@ -116,7 +147,12 @@ class AtomicCommitUnit {
         'parentBranch': parentCommitId, // Server schema compatibility
         'isPushed': isPushed,
         'status': status.name,
+        if (pushError != null) 'pushError': pushError,
         'agentProfileId': agentProfileId,
+        if (includedHunks != null)
+          'hunks': includedHunks!.map((h) => h.toJson()).toList()
+        else if (proposedHunks != null)
+          'hunks': proposedHunks!.map((h) => h.toJson()).toList(),
       };
 
   static CommitStatus parseStatus(dynamic rawStatus) {
@@ -135,6 +171,12 @@ class AtomicCommitUnit {
         return CommitStatus.readyToPush;
       case 'pushed':
         return CommitStatus.pushed;
+      case 'push_failed':
+        return CommitStatus.pushFailed;
+      case 'push_unknown':
+        return CommitStatus.pushUnknown;
+      case 'push_pending_pr':
+        return CommitStatus.pushPendingPr;
       case 'merged':
         return CommitStatus.merged;
       case 'conflicted':
@@ -155,7 +197,8 @@ class AtomicCommitUnit {
     final status = parseStatus(json['status']);
 
     // Resilient parsing: accept 'title' or 'summary'
-    final summary = (json['summary'] ?? json['title']) as String? ?? 'Untitled Commit';
+    final summary =
+        (json['summary'] ?? json['title']) as String? ?? 'Untitled Commit';
 
     // Resilient parsing: accept 'totalAdditions' or 'additions'
     final rawAdditions = json['additions'] ?? json['totalAdditions'];
@@ -166,7 +209,8 @@ class AtomicCommitUnit {
     final deletions = (rawDeletions is num) ? rawDeletions.toInt() : 0;
 
     // Resilient parsing: accept 'parentBranch' or 'parentCommitId'
-    final parentCommitId = (json['parentCommitId'] ?? json['parentBranch']) as String?;
+    final parentCommitId =
+        (json['parentCommitId'] ?? json['parentBranch']) as String?;
 
     // Extract changed files directly or dynamically from hunks
     List<String> files = const [];
@@ -214,7 +258,29 @@ class AtomicCommitUnit {
       parentCommitId: parentCommitId,
       isPushed: isPushed,
       status: status,
+      pushError: json['pushError'] as String?,
       agentProfileId: json['agentProfileId'] as String?,
+      proposedHunks: json['hunks'] is List
+          ? (json['hunks'] as List)
+              .whereType<Map<dynamic, dynamic>>()
+              .map((h) => ProposalHunkRef(
+                    id: h['id']?.toString() ?? '',
+                    filePath: h['filePath']?.toString() ?? '',
+                  ))
+              .toList()
+          : null,
+      includedHunks: json['hunks'] is List &&
+              (json['hunks'] as List).isNotEmpty &&
+              (json['hunks'] as List).every((hunk) =>
+                  hunk is Map<dynamic, dynamic> &&
+                  (hunk['lines'] is List || hunk['diffSnippet'] is String))
+          ? (json['hunks'] as List)
+              .whereType<Map<dynamic, dynamic>>()
+              .map((hunk) => DiffHunk.fromJson(
+                    Map<String, dynamic>.from(hunk),
+                  ))
+              .toList()
+          : null,
     );
   }
 }

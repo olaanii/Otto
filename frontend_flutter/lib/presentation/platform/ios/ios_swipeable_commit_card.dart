@@ -45,7 +45,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
 
   static const double _actionButtonWidth = 76.0;
   static const double _maxRightExtent = _actionButtonWidth * 2; // Push + Stage
-  static const double _maxLeftExtent = -(_actionButtonWidth * 2); // Split + Discard
+  static const double _maxLeftExtent =
+      -(_actionButtonWidth * 2); // Split + Discard
 
   @override
   void initState() {
@@ -76,8 +77,7 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
       }
 
       // Haptic threshold pass
-      if (!_hasTriggeredHaptic &&
-          (_dragExtent.abs() >= _actionButtonWidth)) {
+      if (!_hasTriggeredHaptic && (_dragExtent.abs() >= _actionButtonWidth)) {
         HapticFeedback.mediumImpact();
         _hasTriggeredHaptic = true;
       }
@@ -217,7 +217,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                   widget.onLongPress?.call();
                 },
                 child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
                   decoration: BoxDecoration(
                     color: widget.isSelected
                         ? (isDark
@@ -230,7 +231,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                     border: Border.all(
                       color: widget.isSelected
                           ? IosColors.resolve(IosColors.systemIndigo, context)
-                          : IosColors.resolve(IosColors.separator, context).withOpacity(0.4),
+                          : IosColors.resolve(IosColors.separator, context)
+                              .withOpacity(0.4),
                       width: widget.isSelected ? 1.5 : 0.5,
                     ),
                   ),
@@ -244,12 +246,14 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                         children: [
                           _buildTypeBadge(widget.commit.type),
                           const SizedBox(width: 8),
-                          if (widget.commit.scope != null && widget.commit.scope!.isNotEmpty) ...[
+                          if (widget.commit.scope != null &&
+                              widget.commit.scope!.isNotEmpty) ...[
                             Text(
                               '(${widget.commit.scope}):',
                               style: IosTypography.footnote.copyWith(
                                 fontWeight: FontWeight.w600,
-                                color: IosColors.resolve(IosColors.secondaryLabel, context),
+                                color: IosColors.resolve(
+                                    IosColors.secondaryLabel, context),
                               ),
                             ),
                             const SizedBox(width: 4),
@@ -261,7 +265,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                               overflow: TextOverflow.ellipsis,
                               style: IosTypography.headline.copyWith(
                                 fontSize: 15,
-                                color: IosColors.resolve(IosColors.label, context),
+                                color:
+                                    IosColors.resolve(IosColors.label, context),
                               ),
                             ),
                           ),
@@ -278,7 +283,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                           Icon(
                             CupertinoIcons.arrow_branch,
                             size: 11,
-                            color: IosColors.resolve(IosColors.secondaryLabel, context),
+                            color: IosColors.resolve(
+                                IosColors.secondaryLabel, context),
                           ),
                           const SizedBox(width: 4),
                           Expanded(
@@ -287,7 +293,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                               overflow: TextOverflow.ellipsis,
                               style: IosTypography.monoCode.copyWith(
                                 fontSize: 11.5,
-                                color: IosColors.resolve(IosColors.secondaryLabel, context),
+                                color: IosColors.resolve(
+                                    IosColors.secondaryLabel, context),
                               ),
                             ),
                           ),
@@ -295,9 +302,11 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
 
                           // Changed Files Count Pill
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
-                              color: IosColors.resolve(IosColors.systemFill, context),
+                              color: IosColors.resolve(
+                                  IosColors.systemFill, context),
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Text(
@@ -308,7 +317,8 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
                                     : FontWeight.w500,
                                 color: widget.commit.exceedsFileThreshold
                                     ? IosColors.systemRed.color
-                                    : IosColors.resolve(IosColors.secondaryLabel, context),
+                                    : IosColors.resolve(
+                                        IosColors.secondaryLabel, context),
                               ),
                             ),
                           ),
@@ -316,11 +326,13 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
 
                           // LOC Count Pill with Guardrail Detection
                           Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 6, vertical: 2),
                             decoration: BoxDecoration(
                               color: widget.commit.exceedsLocThreshold
                                   ? IosColors.systemRed.color.withOpacity(0.12)
-                                  : IosColors.resolve(IosColors.systemFill, context),
+                                  : IosColors.resolve(
+                                      IosColors.systemFill, context),
                               borderRadius: BorderRadius.circular(4),
                             ),
                             child: Row(
@@ -416,12 +428,51 @@ class _IosSwipeableCommitCardState extends State<IosSwipeableCommitCard>
 
   Widget _buildPrStatusBadge(AtomicCommitUnit commit, BuildContext context) {
     final (label, color, icon) = switch (commit.status) {
-      CommitStatus.pushed => ('Pushed', IosColors.systemBlue.color, CupertinoIcons.cloud_upload_fill),
-      CommitStatus.inReview => ('Review', IosColors.systemPurple.color, CupertinoIcons.eye_fill),
-      CommitStatus.readyToPush => ('Ready', IosColors.systemGreen.color, CupertinoIcons.checkmark_circle_fill),
-      CommitStatus.merged => ('Merged', IosColors.systemMint.color, CupertinoIcons.arrow_merge),
-      CommitStatus.conflicted => ('Conflict', IosColors.systemRed.color, CupertinoIcons.exclamationmark_triangle_fill),
-      CommitStatus.draft => ('Draft', IosColors.resolve(IosColors.secondaryLabel, context), CupertinoIcons.pencil),
+      CommitStatus.pushed => (
+          'Pushed',
+          IosColors.systemBlue.color,
+          CupertinoIcons.cloud_upload_fill
+        ),
+      CommitStatus.pushFailed => (
+          'Push failed',
+          IosColors.systemRed.color,
+          CupertinoIcons.exclamationmark_triangle_fill
+        ),
+      CommitStatus.pushUnknown => (
+          'Push unknown',
+          IosColors.systemOrange.color,
+          CupertinoIcons.question_circle_fill
+        ),
+      CommitStatus.pushPendingPr => (
+          'PR pending',
+          IosColors.systemBlue.color,
+          CupertinoIcons.clock_fill
+        ),
+      CommitStatus.inReview => (
+          'Review',
+          IosColors.systemPurple.color,
+          CupertinoIcons.eye_fill
+        ),
+      CommitStatus.readyToPush => (
+          'Ready',
+          IosColors.systemGreen.color,
+          CupertinoIcons.checkmark_circle_fill
+        ),
+      CommitStatus.merged => (
+          'Merged',
+          IosColors.systemMint.color,
+          CupertinoIcons.arrow_merge
+        ),
+      CommitStatus.conflicted => (
+          'Conflict',
+          IosColors.systemRed.color,
+          CupertinoIcons.exclamationmark_triangle_fill
+        ),
+      CommitStatus.draft => (
+          'Draft',
+          IosColors.resolve(IosColors.secondaryLabel, context),
+          CupertinoIcons.pencil
+        ),
     };
 
     return Container(

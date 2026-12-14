@@ -1,5 +1,5 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import '../../domain/models/stack_dependency_graph.dart';
+import '../../domain/models/atomic_commit_unit.dart';
 import '../../domain/usecases/rebase_and_reorder_stack_usecase.dart';
 import 'workspace_provider.dart';
 
@@ -15,6 +15,17 @@ class RebaseCanvasState {
   final bool isRebasing;
   final bool isValid;
   final String? errorMessage;
+  final String baseBranch;
+  final bool isChoosingBaseBranch;
+  final String? selectedCommitId;
+  final bool isChoosingCommitAction;
+  final Map<String, String> commitActions;
+  final bool isPlanPrepared;
+  final bool isReviewingPlan;
+  final bool isPlanPreparationFailed;
+  final int visibleCommitCount;
+  final String? planUpdateTitle;
+  final String? planUpdateMessage;
 
   const RebaseCanvasState({
     this.orderedCommitIds = const [],
@@ -22,6 +33,17 @@ class RebaseCanvasState {
     this.isRebasing = false,
     this.isValid = true,
     this.errorMessage,
+    this.baseBranch = '',
+    this.isChoosingBaseBranch = false,
+    this.selectedCommitId,
+    this.isChoosingCommitAction = false,
+    this.commitActions = const {},
+    this.isPlanPrepared = false,
+    this.isReviewingPlan = false,
+    this.isPlanPreparationFailed = false,
+    this.visibleCommitCount = 3,
+    this.planUpdateTitle,
+    this.planUpdateMessage,
   });
 
   RebaseCanvasState copyWith({
@@ -30,6 +52,19 @@ class RebaseCanvasState {
     bool? isRebasing,
     bool? isValid,
     String? errorMessage,
+    String? baseBranch,
+    bool? isChoosingBaseBranch,
+    String? selectedCommitId,
+    bool clearSelectedCommitId = false,
+    bool? isChoosingCommitAction,
+    Map<String, String>? commitActions,
+    bool? isPlanPrepared,
+    bool? isReviewingPlan,
+    bool? isPlanPreparationFailed,
+    int? visibleCommitCount,
+    String? planUpdateTitle,
+    String? planUpdateMessage,
+    bool clearPlanUpdate = false,
   }) {
     return RebaseCanvasState(
       orderedCommitIds: orderedCommitIds ?? this.orderedCommitIds,
@@ -37,6 +72,23 @@ class RebaseCanvasState {
       isRebasing: isRebasing ?? this.isRebasing,
       isValid: isValid ?? this.isValid,
       errorMessage: errorMessage,
+      baseBranch: baseBranch ?? this.baseBranch,
+      isChoosingBaseBranch: isChoosingBaseBranch ?? this.isChoosingBaseBranch,
+      selectedCommitId: clearSelectedCommitId
+          ? null
+          : selectedCommitId ?? this.selectedCommitId,
+      isChoosingCommitAction:
+          isChoosingCommitAction ?? this.isChoosingCommitAction,
+      commitActions: commitActions ?? this.commitActions,
+      isPlanPrepared: isPlanPrepared ?? this.isPlanPrepared,
+      isReviewingPlan: isReviewingPlan ?? this.isReviewingPlan,
+      isPlanPreparationFailed:
+          isPlanPreparationFailed ?? this.isPlanPreparationFailed,
+      visibleCommitCount: visibleCommitCount ?? this.visibleCommitCount,
+      planUpdateTitle:
+          clearPlanUpdate ? null : planUpdateTitle ?? this.planUpdateTitle,
+      planUpdateMessage:
+          clearPlanUpdate ? null : planUpdateMessage ?? this.planUpdateMessage,
     );
   }
 }
@@ -57,7 +109,161 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
   void _syncWithWorkspace() {
     final workspace = _ref.read(workspaceProvider);
     final ids = workspace.stackGraph.commits.map((c) => c.id).toList();
-    state = state.copyWith(orderedCommitIds: ids, isDirty: false, isValid: true);
+    final branch = workspace.verifiedBranch.isNotEmpty
+        ? workspace.verifiedBranch
+        : workspace.currentBranch;
+    state = state.copyWith(
+      orderedCommitIds: ids,
+      isDirty: false,
+      isValid: true,
+      baseBranch: branch,
+      isChoosingBaseBranch: false,
+      clearSelectedCommitId: true,
+      isChoosingCommitAction: false,
+      commitActions: const {},
+      isPlanPrepared: false,
+      isReviewingPlan: false,
+      isPlanPreparationFailed: false,
+      visibleCommitCount: ids.length > 3 ? 3 : ids.length,
+      clearPlanUpdate: true,
+    );
+  }
+
+  void showNextCommitPage() {
+    if (state.visibleCommitCount >= state.orderedCommitIds.length) return;
+    state = state.copyWith(
+      visibleCommitCount: (state.visibleCommitCount + 5)
+          .clamp(0, state.orderedCommitIds.length)
+          .toInt(),
+    );
+  }
+
+  void showBaseBranchChooser() =>
+      state = state.copyWith(isChoosingBaseBranch: true, errorMessage: null);
+
+  void selectBaseBranch(String branch) {
+    state = state.copyWith(
+      baseBranch: branch,
+      isChoosingBaseBranch: false,
+      isPlanPrepared: false,
+      isReviewingPlan: false,
+      isPlanPreparationFailed: false,
+      errorMessage: null,
+    );
+  }
+
+  void highlightBaseBranch(String branch) {
+    state = state.copyWith(baseBranch: branch, errorMessage: null);
+  }
+
+  void closeBaseBranchChooser() =>
+      state = state.copyWith(isChoosingBaseBranch: false);
+
+  void selectCommit(String commitId) {
+    state = state.copyWith(
+      selectedCommitId: commitId,
+      isChoosingCommitAction: false,
+      isChoosingBaseBranch: false,
+      isPlanPrepared: false,
+      isReviewingPlan: false,
+      isPlanPreparationFailed: false,
+      errorMessage: null,
+    );
+  }
+
+  void clearSelectedCommit() => state = state.copyWith(
+        clearSelectedCommitId: true,
+        isChoosingCommitAction: false,
+      );
+
+  void showCommitActionChooser() =>
+      state = state.copyWith(isChoosingCommitAction: true);
+
+  void closeCommitActionChooser() =>
+      state = state.copyWith(isChoosingCommitAction: false);
+
+  void setCommitAction(String commitId, String action) {
+    final index = state.orderedCommitIds.indexOf(commitId);
+    if (action == 'squash' && index <= 0) {
+      state = state.copyWith(
+        isChoosingCommitAction: false,
+        errorMessage:
+            'The first commit cannot be squashed; it has no preceding commit.',
+      );
+      return;
+    }
+    final updated = Map<String, String>.from(state.commitActions);
+    if (action == 'pick') {
+      updated.remove(commitId);
+    } else {
+      updated[commitId] = action;
+    }
+    if (state.orderedCommitIds.every((id) => updated[id] == 'drop')) {
+      state = state.copyWith(
+        commitActions: updated,
+        isChoosingCommitAction: false,
+        isDirty: true,
+        isValid: false,
+        isPlanPrepared: false,
+        errorMessage: 'A rebase plan must keep at least one commit.',
+      );
+      return;
+    }
+    state = state.copyWith(
+      commitActions: updated,
+      isChoosingCommitAction: false,
+      clearSelectedCommitId: true,
+      isDirty: true,
+      isValid: true,
+      isPlanPrepared: false,
+      planUpdateTitle: 'Commit action changed',
+      planUpdateMessage:
+          '${action.toUpperCase()} selected for commit ${index + 1}',
+      errorMessage: null,
+    );
+  }
+
+  void preparePlan() {
+    if (!state.isValid || state.orderedCommitIds.isEmpty) {
+      state = state.copyWith(
+        isPlanPreparationFailed: true,
+        errorMessage:
+            state.errorMessage ?? 'Review the rebase plan before continuing.',
+      );
+      return;
+    }
+    state = state.copyWith(
+      isPlanPrepared: false,
+      isReviewingPlan: true,
+      isPlanPreparationFailed: false,
+      errorMessage: null,
+    );
+  }
+
+  void prepareTodoPlan() {
+    if (!state.isValid || state.orderedCommitIds.isEmpty) {
+      state = state.copyWith(
+        isReviewingPlan: false,
+        isPlanPreparationFailed: true,
+        errorMessage:
+            state.errorMessage ?? 'Review the rebase plan before continuing.',
+      );
+      return;
+    }
+    state = state.copyWith(
+      isReviewingPlan: false,
+      isPlanPrepared: true,
+      isPlanPreparationFailed: false,
+      errorMessage: null,
+    );
+  }
+
+  void returnToPlan() {
+    state = state.copyWith(
+      isPlanPrepared: false,
+      isReviewingPlan: false,
+      isPlanPreparationFailed: false,
+    );
   }
 
   void reorderCommit(int oldIndex, int newIndex) {
@@ -72,12 +278,63 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
 
     final workspace = _ref.read(workspaceProvider);
     final isValid = workspace.stackGraph.isValidOrder(updated);
+    if (!isValid) {
+      final indexById = <String, int>{
+        for (var index = 0; index < updated.length; index++)
+          updated[index]: index,
+      };
+      AtomicCommitUnit? offender;
+      AtomicCommitUnit? offenderParent;
+      for (final commit in workspace.stackGraph.commits) {
+        if (commit.parentCommitId == null) continue;
+        AtomicCommitUnit? parent;
+        for (final candidate in workspace.stackGraph.commits) {
+          if (candidate.id == commit.parentCommitId ||
+              candidate.branchName == commit.parentCommitId) {
+            parent = candidate;
+            break;
+          }
+        }
+        if (parent == null) continue;
+        final parentIndex = indexById[parent.id];
+        final childIndex = indexById[commit.id];
+        if (parentIndex != null &&
+            childIndex != null &&
+            parentIndex >= childIndex) {
+          offender = commit;
+          offenderParent = parent;
+          break;
+        }
+      }
+      final parentName = offenderParent?.summary ?? 'its dependency';
+      final message = offender == null
+          ? 'This slice cannot move above its dependency. No stack order was changed.'
+          : '${offender.summary} depends on $parentName. No stack order was changed.';
+      state = state.copyWith(
+        planUpdateTitle: 'Order unchanged',
+        planUpdateMessage: message,
+        errorMessage: message,
+      );
+      return;
+    }
+    final firstSquash =
+        updated.isNotEmpty && state.commitActions[updated.first] == 'squash';
+    final keepsACommit = updated.any((id) => state.commitActions[id] != 'drop');
+    final validPlan = isValid && !firstSquash && keepsACommit;
 
     state = state.copyWith(
       orderedCommitIds: updated,
       isDirty: true,
-      isValid: isValid,
-      errorMessage: isValid ? null : 'Reorder violation: Parent commit cannot follow its child.',
+      isValid: validPlan,
+      planUpdateTitle: 'Commit order changed',
+      planUpdateMessage: newIndex < oldIndex
+          ? 'Moved commit ${oldIndex + 1} above commit ${newIndex + 1}'
+          : 'Moved commit ${oldIndex + 1} below commit ${newIndex + 1}',
+      errorMessage: firstSquash
+          ? 'The first commit cannot be squashed; it has no preceding commit.'
+          : keepsACommit
+              ? null
+              : 'A rebase plan must keep at least one commit.',
     );
   }
 
@@ -93,7 +350,14 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       );
 
       await _ref.read(workspaceProvider.notifier).refreshWorkspace();
-      state = state.copyWith(isRebasing: false, isDirty: false);
+      state = state.copyWith(
+        isRebasing: false,
+        isDirty: false,
+        isPlanPrepared: false,
+        planUpdateTitle: 'Local rebase result refreshed',
+        planUpdateMessage:
+            'Local Git updated the branch. Refresh the stack and rerun affected checks.',
+      );
       return true;
     } catch (e) {
       state = state.copyWith(isRebasing: false, errorMessage: e.toString());

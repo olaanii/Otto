@@ -8,19 +8,18 @@ import 'package:tray_manager/tray_manager.dart' as tray;
 typedef TrayActionCallback = FutureOr<void> Function();
 
 /// Desktop system tray service built on `tray_manager`.
-/// Exposes `Open Otto`, `Toggle HUD`, `Restart Daemon`, and `Quit` actions
-/// and degrades cleanly in headless tests or when tray assets are absent.
+/// The Windows shell uses a command palette in place of the floating HUD.
 class TrayService {
   TrayService._();
 
   static final TrayService instance = TrayService._();
 
-  static const List<String> menuItemLabels = [
+  static final List<String> menuItemLabels = List.unmodifiable([
     'Open Otto',
-    'Toggle HUD',
+    Platform.isWindows ? 'Open command palette' : 'Toggle HUD',
     'Restart Daemon',
     'Quit',
-  ];
+  ]);
 
   tray.TrayIcon? _trayIcon;
   tray.Menu? _menu;
@@ -88,7 +87,8 @@ class TrayService {
 
       final iconImage = _loadTrayIcon();
       if (iconImage == null) {
-        debugPrint('TrayService: tray icon asset not found; skipping tray setup.');
+        debugPrint(
+            'TrayService: tray icon asset not found; skipping tray setup.');
         return;
       }
 
@@ -105,12 +105,12 @@ class TrayService {
         return;
       }
 
-      _addMenuItem(menu, 'Open Otto', () => _onOpenOtto?.call());
-      _addMenuItem(menu, 'Toggle HUD', () => _onToggleHud?.call());
+      _addMenuItem(menu, menuItemLabels[0], () => _onOpenOtto?.call());
+      _addMenuItem(menu, menuItemLabels[1], () => _onToggleHud?.call());
       menu.addSeparator();
-      _addMenuItem(menu, 'Restart Daemon', () => _onRestartDaemon?.call());
+      _addMenuItem(menu, menuItemLabels[2], () => _onRestartDaemon?.call());
       menu.addSeparator();
-      _addMenuItem(menu, 'Quit', () => _onQuit?.call());
+      _addMenuItem(menu, menuItemLabels[3], () => _onQuit?.call());
 
       trayIcon.icon = iconImage;
       trayIcon.setTooltip('Otto — Atomic PR & Git Stacking');
@@ -154,13 +154,10 @@ class TrayService {
     menu.addItem(item);
   }
 
-  void _invokeCallback(TrayActionCallback? callback) {
+  Future<void> _invokeCallback(TrayActionCallback? callback) async {
     if (callback == null) return;
     try {
-      final result = callback();
-      if (result is Future<void>) {
-        unawaited(result);
-      }
+      await callback();
     } catch (e) {
       debugPrint('TrayService action failed: $e');
     }

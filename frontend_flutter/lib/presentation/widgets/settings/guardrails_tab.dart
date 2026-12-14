@@ -7,6 +7,9 @@ class GuardrailsTab extends StatelessWidget {
   final int maxFiles;
   final bool enforceConventional;
   final bool isDark;
+  final bool isSaving;
+  final bool isSaved;
+  final String? saveError;
   final ValueChanged<double> onMaxLocChanged;
   final ValueChanged<int> onMaxFilesChanged;
   final ValueChanged<bool> onEnforceConventionalChanged;
@@ -18,6 +21,9 @@ class GuardrailsTab extends StatelessWidget {
     required this.maxFiles,
     required this.enforceConventional,
     required this.isDark,
+    this.isSaving = false,
+    this.isSaved = false,
+    this.saveError,
     required this.onMaxLocChanged,
     required this.onMaxFilesChanged,
     required this.onEnforceConventionalChanged,
@@ -175,11 +181,72 @@ class GuardrailsTab extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 16),
+          if (saveError != null) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.errorBg,
+                border: Border.all(color: palette.errorBorder),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.error_outline, color: palette.errorText, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Guardrails were not saved',
+                            style: TextStyle(
+                                color: palette.textPrimary,
+                                fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 4),
+                        Text(saveError!,
+                            style: TextStyle(color: palette.textSecondary)),
+                      ],
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: isSaving ? null : onSave,
+                    child: Text(isSaving ? 'Saving…' : 'Retry'),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+          if (isSaved) ...[
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: palette.successBg,
+                border: Border.all(color: palette.successBorder),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Row(
+                children: [
+                  Icon(Icons.check_circle_outline,
+                      color: palette.successText, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                        'Guardrails saved · limits apply to future commits.',
+                        style: TextStyle(color: palette.textPrimary)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
           Align(
             alignment: Alignment.centerRight,
             child: SettingsPrimaryButton(
-              label: 'Save guardrail settings',
-              onPressed: onSave,
+              label: isSaving ? 'Saving…' : 'Save guardrail settings',
+              onPressed: isSaving ? null : onSave,
               palette: palette,
             ),
           ),

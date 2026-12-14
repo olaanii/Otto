@@ -48,13 +48,18 @@ class _InMemorySecureStorage implements SecureStorageService {
 
 class _FakeGitRepository implements IGitRepository {
   final List<List<String>> recordedRebaseOrders = [];
+  final List<String> recordedBranchSwitches = [];
   StackDependencyGraph currentGraph;
 
   _FakeGitRepository(this.currentGraph);
 
   @override
-  Future<({List<FileDiff> uncommittedDiffs, StackDependencyGraph stackGraph, String currentBranch})>
-      fetchWorkspaceState() async {
+  Future<
+      ({
+        List<FileDiff> uncommittedDiffs,
+        StackDependencyGraph stackGraph,
+        String currentBranch
+      })> fetchWorkspaceState() async {
     return (
       uncommittedDiffs: const <FileDiff>[],
       stackGraph: currentGraph,
@@ -64,6 +69,11 @@ class _FakeGitRepository implements IGitRepository {
 
   @override
   Future<String> getRawDiff() async => '';
+
+  @override
+  Future<void> switchWorkspaceBranch(String branch) async {
+    recordedBranchSwitches.add(branch);
+  }
 
   @override
   Future<AtomicCommitUnit> createAtomicCommit({
@@ -80,12 +90,14 @@ class _FakeGitRepository implements IGitRepository {
   Future<List<AtomicCommitUnit>> splitCommit({
     required String commitId,
     required List<List<DiffHunk>> partitionedHunks,
+    required String newSliceTitle,
   }) {
     throw UnimplementedError();
   }
 
   @override
-  Future<StackDependencyGraph> rebaseAndReorderStack(List<String> orderedCommitIds) async {
+  Future<StackDependencyGraph> rebaseAndReorderStack(
+      List<String> orderedCommitIds) async {
     recordedRebaseOrders.add(List<String>.from(orderedCommitIds));
     final byId = {for (final c in currentGraph.commits) c.id: c};
     currentGraph = StackDependencyGraph(
@@ -107,14 +119,31 @@ class _FakeGitRepository implements IGitRepository {
   Stream<SseEvent> watchGitEvents() => const Stream.empty();
 }
 
-class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState> implements WorkspaceNotifier {
+class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
+    implements WorkspaceNotifier {
   _FakeWorkspaceNotifier(super.state);
+
+  void openProject(String path) {
+    final parts = path
+        .split(RegExp(r'[\\/]'))
+        .where((part) => part.isNotEmpty)
+        .toList(growable: false);
+    state = state.copyWith(
+      repositoryPath: path,
+      repositoryName: parts.isEmpty ? path : parts.last,
+      currentBranch: 'main',
+      verifiedBranch: 'main',
+      localBranches: const ['main'],
+      clearSelectedCommitId: true,
+    );
+  }
 
   @override
   Future<void> refreshWorkspace() async {}
 
   @override
-  void selectCommit(String? commitId) => state = state.copyWith(selectedCommitId: commitId);
+  void selectCommit(String? commitId) =>
+      state = state.copyWith(selectedCommitId: commitId);
 
   @override
   void updateGuardrailPolicy(GuardrailPolicy policy) =>
@@ -134,18 +163,34 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState> implements Wo
   Future<bool> pushStack() async => true;
 }
 
-class _FakeAuthNotifier extends StateNotifier<AuthState> implements AuthNotifier {
+class _FakeAuthNotifier extends StateNotifier<AuthState>
+    implements AuthNotifier {
   _FakeAuthNotifier([AuthState? initial])
       : super(initial ?? const AuthState(status: AuthStatus.unauthenticated));
+
+  @override
+  void setSignInProvider(String? provider) {
+    final normalized = provider?.trim().toLowerCase();
+    state = state.copyWith(
+      signInProvider:
+          normalized == 'github' || normalized == 'google' ? normalized : null,
+      clearSignInProvider: normalized != 'github' && normalized != 'google',
+    );
+  }
 
   @override
   Future<void> checkActiveSession({bool silent = false}) async {}
 
   @override
+  Future<void> checkInteractiveSession(
+      {required bool Function() shouldApply}) async {}
+
+  @override
   Future<bool> signInWithTicket(String ticket) async => true;
 
   @override
-  Future<void> signOut() async => state = const AuthState(status: AuthStatus.unauthenticated);
+  Future<void> signOut() async =>
+      state = const AuthState(status: AuthStatus.unauthenticated);
 }
 
 class _FakeLlmSelectorNotifier extends StateNotifier<LlmSelectorState>
@@ -161,7 +206,9 @@ class _FakeLlmSelectorNotifier extends StateNotifier<LlmSelectorState>
       state = state.copyWith(selectedProvider: provider);
 
   @override
-  Future<List<AtomicCommitUnit>> refineUncommittedDiffs({String? instructions}) async => [];
+  Future<List<AtomicCommitUnit>> refineUncommittedDiffs(
+          {String? instructions, String? baseBranch}) async =>
+      [];
 
   @override
   Future<({String description, String? scope, String summary, String type})>
@@ -217,7 +264,12 @@ ApiClient _buildMockApiClient({
               requestOptions: options,
               statusCode: 200,
               data: syncStatusResponse ??
-                  {'connected': false, 'owner': '', 'repo': '', 'lastSyncedAt': ''},
+                  {
+                    'connected': false,
+                    'owner': '',
+                    'repo': '',
+                    'lastSyncedAt': ''
+                  },
             ),
           );
         }
@@ -237,15 +289,20 @@ ApiClient _buildMockApiClient({
 void main() {
   group('URL & Pull Request Helpers', () {
     test('isSafeExternalHttpUrl permits only http and https schemes', () {
-      expect(isSafeExternalHttpUrl('https://github.com/org/repo/pull/12'), isTrue);
-      expect(isSafeExternalHttpUrl('http://localhost:3000/agents/authorize'), isTrue);
+      expect(
+          isSafeExternalHttpUrl('https://github.com/org/repo/pull/12'), isTrue);
+      expect(isSafeExternalHttpUrl('http://localhost:3000/agents/authorize'),
+          isTrue);
       expect(isSafeExternalHttpUrl('javascript:alert(1)'), isFalse);
-      expect(isSafeExternalHttpUrl('file:///C:/Windows/System32/calc.exe'), isFalse);
+      expect(isSafeExternalHttpUrl('file:///C:/Windows/System32/calc.exe'),
+          isFalse);
       expect(isSafeExternalHttpUrl('cmd://foo'), isFalse);
       expect(isSafeExternalHttpUrl(''), isFalse);
     });
 
-    test('resolvePullRequestUrl constructs real PR or repo URL without /pulls fallback', () {
+    test(
+        'resolvePullRequestUrl constructs real PR or repo URL without /pulls fallback',
+        () {
       expect(
         resolvePullRequestUrl(
           prUrl: 'https://github.com/acme/otto/pull/99',
@@ -268,10 +325,54 @@ void main() {
         'https://github.com',
       );
     });
+
+    test('sync metadata clears a previous repository when no remote exists',
+        () {
+      final previous = parseGitHubSyncMetadata({
+        'owner': 'acme',
+        'repo': 'portfolio',
+        'lastSyncedAt': '2026-12-12T12:00:00Z',
+      });
+      final current = parseGitHubSyncMetadata({
+        'owner': '',
+        'repo': '',
+        'lastSyncedAt': '',
+      });
+
+      expect(previous.owner, 'acme');
+      expect(previous.repo, 'portfolio');
+      expect(current.owner, isNull);
+      expect(current.repo, isNull);
+      expect(current.lastSyncedAt, isNull);
+    });
+
+    test('workspace check snapshots are scoped to the selected project', () {
+      final first = WorkspaceState(
+        repositoryPath: r'C:\projects\first',
+        currentBranch: 'main',
+      );
+      final second = WorkspaceState(
+        repositoryPath: r'C:\projects\second',
+        currentBranch: 'main',
+      );
+
+      expect(
+          workspaceCheckSnapshot(first), isNot(workspaceCheckSnapshot(second)));
+    });
+
+    test('workspace state can clear a prior project commit selection', () {
+      final selected = WorkspaceState(selectedCommitId: 'old-project-commit');
+
+      expect(
+        selected.copyWith(clearSelectedCommitId: true).selectedCommitId,
+        isNull,
+      );
+    });
   });
 
   group('AntigravityIdentityTab', () {
-    testWidgets('renders clean unauthenticated state with no personal identity', (tester) async {
+    testWidgets('renders clean unauthenticated state with no personal identity',
+        (tester) async {
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -294,7 +395,8 @@ void main() {
       expect(find.textContaining('Olani Shambel'), findsNothing);
     });
 
-    testWidgets('renders authenticated user details from session', (tester) async {
+    testWidgets('renders authenticated user details from session',
+        (tester) async {
       final session = ClerkUserSession(
         userId: 'usr_1',
         email: 'ada@otto.dev',
@@ -327,7 +429,49 @@ void main() {
   });
 
   group('WindowsShellScreen Rebase ReorderableListView', () {
-    testWidgets('drag reorder updates rebaseCanvasProvider and Apply rebase submits reordered IDs',
+    test('rejects dependency-breaking order without changing the stack', () {
+      final parent = AtomicCommitUnit(
+        id: 'parent',
+        summary: 'Tokenizer implementation',
+        branchName: 'impl',
+      );
+      final child = AtomicCommitUnit(
+        id: 'tests',
+        summary: 'Tokenizer tests',
+        branchName: 'tests',
+        parentCommitId: 'parent',
+      );
+      final graph = StackDependencyGraph(commits: [parent, child]);
+      final fakeGitRepo = _FakeGitRepository(graph);
+      final container = ProviderContainer(
+        overrides: [
+          gitRepositoryProvider.overrideWithValue(fakeGitRepo),
+          rebaseAndReorderStackUseCaseProvider.overrideWithValue(
+            RebaseAndReorderStackUseCase(fakeGitRepo),
+          ),
+          workspaceProvider.overrideWith(
+            (ref) => _FakeWorkspaceNotifier(
+              WorkspaceState(stackGraph: graph),
+            ),
+          ),
+        ],
+      );
+      addTearDown(container.dispose);
+
+      expect(container.read(rebaseCanvasProvider).orderedCommitIds,
+          ['parent', 'tests']);
+      container.read(rebaseCanvasProvider.notifier).reorderCommit(1, 0);
+
+      final state = container.read(rebaseCanvasProvider);
+      expect(state.orderedCommitIds, ['parent', 'tests']);
+      expect(state.isDirty, isFalse);
+      expect(
+          state.errorMessage, contains('depends on Tokenizer implementation'));
+      expect(state.errorMessage, contains('No stack order was changed'));
+      expect(fakeGitRepo.recordedRebaseOrders, isEmpty);
+    });
+
+    testWidgets('drag reorder prepares a review plan without running Git',
         (tester) async {
       tester.view.physicalSize = const Size(1600, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -386,7 +530,8 @@ void main() {
           container: container,
           child: MaterialApp(
             debugShowCheckedModeBanner: false,
-            theme: ThemeData.dark(useMaterial3: true),
+            theme: ThemeData.dark(useMaterial3: true)
+                .copyWith(splashFactory: NoSplash.splashFactory),
             home: const Scaffold(body: WindowsShellScreen()),
           ),
         ),
@@ -400,10 +545,12 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.byType(ReorderableListView), findsOneWidget);
-      expect(container.read(rebaseCanvasProvider).orderedCommitIds, ['c1', 'c2', 'c3']);
+      expect(container.read(rebaseCanvasProvider).orderedCommitIds,
+          ['c1', 'c2', 'c3']);
 
       // Drag first commit row down past the second commit row
-      final firstRowText = find.textContaining('c1  First independent commit');
+      final firstRowText =
+          find.textContaining('#1  feat: First independent commit');
       expect(firstRowText, findsOneWidget);
       await tester.timedDrag(
         firstRowText,
@@ -412,22 +559,215 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(container.read(rebaseCanvasProvider).orderedCommitIds, ['c2', 'c1', 'c3']);
+      expect(container.read(rebaseCanvasProvider).orderedCommitIds,
+          ['c2', 'c1', 'c3']);
       expect(container.read(rebaseCanvasProvider).isDirty, isTrue);
 
-      // Submit Apply rebase and verify reordered commit IDs are passed to repository
-      await tester.tap(find.text('Apply rebase'));
+      // Review the todo order before preparing it; Git remains external.
+      await tester.tap(find.text('Preview rebase'));
       await tester.pumpAndSettle();
 
-      expect(fakeGitRepo.recordedRebaseOrders, [
-        ['c2', 'c1', 'c3'],
-      ]);
+      expect(find.text('Review the proposed rebase order'), findsOneWidget);
+      expect(find.text('Prepare todo plan'), findsOneWidget);
+      expect(find.text('Apply rebase'), findsNothing);
+      await tester.tap(find.text('Prepare todo plan'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Rebase plan'), findsOneWidget);
+      expect(find.text('Review the order'), findsOneWidget);
+      expect(fakeGitRepo.recordedRebaseOrders, isEmpty);
       expect(tester.takeException(), isNull);
     });
   });
 
+  group('WindowsShellScreen repository-scoped agent drafts', () {
+    testWidgets(
+        'restores text and caret per project and clears only sent draft',
+        (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final gitRepository =
+          _FakeGitRepository(StackDependencyGraph(commits: const []));
+      final workspace = _FakeWorkspaceNotifier(WorkspaceState(
+        repositoryPath: r'C:\projects\alpha',
+        repositoryName: 'alpha',
+        currentBranch: 'main',
+        verifiedBranch: 'main',
+        localBranches: const ['main'],
+      ));
+      final apiClient = _buildMockApiClient(
+        llmProvidersResponse: {
+          'ok': true,
+          'providers': <Map<String, dynamic>>[],
+          'localClis': <Map<String, dynamic>>[],
+        },
+      );
+      final container = ProviderContainer(overrides: [
+        apiClientProvider.overrideWithValue(apiClient),
+        gitRepositoryProvider.overrideWithValue(gitRepository),
+        rebaseAndReorderStackUseCaseProvider.overrideWithValue(
+          RebaseAndReorderStackUseCase(gitRepository),
+        ),
+        workspaceProvider.overrideWith((ref) => workspace),
+        authStateProvider.overrideWith((ref) => _FakeAuthNotifier()),
+        llmSelectorProvider.overrideWith((ref) => _FakeLlmSelectorNotifier()),
+      ]);
+      addTearDown(container.dispose);
+
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData.dark(useMaterial3: true)
+              .copyWith(splashFactory: NoSplash.splashFactory),
+          home: const Scaffold(body: WindowsShellScreen()),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Agent sessions'));
+      await tester.pumpAndSettle();
+      final composer = find.byType(TextField);
+      await tester.enterText(composer, 'alpha question');
+      final alphaController = tester.widget<TextField>(composer).controller!;
+      alphaController.selection = const TextSelection.collapsed(offset: 5);
+      await tester.pump();
+
+      await tester.tap(find.text('Checks').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Checks'), findsWidgets);
+      await tester.tap(find.text('Agent sessions'));
+      await tester.pumpAndSettle();
+      expect(
+          tester.widget<TextField>(composer).controller!.value,
+          const TextEditingValue(
+            text: 'alpha question',
+            selection: TextSelection.collapsed(offset: 5),
+          ));
+
+      workspace.openProject(r'C:\projects\beta');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
+      await tester.enterText(composer, 'beta question');
+
+      workspace.openProject(r'C:\projects\alpha');
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(composer).controller!.text,
+          'alpha question');
+
+      workspace.openProject(r'C:\projects\beta');
+      await tester.pumpAndSettle();
+      expect(
+          tester.widget<TextField>(composer).controller!.text, 'beta question');
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('WindowsShellScreen workspace branch switching', () {
+    Future<ProviderContainer> pumpShell(
+      WidgetTester tester, {
+      required _FakeWorkspaceNotifier workspace,
+      required _FakeGitRepository gitRepository,
+    }) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final apiClient = _buildMockApiClient(
+        llmProvidersResponse: {
+          'ok': true,
+          'providers': <Map<String, dynamic>>[],
+          'localClis': <Map<String, dynamic>>[],
+        },
+      );
+      final container = ProviderContainer(overrides: [
+        apiClientProvider.overrideWithValue(apiClient),
+        gitRepositoryProvider.overrideWithValue(gitRepository),
+        rebaseAndReorderStackUseCaseProvider.overrideWithValue(
+          RebaseAndReorderStackUseCase(gitRepository),
+        ),
+        workspaceProvider.overrideWith((ref) => workspace),
+        authStateProvider.overrideWith((ref) => _FakeAuthNotifier()),
+        llmSelectorProvider.overrideWith((ref) => _FakeLlmSelectorNotifier()),
+      ]);
+      addTearDown(container.dispose);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData.dark(useMaterial3: true)
+              .copyWith(splashFactory: NoSplash.splashFactory),
+          home: const Scaffold(body: WindowsShellScreen()),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      return container;
+    }
+
+    testWidgets('switches a clean workspace and shows the Figma outcome',
+        (tester) async {
+      final graph = StackDependencyGraph(commits: const []);
+      final gitRepository = _FakeGitRepository(graph);
+      final workspace = _FakeWorkspaceNotifier(WorkspaceState(
+        repositoryPath: r'C:\otto',
+        repositoryName: 'Otto',
+        currentBranch: 'main',
+        verifiedBranch: 'main',
+        localBranches: const ['main', 'develop'],
+      ));
+      await pumpShell(tester,
+          workspace: workspace, gitRepository: gitRepository);
+
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Switch branch…'));
+      await tester.pumpAndSettle();
+      expect(find.text('Switch branch'), findsNWidgets(2));
+      await tester.tap(find.byType(DropdownButtonFormField<String>));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('develop').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Switch branch').last);
+      await tester.pumpAndSettle();
+
+      expect(gitRepository.recordedBranchSwitches, ['develop']);
+      expect(find.text('Branch switched'), findsOneWidget);
+      expect(find.text('Otto · develop'), findsOneWidget);
+      expect(find.text('View working changes'), findsOneWidget);
+      await tester.tap(find.text('View working changes'));
+      await tester.pumpAndSettle();
+      expect(find.text('No uncommitted changes'), findsOneWidget);
+      expect(find.text('Refresh working tree'), findsOneWidget);
+    });
+
+    testWidgets('missing repository shows the invalid repository Figma outcome',
+        (tester) async {
+      final gitRepository =
+          _FakeGitRepository(StackDependencyGraph(commits: const []));
+      final workspace = _FakeWorkspaceNotifier(WorkspaceState());
+      await pumpShell(tester,
+          workspace: workspace, gitRepository: gitRepository);
+
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Switch branch…'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Not a Git repository'), findsOneWidget);
+      expect(find.text('Invalid folder'), findsOneWidget);
+      expect(find.text('Choose a repository first'), findsOneWidget);
+      expect(find.text('Choose folder'), findsOneWidget);
+      expect(gitRepository.recordedBranchSwitches, isEmpty);
+    });
+  });
+
   group('SettingsDialog CLI Detection Cards', () {
-    testWidgets('reflects mocked /api/llm/providers installed: false accurately', (tester) async {
+    testWidgets(
+        'reflects mocked /api/llm/providers installed: false accurately',
+        (tester) async {
       tester.view.physicalSize = const Size(1600, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -473,12 +813,15 @@ void main() {
         ProviderScope(
           overrides: [
             apiClientProvider.overrideWithValue(mockClient),
-            workspaceProvider.overrideWith((ref) => _FakeWorkspaceNotifier(WorkspaceState())),
+            workspaceProvider.overrideWith(
+                (ref) => _FakeWorkspaceNotifier(WorkspaceState())),
             authStateProvider.overrideWith((ref) => _FakeAuthNotifier()),
-            llmSelectorProvider.overrideWith((ref) => _FakeLlmSelectorNotifier()),
+            llmSelectorProvider
+                .overrideWith((ref) => _FakeLlmSelectorNotifier()),
           ],
           child: MaterialApp(
-            theme: ThemeData.dark(useMaterial3: true),
+            theme: ThemeData.dark(useMaterial3: true)
+                .copyWith(splashFactory: NoSplash.splashFactory),
             home: const Scaffold(body: SettingsDialog()),
           ),
         ),
@@ -494,7 +837,8 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('renders installed binaryPath and version when localCli is installed',
+    testWidgets(
+        'renders installed binaryPath and version when localCli is installed',
         (tester) async {
       tester.view.physicalSize = const Size(1600, 900);
       tester.view.devicePixelRatio = 1.0;
@@ -538,12 +882,15 @@ void main() {
         ProviderScope(
           overrides: [
             apiClientProvider.overrideWithValue(mockClient),
-            workspaceProvider.overrideWith((ref) => _FakeWorkspaceNotifier(WorkspaceState())),
+            workspaceProvider.overrideWith(
+                (ref) => _FakeWorkspaceNotifier(WorkspaceState())),
             authStateProvider.overrideWith((ref) => _FakeAuthNotifier()),
-            llmSelectorProvider.overrideWith((ref) => _FakeLlmSelectorNotifier()),
+            llmSelectorProvider
+                .overrideWith((ref) => _FakeLlmSelectorNotifier()),
           ],
           child: MaterialApp(
-            theme: ThemeData.dark(useMaterial3: true),
+            theme: ThemeData.dark(useMaterial3: true)
+                .copyWith(splashFactory: NoSplash.splashFactory),
             home: const Scaffold(body: SettingsDialog()),
           ),
         ),

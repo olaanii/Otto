@@ -42,6 +42,24 @@ class PrStatusBadge extends StatelessWidget {
           isDark ? AppColors.emerald400 : AppColors.emerald600,
           Icons.cloud_done,
         ),
+      CommitStatus.pushFailed => (
+          'Push failed',
+          isDark ? const Color(0x33EF4444) : const Color(0xFFFEE2E2),
+          isDark ? AppColors.rose400 : AppColors.rose600,
+          Icons.cloud_off,
+        ),
+      CommitStatus.pushUnknown => (
+          'Push unknown',
+          isDark ? const Color(0x33F59E0B) : const Color(0xFFFEF3C7),
+          AppColors.amber500,
+          Icons.help_outline,
+        ),
+      CommitStatus.pushPendingPr => (
+          'PR pending',
+          isDark ? const Color(0x336366F1) : AppColors.indigo50,
+          isDark ? AppColors.indigo400 : AppColors.indigo600,
+          Icons.pending_actions,
+        ),
       CommitStatus.merged => (
           prNumber != null ? 'PR #$prNumber Merged' : 'Merged',
           isDark ? const Color(0x338B5CF6) : const Color(0xFFEDE9FE),

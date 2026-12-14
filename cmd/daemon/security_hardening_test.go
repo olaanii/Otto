@@ -272,6 +272,7 @@ func TestSecurityStateTokenExclusionAndVaultPersistence(t *testing.T) {
 func TestSecurityClerkSecretKeyUnconfiguredAndNoGlobalUserLookup(t *testing.T) {
 	t.Setenv("CLERK_SECRET_KEY", "")
 	t.Setenv("CLERK_OAUTH_AUTHORIZE_URL", "https://clerk.example.test/oauth/authorize")
+	t.Setenv("CLERK_OAUTH_CLIENT_ID", "client_test")
 
 	server, mux := setupTestServer(t)
 

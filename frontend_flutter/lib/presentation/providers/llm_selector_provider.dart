@@ -67,7 +67,8 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
     required Ref ref,
   })  : _llmRepository = llmRepository,
         _ref = ref,
-        super(LlmSelectorState(providers: LlmProviderConfig.standardProviders)) {
+        super(
+            LlmSelectorState(providers: LlmProviderConfig.standardProviders)) {
     loadProviders();
   }
 
@@ -76,7 +77,8 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
       final list = await _llmRepository.getProviders();
       if (list.isEmpty) return;
 
-      final matchedAgent = _ref.read(authStateProvider).session?.primaryMatchedAgent;
+      final matchedAgent =
+          _ref.read(authStateProvider).session?.primaryMatchedAgent;
       LlmProviderConfig? matchedProv;
       if (matchedAgent != null) {
         for (final p in list) {
@@ -103,11 +105,13 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
 
   Future<List<AtomicCommitUnit>> refineUncommittedDiffs({
     String? instructions,
+    String? baseBranch,
   }) async {
     state = state.copyWith(
       isRefining: true,
       errorMessage: null,
-      activeStreamingText: 'Analyzing working tree with ${state.selectedProvider.name}...',
+      activeStreamingText:
+          'Analyzing working tree with ${state.selectedProvider.name}...',
     );
 
     try {
@@ -119,12 +123,14 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
         diffs: diffs,
         provider: state.selectedProvider,
         promptInstructions: instructions,
+        baseBranch: baseBranch,
       );
 
       state = state.copyWith(
         isRefining: false,
         suggestedCommits: suggestions,
-        activeStreamingText: 'Refinement completed. ${suggestions.length} atomic commits proposed.',
+        activeStreamingText:
+            'Refinement completed. ${suggestions.length} atomic commits proposed.',
       );
       await _ref.read(workspaceProvider.notifier).refreshWorkspace();
       return suggestions;

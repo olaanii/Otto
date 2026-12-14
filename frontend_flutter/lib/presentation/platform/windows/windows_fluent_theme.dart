@@ -27,6 +27,17 @@ class OttoColors {
   static const Color statusYellow = Color(0xFFFCE100);
   static const Color dangerRed = Color(0xFFFF8A80);
 
+  // Applied desktop foundation roles. Some older screens retain their
+  // original palette above until they are migrated to these roles.
+  static const Color foundationDivider = Color(0xFF363636);
+  static const Color foundationControlBorder = Color(0xFF454545);
+  static const Color foundationText = Color(0xFFF3F3F3);
+  static const Color foundationSecondaryText = Color(0xFFB8B8B8);
+  static const Color foundationMutedText = Color(0xFF9A9A9A);
+  static const Color textOnAccent = Color(0xFF17232A);
+  static const Color foundationDiffAdded = Color(0xFF263A2C);
+  static const Color foundationDiffRemoved = Color(0xFF422B2C);
+
   static const Color diffAddedBg = Color(0xFF1E3A29);
   static const Color diffDeletedBg = Color(0xFF3D2226);
 
@@ -53,6 +64,25 @@ class OttoRadii {
   static const double buttonMd = 8.0;
   static const double composer = 12.0;
   static const double popover = 12.0;
+
+  static const double compact = 4.0;
+  static const double button = 6.0;
+  static const double row = 7.0;
+  static const double field = 8.0;
+  static const double panel = 10.0;
+  static const double overlay = 12.0;
+}
+
+/// Dimensions shared by the desktop foundation components.
+class OttoDimensions {
+  const OttoDimensions._();
+
+  static const double titleBar = 32;
+  static const double button = 36;
+  static const double field = 42;
+  static const double listRow = 58;
+  static const double sidebar = 285;
+  static const List<double> spacing = [4, 8, 12, 16, 24, 32];
 }
 
 class OttoTypography {
@@ -70,6 +100,25 @@ class OttoTypography {
     'Consolas',
     'monospace',
   ];
+
+  static TextStyle get title => inter(size: 24, weight: FontWeight.w600,
+      color: OttoColors.foundationText, height: 32 / 24, letterSpacing: -0.6);
+  static TextStyle get heading => inter(size: 20, weight: FontWeight.w600,
+      color: OttoColors.foundationText, height: 28 / 20, letterSpacing: -0.4);
+  static TextStyle get subheading => inter(size: 16, weight: FontWeight.w600,
+      color: OttoColors.foundationText, height: 22 / 16, letterSpacing: -0.15);
+  static TextStyle get bodyStrong => inter(size: 13, weight: FontWeight.w600,
+      color: OttoColors.foundationText, height: 19 / 13);
+  static TextStyle get body => inter(size: 13, color: OttoColors.foundationText,
+      height: 19 / 13);
+  static TextStyle get control => inter(size: 12, weight: FontWeight.w600,
+      color: OttoColors.foundationText, height: 16 / 12);
+  static TextStyle get metadata => inter(size: 12, color: OttoColors.foundationText,
+      height: 17 / 12);
+  static TextStyle get caption => inter(size: 11, color: OttoColors.foundationText,
+      height: 16 / 11);
+  static TextStyle get code => mono(size: 12, weight: FontWeight.w400,
+      color: OttoColors.foundationText, height: 17 / 12);
 
   static TextStyle inter({
     double size = 13,
@@ -245,8 +294,8 @@ class FluentMicaColors {
 class FluentTypography {
   const FluentTypography._();
 
-  static const String fontFamily = 'Segoe UI Variable, Segoe UI, -apple-system, BlinkMacSystemFont, sans-serif';
-  static const String monoFamily = 'Cascadia Code, Consolas, JetBrains Mono, monospace';
+  static const String fontFamily = 'Inter';
+  static const String monoFamily = 'JetBrains Mono';
 
   static TextStyle get caption => const TextStyle(
         fontFamily: fontFamily,

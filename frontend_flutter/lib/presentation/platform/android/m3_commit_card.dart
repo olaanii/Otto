@@ -54,7 +54,8 @@ class M3CommitCard extends StatelessWidget {
     }
 
     // Conventional commit conformance
-    if (!guardrailPolicy.allowedCommitTypes.contains(commit.type.toLowerCase())) {
+    if (!guardrailPolicy.allowedCommitTypes
+        .contains(commit.type.toLowerCase())) {
       score -= 0.2;
     }
 
@@ -111,9 +112,18 @@ class M3CommitCard extends StatelessWidget {
     final (typeBg, typeFg) = switch (commit.type.toLowerCase()) {
       'feat' => (colorScheme.primaryContainer, colorScheme.onPrimaryContainer),
       'fix' => (semantic.gitAddedContainer, semantic.onGitAddedContainer),
-      'refactor' => (colorScheme.tertiaryContainer, colorScheme.onTertiaryContainer),
-      'perf' => (colorScheme.secondaryContainer, colorScheme.onSecondaryContainer),
-      'chore' || 'docs' => (colorScheme.surfaceContainerHighest, colorScheme.onSurfaceVariant),
+      'refactor' => (
+          colorScheme.tertiaryContainer,
+          colorScheme.onTertiaryContainer
+        ),
+      'perf' => (
+          colorScheme.secondaryContainer,
+          colorScheme.onSecondaryContainer
+        ),
+      'chore' || 'docs' => (
+          colorScheme.surfaceContainerHighest,
+          colorScheme.onSurfaceVariant
+        ),
       _ => (colorScheme.surfaceContainerHighest, colorScheme.onSurfaceVariant),
     };
 
@@ -140,7 +150,8 @@ class M3CommitCard extends StatelessWidget {
     );
 
     return Card(
-      elevation: variant == M3CommitCardVariant.elevated ? (isSelected ? 3 : 1) : 0,
+      elevation:
+          variant == M3CommitCardVariant.elevated ? (isSelected ? 3 : 1) : 0,
       color: cardBgColor,
       surfaceTintColor: colorScheme.surfaceTint,
       margin: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
@@ -163,7 +174,8 @@ class M3CommitCard extends StatelessWidget {
                 children: [
                   // M3 Conventional Commit Type Pill
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
                       color: typeBg,
                       borderRadius: BorderRadius.circular(6),
@@ -182,9 +194,11 @@ class M3CommitCard extends StatelessWidget {
                   if (commit.scope != null && commit.scope!.isNotEmpty) ...[
                     const SizedBox(width: 6),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerHighest.withOpacity(0.6),
+                        color: colorScheme.surfaceContainerHighest
+                            .withOpacity(0.6),
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
@@ -201,7 +215,8 @@ class M3CommitCard extends StatelessWidget {
                   const Spacer(),
 
                   // PR Status Pill
-                  _M3PrStatusChip(status: commit.status, prNumber: commit.prNumber),
+                  _M3PrStatusChip(
+                      status: commit.status, prNumber: commit.prNumber),
 
                   const SizedBox(width: 8),
 
@@ -228,7 +243,8 @@ class M3CommitCard extends StatelessWidget {
                 ),
               ),
 
-              if (commit.description != null && commit.description!.isNotEmpty) ...[
+              if (commit.description != null &&
+                  commit.description!.isNotEmpty) ...[
                 const SizedBox(height: 4),
                 Text(
                   commit.description!,
@@ -248,7 +264,8 @@ class M3CommitCard extends StatelessWidget {
                 children: [
                   // Branch chip
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
                     decoration: BoxDecoration(
                       color: colorScheme.surfaceContainerHighest,
                       borderRadius: BorderRadius.circular(6),
@@ -282,7 +299,8 @@ class M3CommitCard extends StatelessWidget {
 
                   // LOC Additions Badge
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: semantic.gitAddedContainer,
                       borderRadius: BorderRadius.circular(6),
@@ -301,7 +319,8 @@ class M3CommitCard extends StatelessWidget {
 
                   // LOC Deletions Badge
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                     decoration: BoxDecoration(
                       color: semantic.gitRemovedContainer,
                       borderRadius: BorderRadius.circular(6),
@@ -433,6 +452,24 @@ class _M3PrStatusChip extends StatelessWidget {
           semantic.gitAddedContainer,
           prNumber != null ? '#$prNumber Pushed' : 'Pushed',
           Icons.cloud_done_rounded,
+        ),
+      CommitStatus.pushFailed => (
+          semantic.complianceLow,
+          semantic.gitRemovedContainer,
+          'Push failed',
+          Icons.cloud_off_rounded,
+        ),
+      CommitStatus.pushUnknown => (
+          semantic.complianceMedium,
+          semantic.gitModifiedContainer,
+          'Push unknown',
+          Icons.help_outline_rounded,
+        ),
+      CommitStatus.pushPendingPr => (
+          colorScheme.primary,
+          colorScheme.primaryContainer,
+          'PR pending',
+          Icons.pending_actions_rounded,
         ),
       CommitStatus.merged => (
           const Color(0xFF6750A4),

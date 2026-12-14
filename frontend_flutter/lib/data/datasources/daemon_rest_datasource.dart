@@ -8,6 +8,7 @@ import '../../domain/models/llm_provider_config.dart';
 
 abstract class IDaemonRestDataSource {
   Future<Map<String, dynamic>> getWorkspaceState();
+  Future<Map<String, dynamic>> switchWorkspaceBranch(String branch);
   Future<String> getRawDiff();
   Future<Map<String, dynamic>> analyzeDiff({
     String? baseRef,
@@ -23,6 +24,7 @@ abstract class IDaemonRestDataSource {
   Future<List<Map<String, dynamic>>> splitCommit({
     required String commitId,
     required List<List<DiffHunk>> partitionedHunks,
+    required String newSliceTitle,
   });
   Future<Map<String, dynamic>> rebaseStack(List<String> orderedCommitIds);
   Future<void> pushStack({
@@ -34,6 +36,7 @@ abstract class IDaemonRestDataSource {
     required List<FileDiff> diffs,
     required LlmProviderConfig provider,
     String? additionalContext,
+    String? baseBranch,
   });
   Future<Map<String, dynamic>> generateConventionalCommit({
     required List<DiffHunk> hunks,
@@ -74,6 +77,15 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
   Future<Map<String, dynamic>> getWorkspaceState() async {
     final response = await apiClient.get<Map<String, dynamic>>(
       ApiEndpoints.state,
+    );
+    return response.data ?? <String, dynamic>{};
+  }
+
+  @override
+  Future<Map<String, dynamic>> switchWorkspaceBranch(String branch) async {
+    final response = await apiClient.post<Map<String, dynamic>>(
+      ApiEndpoints.workspaceSwitchBranch,
+      data: {'branch': branch},
     );
     return response.data ?? <String, dynamic>{};
   }
@@ -120,15 +132,17 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
   }
 
   @override
-  Future<String> getRawDiff() async {
-    final data = await analyzeDiff();
+  Future<String> getRawDiff() async => rawDiffFromAnalysis(await analyzeDiff());
+
+  static String rawDiffFromAnalysis(Map<String, dynamic> data) {
     final directDiff = data['diff'];
     if (directDiff is String && directDiff.trim().isNotEmpty) {
       return directDiff;
     }
     final report = data['report'];
     if (report is Map) {
-      return _reconstructUnifiedDiffFromReport(Map<String, dynamic>.from(report));
+      return _reconstructUnifiedDiffFromReport(
+          Map<String, dynamic>.from(report));
     }
     if (directDiff is String) {
       return directDiff;
@@ -136,7 +150,7 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     return '';
   }
 
-  String _reconstructUnifiedDiffFromReport(Map<String, dynamic> report) {
+  static String _reconstructUnifiedDiffFromReport(Map<String, dynamic> report) {
     final rawFiles = report['files'];
     if (rawFiles is! List || rawFiles.isEmpty) return '';
 
@@ -144,14 +158,20 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     for (final rawFile in rawFiles) {
       if (rawFile is! Map) continue;
       final file = Map<String, dynamic>.from(rawFile);
-      if (file['is_binary'] == true) continue;
+      final isBinary = file['is_binary'] == true;
 
-      final oldPath =
-          (file['old_path'] ?? file['oldPath'] ?? file['new_path'] ?? file['newPath'] ?? '')
-              .toString();
-      final newPath =
-          (file['new_path'] ?? file['newPath'] ?? file['old_path'] ?? file['oldPath'] ?? '')
-              .toString();
+      final oldPath = (file['old_path'] ??
+              file['oldPath'] ??
+              file['new_path'] ??
+              file['newPath'] ??
+              '')
+          .toString();
+      final newPath = (file['new_path'] ??
+              file['newPath'] ??
+              file['old_path'] ??
+              file['oldPath'] ??
+              '')
+          .toString();
       if (oldPath.isEmpty && newPath.isEmpty) continue;
 
       final status = (file['status'] ?? 'modified').toString().toLowerCase();
@@ -167,6 +187,11 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       } else {
         buffer.writeln('--- a/$oldPath');
         buffer.writeln('+++ b/$newPath');
+      }
+
+      if (isBinary) {
+        buffer.writeln('Binary files a/$oldPath and b/$newPath differ');
+        continue;
       }
 
       final rawHunks = file['hunks'];
@@ -237,12 +262,14 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
   Future<List<Map<String, dynamic>>> splitCommit({
     required String commitId,
     required List<List<DiffHunk>> partitionedHunks,
+    required String newSliceTitle,
   }) async {
     final response = await apiClient.post<Map<String, dynamic>>(
       ApiEndpoints.splitCommit,
       data: {
         'commit_id': commitId,
         'commitId': commitId,
+        'new_slice_title': newSliceTitle,
         'partitions': partitionedHunks
             .map((list) => list.map((h) => h.toJson()).toList())
             .toList(),
@@ -255,7 +282,8 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
   }
 
   @override
-  Future<Map<String, dynamic>> rebaseStack(List<String> orderedCommitIds) async {
+  Future<Map<String, dynamic>> rebaseStack(
+      List<String> orderedCommitIds) async {
     final response = await apiClient.post<Map<String, dynamic>>(
       ApiEndpoints.rebase,
       data: {'ordered_commit_ids': orderedCommitIds},
@@ -297,6 +325,7 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     required List<FileDiff> diffs,
     required LlmProviderConfig provider,
     String? additionalContext,
+    String? baseBranch,
   }) async {
     final response = await apiClient.post<Map<String, dynamic>>(
       ApiEndpoints.refineStack,
@@ -306,6 +335,8 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
             provider.modelId.isNotEmpty ? provider.modelId : provider.id,
         'additional_context': additionalContext,
         'prompt': additionalContext,
+        if (baseBranch != null && baseBranch.trim().isNotEmpty)
+          'base_ref': baseBranch.trim(),
         'diffs': diffs
             .map((f) => {
                   'filePath': f.filePath,

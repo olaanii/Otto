@@ -94,6 +94,8 @@ type AtomicCommitUnit struct {
 	Sha                string     `json:"sha,omitempty"`
 	PrNumber           int        `json:"prNumber,omitempty"`
 	PrURL              string     `json:"prUrl,omitempty"`
+	PushOutcome        string     `json:"pushOutcome,omitempty"`
+	PushError          string     `json:"pushError,omitempty"`
 	CreatedAt          string     `json:"createdAt"`
 	PromptOrigin       string     `json:"promptOrigin,omitempty"`
 	SourceAgent        string     `json:"sourceAgent,omitempty"`
@@ -156,16 +158,19 @@ type IdeAgentProfile struct {
 }
 
 type AppState struct {
-	Policy            GuardrailPolicy     `json:"policy"`
-	GitHubConfig      GitHubConfig        `json:"githubConfig"`
-	IdeProfiles       []IdeAgentProfile   `json:"ideProfiles"`
-	WorkingTreeHunks  []DiffHunk          `json:"workingTreeHunks"`
-	StagedAtomicStack []AtomicCommitUnit  `json:"stagedAtomicStack"`
-	PushedStack       []AtomicCommitUnit  `json:"pushedStack"`
-	DaemonActive      bool                `json:"daemonActive"`
-	Antigravity       *AntigravitySession `json:"antigravity,omitempty"`
-	RecentWorkspaces  []string            `json:"recentWorkspaces,omitempty"`
-	LlmKeys           map[string]string   `json:"llmKeys,omitempty"`
+	Policy                 GuardrailPolicy               `json:"policy"`
+	GitHubConfig           GitHubConfig                  `json:"githubConfig"`
+	IdeProfiles            []IdeAgentProfile             `json:"ideProfiles"`
+	WorkingTreeHunks       []DiffHunk                    `json:"workingTreeHunks"`
+	StagedAtomicStack      []AtomicCommitUnit            `json:"stagedAtomicStack"`
+	AnalysisKey            string                        `json:"analysisKey,omitempty"`
+	SplitKey               string                        `json:"splitKey,omitempty"`
+	PushedStack            []AtomicCommitUnit            `json:"pushedStack"`
+	PushedStackByWorkspace map[string][]AtomicCommitUnit `json:"pushedStackByWorkspace,omitempty"`
+	DaemonActive           bool                          `json:"daemonActive"`
+	Antigravity            *AntigravitySession           `json:"antigravity,omitempty"`
+	RecentWorkspaces       []string                      `json:"recentWorkspaces,omitempty"`
+	LlmKeys                map[string]string             `json:"llmKeys,omitempty"`
 }
 
 type oauthChallenge struct {
@@ -678,7 +683,10 @@ func NewDaemonServerWithPaths(stateFile, secretsFile string) *DaemonServer {
 
 	agent, convID, projID, version := detectAntigravityEnv()
 	model := detectModelFromSettings()
-	worktree, _ := os.Getwd()
+	worktree := ""
+	if cwd, err := os.Getwd(); err == nil {
+		worktree = gitRepositoryRoot(cwd)
+	}
 
 	uiTok, err := generateRandomToken(24)
 	if err != nil {
@@ -743,6 +751,7 @@ func (s *DaemonServer) loadOrInitState() {
 
 	loaded := false
 	migratedSecrets := false
+	workspacePathChanged := false
 	data, err := os.ReadFile(s.stateFile)
 	if err == nil {
 		if err := json.Unmarshal(data, &s.state); err == nil && s.state.Policy.MaxLocPerCommit > 0 {
@@ -765,6 +774,11 @@ func (s *DaemonServer) loadOrInitState() {
 				delete(s.state.LlmKeys, k)
 			}
 		}
+	}
+	if loaded {
+		persistedPath := strings.TrimSpace(s.antigravity.WorktreePath)
+		s.antigravity.WorktreePath = gitRepositoryRoot(persistedPath)
+		workspacePathChanged = persistedPath != s.antigravity.WorktreePath
 	}
 
 	if !loaded {
@@ -841,7 +855,7 @@ func (s *DaemonServer) loadOrInitState() {
 		s.state.GitHubConfig.HasToken = s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected
 	}
 
-	if !loaded || migratedSecrets {
+	if !loaded || migratedSecrets || workspacePathChanged {
 		s.saveStateLocked()
 	}
 }
@@ -995,6 +1009,7 @@ func (s *DaemonServer) maskedStateLocked() AppState {
 	safe := s.state
 	agCopy := s.antigravity
 	safe.Antigravity = &agCopy
+	safe.PushedStackByWorkspace = nil
 	safe.GitHubConfig.Token = ""
 	if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.HasToken || s.state.GitHubConfig.Connected {
 		safe.GitHubConfig.HasToken = true
@@ -1014,12 +1029,14 @@ func (s *DaemonServer) maskedStateLocked() AppState {
 func maskAppState(st AppState) AppState {
 	st.GitHubConfig.Token = ""
 	st.LlmKeys = maskLlmKeys(st.LlmKeys)
+	st.PushedStackByWorkspace = nil
 	return st
 }
 
 func (s *DaemonServer) sanitizedStateLocked() AppState {
 	safeState := s.state
 	safeState.GitHubConfig.Token = ""
+	safeState.PushedStackByWorkspace = nil
 	if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected {
 		safeState.GitHubConfig.HasToken = true
 	}
@@ -1248,11 +1265,7 @@ func (s *DaemonServer) resolveTargetDir() string {
 }
 
 func (s *DaemonServer) resolveTargetDirLocked() string {
-	dir := strings.TrimSpace(s.antigravity.WorktreePath)
-	if dir == "" {
-		dir, _ = os.Getwd()
-	}
-	return dir
+	return strings.TrimSpace(s.antigravity.WorktreePath)
 }
 
 func (s *DaemonServer) issueLocalSessionLocked(email, name, provider, avatar, externalJWT string) localSession {
@@ -1788,19 +1801,24 @@ func gitHeadExists(ctx context.Context, targetDir string) bool {
 func buildUntrackedFileDiff(targetDir, relPath string) string {
 	slashPath := filepath.ToSlash(relPath)
 	absPath := filepath.Join(targetDir, filepath.FromSlash(slashPath))
-	info, err := os.Stat(absPath)
-	if err != nil || info.IsDir() || info.Size() > maxUntrackedBytes {
+	info, err := os.Lstat(absPath)
+	if err != nil || info.IsDir() || strings.ContainsAny(slashPath, "\r\n") {
 		return ""
+	}
+	header := fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n", slashPath, slashPath, slashPath)
+	// Preserve file visibility without following links or reading large blobs.
+	if !info.Mode().IsRegular() || info.Size() > maxUntrackedBytes {
+		return header
 	}
 	data, err := os.ReadFile(absPath)
 	if err != nil {
-		return ""
+		return header
 	}
 	if bytes.IndexByte(data, 0) != -1 || !utf8.Valid(data) {
-		return ""
+		return header + fmt.Sprintf("Binary files /dev/null and b/%s differ\n", slashPath)
 	}
 	if len(data) == 0 {
-		return fmt.Sprintf("diff --git a/%s b/%s\nnew file mode 100644\n--- /dev/null\n+++ b/%s\n", slashPath, slashPath, slashPath)
+		return header
 	}
 
 	normalized := strings.ReplaceAll(string(data), "\r\n", "\n")
@@ -1809,10 +1827,7 @@ func buildUntrackedFileDiff(targetDir, relPath string) string {
 	lines := strings.Split(trimmed, "\n")
 
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("diff --git a/%s b/%s\n", slashPath, slashPath))
-	sb.WriteString("new file mode 100644\n")
-	sb.WriteString("--- /dev/null\n")
-	sb.WriteString(fmt.Sprintf("+++ b/%s\n", slashPath))
+	sb.WriteString(header)
 	sb.WriteString(fmt.Sprintf("@@ -0,0 +1,%d @@\n", len(lines)))
 	for _, l := range lines {
 		sb.WriteByte('+')
@@ -1971,7 +1986,6 @@ func convertDiffReportToHunks(diffText string, report *git.DiffReport) []DiffHun
 	}
 	rawPatches := extractRawHunkPatches(diffText)
 	hunks := make([]DiffHunk, 0)
-	hunkNum := 0
 
 	for _, fd := range report.Files {
 		fp := filepath.ToSlash(fd.NewPath)
@@ -1981,13 +1995,12 @@ func convertDiffReportToHunks(diffText string, report *git.DiffReport) []DiffHun
 		filePatches := rawPatches[fp]
 
 		if len(fd.Hunks) == 0 {
-			hunkNum++
 			snippet := ""
 			if len(filePatches) > 0 {
 				snippet = filePatches[0]
 			}
 			hunks = append(hunks, DiffHunk{
-				ID:                 fmt.Sprintf("hunk-%03d", hunkNum),
+				ID:                 stableDiffHunkID(fp, snippet),
 				FilePath:           fp,
 				ModuleScope:        fd.Scope,
 				Intent:             CommitType(fd.Intent),
@@ -2002,7 +2015,6 @@ func convertDiffReportToHunks(diffText string, report *git.DiffReport) []DiffHun
 		}
 
 		for idx, h := range fd.Hunks {
-			hunkNum++
 			snippet := ""
 			if idx < len(filePatches) {
 				snippet = filePatches[idx]
@@ -2014,7 +2026,7 @@ func convertDiffReportToHunks(diffText string, report *git.DiffReport) []DiffHun
 				summary = fmt.Sprintf("update %s", filepath.Base(fp))
 			}
 			hunks = append(hunks, DiffHunk{
-				ID:                 fmt.Sprintf("hunk-%03d", hunkNum),
+				ID:                 stableDiffHunkID(fp, snippet),
 				FilePath:           fp,
 				ModuleScope:        fd.Scope,
 				Intent:             CommitType(fd.Intent),
@@ -2029,6 +2041,13 @@ func convertDiffReportToHunks(diffText string, report *git.DiffReport) []DiffHun
 	}
 
 	return hunks
+}
+
+// stableDiffHunkID binds a selection to its path and exact diff contents so a
+// stale UI selection cannot silently select a newer hunk at the same ordinal.
+func stableDiffHunkID(filePath, snippet string) string {
+	sum := sha256.Sum256([]byte(filePath + "\x00" + snippet))
+	return fmt.Sprintf("hunk-%x", sum[:8])
 }
 
 func (s *DaemonServer) analyzeWorkspace(ctx context.Context, targetDir string, staged bool, baseRef string, fallbackHunks []DiffHunk) (
@@ -2058,6 +2077,32 @@ func (s *DaemonServer) analyzeWorkspace(ctx context.Context, targetDir string, s
 
 	slices, metrics = runAntigravityAstSlicer(hunks, policy)
 	return diffText, report, hunks, slices, metrics, nil
+}
+
+// Only reuse an explicitly edited stack for the same complete working tree.
+// A detached HEAD or a partial analysis cannot identify a reusable plan.
+func workingPlanKey(ctx context.Context, repo, diff string, policy GuardrailPolicy) string {
+	branch := workspaceBranch(repo)
+	if branch == "" {
+		return ""
+	}
+	tip := branchTipSHA(ctx, repo, branch)
+	if tip == "" {
+		return ""
+	}
+	h := sha256.New()
+	_ = json.NewEncoder(h).Encode([]any{filepath.Clean(repo), branch, tip, policy})
+	_, _ = io.WriteString(h, diff)
+	return fmt.Sprintf("%x", h.Sum(nil))
+}
+
+func editedPlanKey(key string, stack []AtomicCommitUnit) string {
+	if key == "" || len(stack) == 0 {
+		return ""
+	}
+	h := sha256.New()
+	_ = json.NewEncoder(h).Encode([]any{key, stack})
+	return fmt.Sprintf("%x", h.Sum(nil))
 }
 
 // SetupRouter registers all HTTP handlers on a new ServeMux.
@@ -2239,6 +2284,19 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			_, _ = w.Write([]byte("<!DOCTYPE html><html><body><h2>Clerk OAuth Not Configured</h2><p>" + msg + "</p></body></html>"))
 			return
 		}
+		clientID := strings.TrimSpace(os.Getenv("CLERK_OAUTH_CLIENT_ID"))
+		if clientID == "" {
+			msg := "Clerk OAuth is missing CLERK_OAUTH_CLIENT_ID. Configure the client ID for the Otto OAuth application."
+			if wantsJSON {
+				writeJSONResponse(w, http.StatusServiceUnavailable, map[string]any{
+					"ok":    false,
+					"error": msg,
+				})
+				return
+			}
+			http.Error(w, msg, http.StatusServiceUnavailable)
+			return
+		}
 
 		state, err := generateRandomToken(24)
 		if err != nil {
@@ -2276,9 +2334,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		q.Set("code_challenge", challenge)
 		q.Set("code_challenge_method", "S256")
 		q.Set("redirect_uri", redirectURI)
-		if clientID := strings.TrimSpace(os.Getenv("CLERK_OAUTH_CLIENT_ID")); clientID != "" {
-			q.Set("client_id", clientID)
-		}
+		q.Set("client_id", clientID)
 		parsedAuth.RawQuery = q.Encode()
 		fullURL := parsedAuth.String()
 
@@ -2832,6 +2888,7 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		nowStr := time.Now().UTC().Format(time.RFC3339)
 		s.mu.Lock()
 		s.state.PushedStack = pushedSnapshot
+		s.rememberActivePushedStackLocked()
 		s.state.GitHubConfig.LastSyncedAt = nowStr
 		s.saveStateLocked()
 		safeState := s.maskedStateLocked()
@@ -2868,6 +2925,9 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			targetDir = s.resolveTargetDir()
 		}
 
+		s.mu.RLock()
+		planPolicy := normalizePolicy(s.state.Policy)
+		s.mu.RUnlock()
 		diffText, report, hunks, slices, metrics, err := s.analyzeWorkspace(r.Context(), targetDir, req.Staged, req.BaseRef, req.Hunks)
 		if err != nil {
 			writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -2880,7 +2940,20 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		}
 		workingClean := len(hunks) == 0 && len(slices) == 0 && strings.TrimSpace(diffText) == ""
 
+		key := ""
+		if !workingClean && !req.Staged && req.BaseRef == "" && len(req.Hunks) == 0 {
+			key = workingPlanKey(r.Context(), targetDir, diffText, planPolicy)
+		}
 		s.mu.Lock()
+		if planPolicy != normalizePolicy(s.state.Policy) || targetDir != s.resolveTargetDirLocked() {
+			key = ""
+		}
+		if key != "" && s.state.SplitKey != "" && s.state.SplitKey == editedPlanKey(key, s.state.StagedAtomicStack) {
+			slices = s.state.StagedAtomicStack
+		} else {
+			s.state.SplitKey = ""
+		}
+		s.state.AnalysisKey = key
 		s.state.WorkingTreeHunks = hunks
 		s.state.StagedAtomicStack = slices
 		s.saveStateLocked()
@@ -3202,13 +3275,19 @@ func startDaemonRuntime() (*DaemonRuntime, error) {
 	}
 	server.SetNonce(nonce)
 
+	// Advertise the endpoint only once the socket accepts connections.
+	listenAddr := net.JoinHostPort("127.0.0.1", port)
+	listener, err := net.Listen("tcp", listenAddr)
+	if err != nil {
+		return nil, fmt.Errorf("listen for Otto desktop: %w", err)
+	}
 	lockPath := DefaultLockfilePath()
 	if _, lErr := WriteLockfile(lockPath, portNum, nonce); lErr != nil {
-		log.Printf("Warning: failed to write daemon lockfile %s: %v", lockPath, lErr)
+		_ = listener.Close()
+		return nil, fmt.Errorf("publish daemon endpoint: %w", lErr)
 	}
 
 	mux := server.SetupRouter()
-	listenAddr := net.JoinHostPort("127.0.0.1", port)
 	httpServer := &http.Server{
 		Addr:              listenAddr,
 		Handler:           mux,
@@ -3222,7 +3301,7 @@ func startDaemonRuntime() (*DaemonRuntime, error) {
 	errCh := make(chan error, 1)
 	go func() {
 		log.Printf("Otto Native Go Daemon listening on http://%s\n", listenAddr)
-		if srvErr := httpServer.ListenAndServe(); srvErr != nil && !errors.Is(srvErr, http.ErrServerClosed) {
+		if srvErr := httpServer.Serve(listener); srvErr != nil && !errors.Is(srvErr, http.ErrServerClosed) {
 			errCh <- srvErr
 		}
 		close(errCh)

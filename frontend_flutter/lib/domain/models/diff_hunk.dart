@@ -115,6 +115,7 @@ class DiffLine {
 
 /// A hunk within a diff representing a contiguous chunk of changes.
 class DiffHunk {
+  final String? diffSnippet;
   final String id;
   final String filePath;
   final int oldStart;
@@ -126,6 +127,7 @@ class DiffHunk {
   final bool isSelected;
 
   DiffHunk({
+    this.diffSnippet,
     String? id,
     required this.filePath,
     required this.oldStart,
@@ -154,6 +156,9 @@ class DiffHunk {
     bool? isSelected,
   }) {
     return DiffHunk(
+      diffSnippet: lines == null && header == null && filePath == null
+          ? diffSnippet
+          : null,
       id: id ?? this.id,
       filePath: filePath ?? this.filePath,
       oldStart: oldStart ?? this.oldStart,
@@ -169,6 +174,7 @@ class DiffHunk {
   Map<String, dynamic> toJson() => {
         'id': id,
         'filePath': filePath,
+        if (diffSnippet != null) 'diffSnippet': diffSnippet,
         'oldStart': oldStart,
         'oldLines': oldLines,
         'newStart': newStart,
@@ -178,20 +184,78 @@ class DiffHunk {
         'isSelected': isSelected,
       };
 
-  factory DiffHunk.fromJson(Map<String, dynamic> json) => DiffHunk(
-        id: json['id'] as String?,
-        filePath: json['filePath'] as String,
-        oldStart: json['oldStart'] as int? ?? 1,
-        oldLines: json['oldLines'] as int? ?? 0,
-        newStart: json['newStart'] as int? ?? 1,
-        newLines: json['newLines'] as int? ?? 0,
-        header: json['header'] as String? ?? '',
-        lines: (json['lines'] as List<dynamic>?)
-                ?.map((l) => DiffLine.fromJson(l as Map<String, dynamic>))
-                .toList() ??
-            const [],
-        isSelected: json['isSelected'] as bool? ?? true,
-      );
+  factory DiffHunk.fromJson(Map<String, dynamic> json) {
+    final rawLines = json['lines'];
+    final snippet = json['diffSnippet']?.toString() ?? '';
+    final snippetLines = snippet.split('\n');
+    // A daemon patch can include the file and mode headers before @@.
+    // Counting --- and +++ as edits changes the submitted partition.
+    final start = snippetLines.indexWhere((line) => line.startsWith('@@ '));
+    final snippetHeader = start < 0 ? '' : snippetLines[start];
+    final header = json['header'] as String? ?? snippetHeader;
+    final headerMatch = RegExp(
+      r'^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@',
+    ).firstMatch(header);
+    final parsedLines = rawLines is List
+        ? rawLines
+            .whereType<Map<dynamic, dynamic>>()
+            .map((line) => DiffLine.fromJson(
+                  Map<String, dynamic>.from(line),
+                ))
+            .toList()
+        : _linesFromDiffSnippet(
+            start < 0 ? snippetLines : snippetLines.sublist(start + 1),
+            snippetHeader);
+    return DiffHunk(
+      diffSnippet: json['diffSnippet'] as String?,
+      id: json['id'] as String?,
+      filePath: json['filePath'] as String,
+      oldStart: json['oldStart'] as int? ??
+          int.tryParse(headerMatch?.group(1) ?? '') ??
+          1,
+      oldLines: json['oldLines'] as int? ??
+          int.tryParse(headerMatch?.group(2) ?? '') ??
+          0,
+      newStart: json['newStart'] as int? ??
+          int.tryParse(headerMatch?.group(3) ?? '') ??
+          1,
+      newLines: json['newLines'] as int? ??
+          int.tryParse(headerMatch?.group(4) ?? '') ??
+          0,
+      header: header,
+      lines: parsedLines,
+      isSelected: json['isSelected'] as bool? ?? true,
+    );
+  }
+
+  static List<DiffLine> _linesFromDiffSnippet(
+    List<String> snippetLines,
+    String header,
+  ) {
+    final result = <DiffLine>[];
+    for (final line in snippetLines) {
+      if (line == header || line.startsWith('\\ No newline at end of file')) {
+        continue;
+      }
+      if (line.startsWith('+')) {
+        result.add(DiffLine(
+          type: DiffLineType.addition,
+          content: line.substring(1),
+        ));
+      } else if (line.startsWith('-')) {
+        result.add(DiffLine(
+          type: DiffLineType.deletion,
+          content: line.substring(1),
+        ));
+      } else if (line.startsWith(' ')) {
+        result.add(DiffLine(
+          type: DiffLineType.context,
+          content: line.substring(1),
+        ));
+      }
+    }
+    return result;
+  }
 }
 
 /// Diff summary for an individual file.
@@ -202,6 +266,7 @@ class FileDiff {
   final bool isNew;
   final bool isDeleted;
   final bool isRenamed;
+  final bool isBinary;
 
   const FileDiff({
     required this.filePath,
@@ -210,12 +275,11 @@ class FileDiff {
     this.isNew = false,
     this.isDeleted = false,
     this.isRenamed = false,
+    this.isBinary = false,
   });
 
-  int get additions =>
-      hunks.fold(0, (sum, hunk) => sum + hunk.additionsCount);
-  int get deletions =>
-      hunks.fold(0, (sum, hunk) => sum + hunk.deletionsCount);
+  int get additions => hunks.fold(0, (sum, hunk) => sum + hunk.additionsCount);
+  int get deletions => hunks.fold(0, (sum, hunk) => sum + hunk.deletionsCount);
 
   FileDiff copyWith({
     String? filePath,
@@ -224,6 +288,7 @@ class FileDiff {
     bool? isNew,
     bool? isDeleted,
     bool? isRenamed,
+    bool? isBinary,
   }) {
     return FileDiff(
       filePath: filePath ?? this.filePath,
@@ -232,6 +297,7 @@ class FileDiff {
       isNew: isNew ?? this.isNew,
       isDeleted: isDeleted ?? this.isDeleted,
       isRenamed: isRenamed ?? this.isRenamed,
+      isBinary: isBinary ?? this.isBinary,
     );
   }
 }

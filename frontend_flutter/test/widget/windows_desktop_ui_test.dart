@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
 import 'package:otto_frontend/domain/models/clerk_user_session.dart';
@@ -141,7 +142,8 @@ class FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
   }
 }
 
-class FakeAuthNotifier extends StateNotifier<AuthState> implements AuthNotifier {
+class FakeAuthNotifier extends StateNotifier<AuthState>
+    implements AuthNotifier {
   FakeAuthNotifier([AuthState? state])
       : super(
           state ??
@@ -164,6 +166,13 @@ class FakeAuthNotifier extends StateNotifier<AuthState> implements AuthNotifier 
   Future<void> checkActiveSession({bool silent = false}) async {}
 
   @override
+  Future<void> checkInteractiveSession(
+      {required bool Function() shouldApply}) async {}
+
+  @override
+  void setSignInProvider(String? provider) {}
+
+  @override
   Future<bool> signInWithTicket(String ticket) async => true;
 
   @override
@@ -175,7 +184,8 @@ class FakeAuthNotifier extends StateNotifier<AuthState> implements AuthNotifier 
 class FakeLlmSelectorNotifier extends StateNotifier<LlmSelectorState>
     implements LlmSelectorNotifier {
   FakeLlmSelectorNotifier([LlmSelectorState? state])
-      : super(state ?? LlmSelectorState(providers: LlmProviderConfig.standardProviders));
+      : super(state ??
+            LlmSelectorState(providers: LlmProviderConfig.standardProviders));
 
   @override
   Future<void> loadProviders() async {}
@@ -186,7 +196,11 @@ class FakeLlmSelectorNotifier extends StateNotifier<LlmSelectorState>
   }
 
   @override
-  Future<List<AtomicCommitUnit>> refineUncommittedDiffs({String? instructions}) async => [];
+  Future<List<AtomicCommitUnit>> refineUncommittedDiffs({
+    String? instructions,
+    String? baseBranch,
+  }) async =>
+      [];
 
   @override
   Future<({String description, String? scope, String summary, String type})>
@@ -195,7 +209,8 @@ class FakeLlmSelectorNotifier extends StateNotifier<LlmSelectorState>
       type: 'feat',
       scope: 'windows-ui',
       summary: 'implement Windows 11 Fluent desktop suite',
-      description: 'Comprehensive widget tests verifying Fluent Mica desktop UI',
+      description:
+          'Comprehensive widget tests verifying Fluent Mica desktop UI',
     );
   }
 }
@@ -206,9 +221,11 @@ List<Override> createTestOverrides({
   LlmSelectorState? llmState,
 }) {
   return [
-    workspaceProvider.overrideWith((ref) => FakeWorkspaceNotifier(workspaceState)),
+    workspaceProvider
+        .overrideWith((ref) => FakeWorkspaceNotifier(workspaceState)),
     authStateProvider.overrideWith((ref) => FakeAuthNotifier(authState)),
-    llmSelectorProvider.overrideWith((ref) => FakeLlmSelectorNotifier(llmState)),
+    llmSelectorProvider
+        .overrideWith((ref) => FakeLlmSelectorNotifier(llmState)),
   ];
 }
 
@@ -220,7 +237,8 @@ Widget createTestApp({
     overrides: overrides ?? createTestOverrides(),
     child: MaterialApp(
       debugShowCheckedModeBanner: false,
-      theme: ThemeData.dark(useMaterial3: true),
+      theme: ThemeData.dark(useMaterial3: true)
+          .copyWith(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
         body: child,
       ),
@@ -230,7 +248,34 @@ Widget createTestApp({
 
 void main() {
   group('1. WindowsShellScreen Desktop Screen Size Rendering', () {
-    testWidgets('renders cleanly at 1280x800 resolution with zero exceptions', (tester) async {
+    testWidgets(
+        'minimum window keeps project context and one recent per folder',
+        (tester) async {
+      tester.view.physicalSize = const Size(960, 600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final project = WorkspaceState(
+        repositoryPath: 'projects/alpha',
+        repositoryName: 'alpha',
+        verifiedBranch: 'feature/long-branch-name-for-the-active-project',
+        recentWorkspaces: const ['projects/alpha/', 'projects/./alpha'],
+      );
+      await tester.pumpWidget(createTestApp(
+        overrides: createTestOverrides(workspaceState: project),
+        child: const WindowsShellScreen(),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text(project.verifiedBranch), findsOneWidget);
+      expect(find.text('Checks not run'), findsOneWidget);
+      await tester.tap(find.text('New'));
+      await tester.pumpAndSettle();
+      expect(find.text('alpha'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('renders cleanly at 1280x800 resolution with zero exceptions',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -245,17 +290,22 @@ void main() {
       expect(find.byType(WindowsSessionSidebar), findsOneWidget);
 
       // Verify Figma Slice Workspace items
-      expect(find.text('Stack'), findsOneWidget);
+      // The sidebar owns navigation; Stack appears in the heading and view
+      // switcher without a second row of journey tabs.
+      expect(find.text('Stack'), findsNWidgets(2));
+      expect(find.byType(SegmentedButton<bool>), findsOneWidget);
       expect(find.text('DAG'), findsOneWidget);
       expect(find.text('Commit'), findsOneWidget);
       expect(find.text('Inspect split diff'), findsOneWidget);
-      expect(find.text('Approve & commit'), findsOneWidget);
+      expect(find.text('Run checks'), findsOneWidget);
 
       // Assert zero exceptions / overflows occurred
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('renders cleanly at 1920x1080 Full HD resolution with zero exceptions', (tester) async {
+    testWidgets(
+        'renders cleanly at 1920x1080 Full HD resolution with zero exceptions',
+        (tester) async {
       tester.view.physicalSize = const Size(1920, 1080);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -279,7 +329,9 @@ void main() {
   });
 
   group('2. WindowsShellScreen Tab and Subview Switching', () {
-    testWidgets('switches between Stacked PRs and Working changes subviews in Tab 0', (tester) async {
+    testWidgets(
+        'switches between Stacked PRs and Working changes subviews in Tab 0',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -305,7 +357,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('switches to Diff Viewer (Tab 1) via More menu', (tester) async {
+    testWidgets('opens Working changes from the sidebar', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -314,16 +366,15 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('More'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Working Changes & Diffs'));
+      await tester.tap(find.text('Working changes').last);
       await tester.pumpAndSettle();
 
       expect(find.text('Working tree clean'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('switches to Rebase Playground (Tab 2) via More menu', (tester) async {
+    testWidgets('switches to Rebase Playground (Tab 2) via More menu',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -334,15 +385,17 @@ void main() {
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
+      expect(find.text('Working Changes & Diffs'), findsNothing);
+      expect(find.text('AI Agents'), findsNothing);
       await tester.tap(find.text('Rebase Playground'));
       await tester.pumpAndSettle();
 
-      expect(find.text('Rebase canvas'), findsOneWidget);
+      expect(find.text('Rebase canvas'), findsNWidgets(2));
       expect(find.textContaining('commits in stack'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('switches to AI Agents (Tab 3) via More menu', (tester) async {
+    testWidgets('opens Connected editors from the sidebar', (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -351,21 +404,22 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('More'));
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('AI Agents'));
+      await tester.tap(find.text('Connected editors').last);
       await tester.pumpAndSettle();
 
-      expect(find.text('Connect your AI agents to Otto'), findsOneWidget);
+      expect(find.text('2 editors connected'), findsOneWidget);
       expect(find.text('Google Antigravity'), findsWidgets);
       expect(find.text('Cursor'), findsWidgets);
-      expect(find.text('VS Code'), findsWidgets);
+      expect(find.text('Visual Studio Code'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   });
 
-  group('3. Windows TitleBar, CommandBar, and NavigationView Component Tests', () {
-    testWidgets('WindowsTitleBar renders session title, controls, and caption buttons cleanly', (tester) async {
+  group('3. Windows TitleBar, CommandBar, and NavigationView Component Tests',
+      () {
+    testWidgets(
+        'WindowsTitleBar renders session title, controls, and caption buttons cleanly',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -401,7 +455,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('WindowsTitleBar triggers command palette from terminal icon cleanly', (tester) async {
+    testWidgets(
+        'WindowsTitleBar triggers command palette from terminal icon cleanly',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -431,7 +487,85 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('WindowsCommandBar renders branch pill, buttons, switch, and user profile cleanly', (tester) async {
+    testWidgets('WindowsTitleBar exposes named navigation controls',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final semantics = tester.ensureSemantics();
+
+      var sidebarToggled = false;
+      var selectedMode = false;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            appBar: WindowsTitleBar(
+              onToggleSidebar: () => sidebarToggled = true,
+              onModeChanged: (isLauncher) => selectedMode = isLauncher,
+            ),
+            body: const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.bySemanticsLabel('Menu'), findsOneWidget);
+      expect(find.bySemanticsLabel('Toggle Sidebar'), findsOneWidget);
+      expect(find.bySemanticsLabel('Back'), findsOneWidget);
+      expect(find.bySemanticsLabel('Forward'), findsOneWidget);
+      expect(find.bySemanticsLabel('Studio Workspace'), findsOneWidget);
+      expect(find.bySemanticsLabel('Session Launcher'), findsOneWidget);
+      expect(find.bySemanticsLabel('Command Palette'), findsOneWidget);
+
+      await tester.tap(find.byTooltip('Toggle Sidebar'));
+      await tester.pump();
+      expect(sidebarToggled, isTrue);
+
+      await tester.tap(find.byTooltip('Session Launcher'));
+      await tester.pump();
+      expect(selectedMode, isTrue);
+      semantics.dispose();
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('WindowsTitleBar sidebar control supports Tab and Space',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      var sidebarToggled = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            appBar: WindowsTitleBar(
+              onToggleSidebar: () => sidebarToggled = true,
+            ),
+            body: const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.space);
+      await tester.pump();
+
+      expect(sidebarToggled, isTrue);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'WindowsCommandBar renders branch pill, buttons, switch, and user profile cleanly',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -500,7 +634,41 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('WindowsNavigationView renders expanded and collapsed states without RenderFlex overflow', (tester) async {
+    testWidgets('WindowsCommandBar stops sync animation for reduced motion',
+        (tester) async {
+      tester.binding.platformDispatcher.accessibilityFeaturesTestValue =
+          const FakeAccessibilityFeatures(disableAnimations: true);
+      addTearDown(tester
+          .binding.platformDispatcher.clearAccessibilityFeaturesTestValue);
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: WindowsCommandBar(
+              currentBranch: 'main',
+              isSyncing: true,
+            ),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 450));
+
+      final syncIcon = find.byIcon(Icons.sync_rounded);
+      final rotation = tester.widget<Transform>(
+        find.ancestor(of: syncIcon, matching: find.byType(Transform)).first,
+      );
+      expect(rotation.transform.storage[0], closeTo(1, 0.0001));
+      expect(rotation.transform.storage[1], closeTo(0, 0.0001));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        'WindowsNavigationView renders expanded and collapsed states without RenderFlex overflow',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -592,7 +760,8 @@ void main() {
   });
 
   group('4. Windows11KeyboardShortcutsDialog Tests', () {
-    testWidgets('renders all keyboard shortcut sections, labels, and keycaps', (tester) async {
+    testWidgets('renders all keyboard shortcut sections, labels, and keycaps',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -610,7 +779,8 @@ void main() {
 
       // Title & Subtitle
       expect(find.text('Keyboard shortcuts'), findsOneWidget);
-      expect(find.text('Otto · Ctrl-based shortcuts on Windows'), findsOneWidget);
+      expect(
+          find.text('Otto · Ctrl-based shortcuts on Windows'), findsOneWidget);
 
       // Section titles
       expect(find.text('WORKSPACE'), findsOneWidget);
@@ -639,7 +809,7 @@ void main() {
       // Rebase canvas shortcuts
       expect(find.text('Move commit up'), findsOneWidget);
       expect(find.text('Move commit down'), findsOneWidget);
-      expect(find.text('Apply rebase'), findsOneWidget);
+      expect(find.text('Apply rebase'), findsNothing);
 
       // Keycaps
       expect(find.text('Ctrl'), findsWidgets);
@@ -655,7 +825,9 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('dismisses cleanly when close button is tapped via show() method', (tester) async {
+    testWidgets(
+        'dismisses cleanly when close button is tapped via show() method',
+        (tester) async {
       tester.view.physicalSize = const Size(1280, 800);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
@@ -668,7 +840,8 @@ void main() {
             builder: (context) {
               return Scaffold(
                 body: ElevatedButton(
-                  onPressed: () => Windows11KeyboardShortcutsDialog.show(context),
+                  onPressed: () =>
+                      Windows11KeyboardShortcutsDialog.show(context),
                   child: const Text('Open Shortcuts Dialog'),
                 ),
               );

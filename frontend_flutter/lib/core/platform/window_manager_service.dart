@@ -17,6 +17,10 @@ class WindowManagerService with WindowListener {
 
   bool _listenerRegistered = false;
   bool _isQuitting = false;
+  bool _confirmingQuit = false;
+  bool get closesToTray =>
+      hideToTrayOnClose && TrayService.instance.isInitialized;
+  Future<bool> Function()? _quitConfirmation;
   bool hideToTrayOnClose = true;
 
   bool get isDesktop =>
@@ -55,11 +59,39 @@ class WindowManagerService with WindowListener {
 
   @override
   void onWindowClose() {
-    if (!_isQuitting && hideToTrayOnClose && TrayService.instance.isInitialized) {
+    if (_confirmingQuit || _isQuitting) return;
+    if (closesToTray) {
       unawaited(hide());
       return;
     }
-    unawaited(quitApplication());
+    unawaited(requestQuit());
+  }
+
+  /// Registers the active workspace's close confirmation.
+  void setQuitConfirmation(Future<bool> Function()? confirmation) {
+    _quitConfirmation = confirmation;
+  }
+
+  Future<bool> confirmQuit() async {
+    if (_isQuitting) return true;
+    if (_confirmingQuit) return false;
+    final confirmation = _quitConfirmation;
+    if (confirmation == null) return true;
+    _confirmingQuit = true;
+    try {
+      return await confirmation();
+    } catch (e) {
+      debugPrint('Quit confirmation failed: $e');
+      return false;
+    } finally {
+      _confirmingQuit = false;
+    }
+  }
+
+  /// Requests a quit and honors any current work-in-progress confirmation.
+  Future<void> requestQuit() async {
+    if (_isQuitting || !await confirmQuit()) return;
+    await quitApplication();
   }
 
   /// Restores a minimized or hidden desktop window and focuses it in the foreground.

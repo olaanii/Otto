@@ -27,6 +27,15 @@ func TestIntegrationsWorkspaceEndpoints(t *testing.T) {
 
 	// 2. POST /api/workspace/open with real non-git folder (auto-init) with Windows quotes
 	tmpDir := t.TempDir()
+	openPayload, _ := json.Marshal(map[string]any{"path": tmpDir, "autoInit": false})
+	recOpen := httptest.NewRecorder()
+	mux.ServeHTTP(recOpen, httptest.NewRequest(http.MethodPost, "/api/workspace/open", bytes.NewReader(openPayload)))
+	if recOpen.Code != http.StatusBadRequest {
+		t.Fatalf("opening a non-Git folder without initialization: got %d", recOpen.Code)
+	}
+	if _, err := os.Stat(filepath.Join(tmpDir, ".git")); !os.IsNotExist(err) {
+		t.Fatalf("opening without initialization created .git or failed to inspect it: %v", err)
+	}
 	initPayload, _ := json.Marshal(map[string]any{
 		"path":     "\"" + tmpDir + "\"",
 		"autoInit": true,
@@ -46,6 +55,47 @@ func TestIntegrationsWorkspaceEndpoints(t *testing.T) {
 	mux.ServeHTTP(recRecent, reqRecent)
 	if recRecent.Code != http.StatusOK {
 		t.Errorf("Expected 200 OK for /api/workspace/recent, got %d", recRecent.Code)
+	}
+	var recent map[string]any
+	if err := json.Unmarshal(recRecent.Body.Bytes(), &recent); err != nil {
+		t.Fatal(err)
+	}
+	if recent["currentBranch"] != respInit["activeBranch"] || recent["currentBranch"] == "" {
+		t.Errorf("recent branch %v does not match opened branch %v", recent["currentBranch"], respInit["activeBranch"])
+	}
+}
+
+func TestWorkspaceBranchReportsActualHead(t *testing.T) {
+	path := t.TempDir()
+	if branch := workspaceBranch(path); branch != "" {
+		t.Fatalf("non-repository branch = %q, want unknown", branch)
+	}
+	if out, err := hiddenCmd("git", "-C", path, "init", "-b", "feature/real").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v: %s", err, out)
+	}
+	if branch := workspaceBranch(path); branch != "feature/real" {
+		t.Fatalf("unborn branch = %q, want feature/real", branch)
+	}
+	if branches := workspaceBranches(path); len(branches) != 1 || branches[0] != "feature/real" {
+		t.Fatalf("unborn branches = %v, want feature/real", branches)
+	}
+	if out, err := hiddenCmd("git", "-C", path, "-c", "user.name=Otto Test", "-c", "user.email=otto@example.invalid", "commit", "--allow-empty", "-m", "initial").CombinedOutput(); err != nil {
+		t.Fatalf("git commit: %v: %s", err, out)
+	}
+	if out, err := hiddenCmd("git", "-C", path, "branch", "feature/other").CombinedOutput(); err != nil {
+		t.Fatalf("git branch: %v: %s", err, out)
+	}
+	if branches := workspaceBranches(path); len(branches) != 2 || branches[0] != "feature/other" || branches[1] != "feature/real" {
+		t.Fatalf("local branches = %v, want feature/other and feature/real", branches)
+	}
+	if branch := workspaceBranch(path); branch != "feature/real" {
+		t.Fatalf("listing branches changed checkout to %q", branch)
+	}
+	if out, err := hiddenCmd("git", "-C", path, "checkout", "--detach").CombinedOutput(); err != nil {
+		t.Fatalf("git checkout --detach: %v: %s", err, out)
+	}
+	if branch := workspaceBranch(path); branch != "" {
+		t.Fatalf("detached HEAD branch = %q, want unknown", branch)
 	}
 }
 
@@ -378,7 +428,7 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 		t.Fatal("expected hunk for a.go")
 	}
 
-	// 2. Commit ONLY hunkA; verify b.go stays uncommitted!
+	// 2. A selected hunk commits without including an unrelated working-tree hunk.
 	commitPayload, _ := json.Marshal(map[string]any{
 		"message": "feat(core): update a",
 		"hunkIds": []string{hunkA},
@@ -386,12 +436,10 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	recCommit := httptest.NewRecorder()
 	mux.ServeHTTP(recCommit, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(commitPayload)))
 	if recCommit.Code != http.StatusOK {
-		t.Fatalf("POST /api/git/commit failed (%d): %s", recCommit.Code, recCommit.Body.String())
+		t.Fatalf("selected hunk commit failed (%d): %s", recCommit.Code, recCommit.Body.String())
 	}
-	var commitResp map[string]any
-	_ = json.Unmarshal(recCommit.Body.Bytes(), &commitResp)
-	if commitResp["ok"] != true || commitResp["sha"] == "" {
-		t.Fatalf("unexpected commit response: %v", commitResp)
+	if got := runGitTestCmd(t, repoDir, "show", "HEAD:a.go"); !strings.Contains(got, "return 10") {
+		t.Fatalf("selected hunk was not committed: %q", got)
 	}
 	statusOut := runGitTestCmd(t, repoDir, "status", "--porcelain")
 	if !strings.Contains(statusOut, "b.go") || strings.Contains(statusOut, "a.go") {
@@ -428,8 +476,36 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	}
 	server.mu.Unlock()
 
+	for name, partitions := range map[string][][]map[string]any{
+		"unknown injected hunk": {
+			{{"id": "h1", "filePath": "x.go", "additions": 20, "deletions": 5}},
+			{{"id": "injected", "filePath": "evil.go", "additions": 15, "deletions": 2}},
+		},
+		"tampered file path": {
+			{{"id": "h1", "filePath": "evil.go", "additions": 20, "deletions": 5}},
+			{{"id": "h2", "filePath": "y.go", "additions": 15, "deletions": 2}},
+		},
+	} {
+		invalidBody, _ := json.Marshal(map[string]any{
+			"commit_id":  "slice-01",
+			"partitions": partitions,
+		})
+		invalidResponse := httptest.NewRecorder()
+		mux.ServeHTTP(invalidResponse, httptest.NewRequest(http.MethodPost, "/api/git/split", bytes.NewReader(invalidBody)))
+		if invalidResponse.Code != http.StatusBadRequest {
+			t.Fatalf("split accepted %s (%d): %s", name, invalidResponse.Code, invalidResponse.Body.String())
+		}
+		server.mu.RLock()
+		unchanged := len(server.state.StagedAtomicStack) == 1 && server.state.StagedAtomicStack[0].ID == "slice-01"
+		server.mu.RUnlock()
+		if !unchanged {
+			t.Fatalf("stack mutated after rejected %s", name)
+		}
+	}
+
 	splitBody, _ := json.Marshal(map[string]any{
-		"commit_id": "slice-01",
+		"commit_id":       "slice-01",
+		"new_slice_title": "test(parser): cover focused split",
 		"partitions": [][]map[string]any{
 			{{"id": "h1", "filePath": "x.go", "additions": 20, "deletions": 5}},
 			{{"id": "h2", "filePath": "y.go", "additions": 15, "deletions": 2}},
@@ -446,6 +522,10 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	}
 	p1ID := server.state.StagedAtomicStack[0].ID
 	p2ID := server.state.StagedAtomicStack[1].ID
+	if got := server.state.StagedAtomicStack[1]; got.Type != "test" || got.Scope != "parser" || got.Title != "cover focused split" || got.ConventionalHeader != "test(parser): cover focused split" {
+		server.mu.RUnlock()
+		t.Fatalf("new slice title not applied: %#v", got)
+	}
 	server.mu.RUnlock()
 
 	// 5. Rebase dry_run + ordered_commit_ids reorder

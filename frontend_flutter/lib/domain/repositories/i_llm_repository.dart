@@ -12,6 +12,7 @@ abstract class ILlmRepository {
     required List<FileDiff> diffs,
     required LlmProviderConfig provider,
     String? additionalContext,
+    String? baseBranch,
   });
 
   /// Generates a conventional commit message from selected diff hunks.

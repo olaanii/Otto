@@ -1,5 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as paths;
 import '../../core/constants/api_endpoints.dart';
+import '../../core/errors/failure.dart';
 import '../../core/network/sse_client.dart';
 import '../../data/datasources/daemon_rest_datasource.dart';
 import '../../data/datasources/daemon_sse_datasource.dart';
@@ -41,7 +43,8 @@ final gitRepositoryProvider = Provider<IGitRepository>((ref) {
   return GitRepositoryImpl(restDataSource: rest, sseDataSource: sse);
 });
 
-final fetchWorkspaceStateUseCaseProvider = Provider<FetchWorkspaceStateUseCase>((ref) {
+final fetchWorkspaceStateUseCaseProvider =
+    Provider<FetchWorkspaceStateUseCase>((ref) {
   final repo = ref.watch(gitRepositoryProvider);
   return FetchWorkspaceStateUseCase(repo);
 });
@@ -62,10 +65,16 @@ final gitEventsStreamProvider = StreamProvider<SseEvent>((ref) {
 });
 
 class WorkspaceState {
+  final String? commitError;
   final bool isLoading;
   final List<FileDiff> uncommittedDiffs;
   final StackDependencyGraph stackGraph;
   final String currentBranch;
+
+  /// Branch confirmed by the daemon for the currently open repository.
+  /// Empty means detached HEAD, unavailable Git, or an older daemon.
+  final String verifiedBranch;
+  final List<String> localBranches;
   final String? selectedCommitId;
   final String? errorMessage;
   final List<IdeAgentProfile> activeAgents;
@@ -78,16 +87,19 @@ class WorkspaceState {
   final List<String> recentWorkspaces;
 
   WorkspaceState({
+    this.commitError,
     this.isLoading = false,
     this.uncommittedDiffs = const [],
     StackDependencyGraph? stackGraph,
     this.currentBranch = 'main',
+    this.verifiedBranch = '',
+    this.localBranches = const [],
     this.selectedCommitId,
     this.errorMessage,
     List<IdeAgentProfile>? activeAgents,
     this.guardrailPolicy = const GuardrailPolicy(),
     this.repositoryPath = '',
-    this.repositoryName = 'Otto',
+    this.repositoryName = '',
     this.githubUser,
     this.githubAvatarUrl,
     this.isGithubConnected = false,
@@ -96,11 +108,15 @@ class WorkspaceState {
         activeAgents = activeAgents ?? IdeAgentProfile.defaults;
 
   WorkspaceState copyWith({
+    String? commitError,
     bool? isLoading,
     List<FileDiff>? uncommittedDiffs,
     StackDependencyGraph? stackGraph,
     String? currentBranch,
+    String? verifiedBranch,
+    List<String>? localBranches,
     String? selectedCommitId,
+    bool clearSelectedCommitId = false,
     String? errorMessage,
     List<IdeAgentProfile>? activeAgents,
     GuardrailPolicy? guardrailPolicy,
@@ -112,11 +128,16 @@ class WorkspaceState {
     List<String>? recentWorkspaces,
   }) {
     return WorkspaceState(
+      commitError: commitError,
       isLoading: isLoading ?? this.isLoading,
       uncommittedDiffs: uncommittedDiffs ?? this.uncommittedDiffs,
       stackGraph: stackGraph ?? this.stackGraph,
       currentBranch: currentBranch ?? this.currentBranch,
-      selectedCommitId: selectedCommitId ?? this.selectedCommitId,
+      verifiedBranch: verifiedBranch ?? this.verifiedBranch,
+      localBranches: localBranches ?? this.localBranches,
+      selectedCommitId: clearSelectedCommitId
+          ? null
+          : selectedCommitId ?? this.selectedCommitId,
       errorMessage: errorMessage,
       activeAgents: activeAgents ?? this.activeAgents,
       guardrailPolicy: guardrailPolicy ?? this.guardrailPolicy,
@@ -131,6 +152,7 @@ class WorkspaceState {
 }
 
 class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
+  int _refreshGeneration = 0;
   final FetchWorkspaceStateUseCase _fetchStateUseCase;
   final SliceDiffUseCase _sliceDiffUseCase;
   final PushAtomicStackUseCase _pushStackUseCase;
@@ -149,35 +171,99 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     refreshWorkspace();
   }
 
+  /// Poll editor connections without analyzing the working tree or replacing
+  /// the user's stack. A newer workspace refresh takes precedence.
+  Future<bool> refreshEditorStatus() async {
+    final ref = _ref;
+    if (ref == null || state.isLoading) return false;
+    final generation = _refreshGeneration;
+    final path = state.repositoryPath;
+    final response = await ref
+        .read(apiClientProvider)
+        .get<Map<String, dynamic>>(ApiEndpoints.antigravityStatus);
+    if (!mounted ||
+        generation != _refreshGeneration ||
+        state.repositoryPath != path) return false;
+    final data = response.data;
+    final raw = data?['ideProfiles'];
+    final reportedPath = data?['worktreePath'];
+    if (data?['ok'] != true ||
+        raw is! List ||
+        reportedPath is! String ||
+        !paths.equals(reportedPath, path)) {
+      throw StateError('Editor status unavailable for the current workspace.');
+    }
+    final profiles = raw
+        .cast<Map<String, dynamic>>()
+        .map(IdeAgentProfile.fromJson)
+        .toList(growable: false);
+    state = state.copyWith(
+      activeAgents: profiles,
+      errorMessage: state.errorMessage,
+      commitError: state.commitError,
+    );
+    return true;
+  }
+
   Future<void> refreshWorkspace() async {
+    final generation = ++_refreshGeneration;
+    final previousRepositoryPath = state.repositoryPath;
+    bool current() =>
+        mounted &&
+        generation == _refreshGeneration &&
+        state.repositoryPath == previousRepositoryPath;
     state = state.copyWith(isLoading: true, errorMessage: null);
     try {
       final res = await _fetchStateUseCase();
+      if (!current()) return;
       String repoPath = state.repositoryPath;
       String repoName = state.repositoryName;
       bool isGhConnected = state.isGithubConnected;
       String? ghUser = state.githubUser;
       String? ghAvatar = state.githubAvatarUrl;
       List<String> recents = state.recentWorkspaces;
+      String verifiedBranch = '';
+      String currentBranch = res.currentBranch;
+      List<String> localBranches = const [];
 
       if (_ref != null) {
         try {
           final client = _ref.read(apiClientProvider);
-          final stateResp = await client.get<Map<String, dynamic>>(ApiEndpoints.workspaceState);
+          final stateResp = await client
+              .get<Map<String, dynamic>>(ApiEndpoints.workspaceState);
+          if (!current()) return;
           final data = stateResp.data ?? {};
-          final gh = data['githubConfig'] is Map ? data['githubConfig'] as Map : {};
+          final gh =
+              data['githubConfig'] is Map ? data['githubConfig'] as Map : {};
           isGhConnected = gh['connected'] == true;
           ghUser = (gh['userLogin'] ?? gh['userName']) as String?;
           ghAvatar = gh['avatarUrl'] as String?;
-          final ag = data['antigravity'] is Map ? data['antigravity'] as Map : {};
-          repoPath = (ag['worktreePath'] ?? data['worktreePath'] ?? repoPath) as String;
+          final ag =
+              data['antigravity'] is Map ? data['antigravity'] as Map : {};
+          repoPath = (ag['worktreePath'] ?? data['worktreePath'] ?? repoPath)
+              as String;
           if (repoPath.isNotEmpty) {
             final normalized = repoPath.replaceAll(r'\', '/');
-            final parts = normalized.split('/').where((s) => s.isNotEmpty).toList();
+            final parts =
+                normalized.split('/').where((s) => s.isNotEmpty).toList();
             if (parts.isNotEmpty) repoName = parts.last;
           }
 
-          final recentResp = await client.get<Map<String, dynamic>>(ApiEndpoints.workspaceRecent);
+          final recentResp = await client
+              .get<Map<String, dynamic>>(ApiEndpoints.workspaceRecent);
+          if (!current()) return;
+          final recentCurrent = recentResp.data?['current'] as String? ?? '';
+          if (recentCurrent.isNotEmpty && recentCurrent == repoPath) {
+            verifiedBranch = recentResp.data?['currentBranch'] as String? ?? '';
+            // Git has no symbolic branch during a rebase or detached checkout.
+            // The configured default branch does not describe that checkout.
+            currentBranch = verifiedBranch.isEmpty ? 'HEAD' : verifiedBranch;
+            localBranches =
+                (recentResp.data?['branches'] as List<dynamic>? ?? const [])
+                    .whereType<String>()
+                    .where((branch) => branch.isNotEmpty)
+                    .toList();
+          }
           final rawRecent = recentResp.data?['recent'] as List<dynamic>? ?? [];
           if (rawRecent.isNotEmpty) {
             recents = rawRecent.map((e) => e.toString()).toList();
@@ -194,19 +280,28 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
         } catch (_) {}
       }
 
+      if (!current()) return;
+      final repositoryChanged = previousRepositoryPath.isNotEmpty &&
+          repoPath.isNotEmpty &&
+          previousRepositoryPath != repoPath;
+
       state = state.copyWith(
         isLoading: false,
         uncommittedDiffs: res.uncommittedDiffs,
         stackGraph: res.stackGraph,
-        currentBranch: res.currentBranch,
+        currentBranch: currentBranch,
+        verifiedBranch: verifiedBranch,
+        localBranches: localBranches,
         repositoryPath: repoPath,
         repositoryName: repoName,
         isGithubConnected: isGhConnected,
         githubUser: ghUser,
         githubAvatarUrl: ghAvatar,
         recentWorkspaces: recents,
+        clearSelectedCommitId: repositoryChanged,
       );
     } catch (e) {
+      if (!current()) return;
       state = state.copyWith(
         isLoading: false,
         errorMessage: e.toString(),
@@ -214,10 +309,38 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     }
   }
 
-  void selectCommit(String? commitId) {
-    state = state.copyWith(selectedCommitId: commitId);
+  // The split response already contains the saved partitions. Reanalyzing
+  // here would replace them with a new automatic plan.
+  bool applySplit(
+      WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) {
+    if (!identical(before.stackGraph, state.stackGraph) ||
+        before.repositoryPath != state.repositoryPath ||
+        before.currentBranch != state.currentBranch ||
+        parts.length != 2) return false;
+    final commits = state.stackGraph.commits.toList();
+    final index = commits.indexWhere((c) => c.id == sourceId);
+    if (index < 0) return false;
+    commits.replaceRange(index, index + 1, parts);
+    final next = index + parts.length;
+    if (next < commits.length) {
+      commits[next] =
+          commits[next].copyWith(parentCommitId: parts.last.branchName);
+    }
+    state = state.copyWith(
+        stackGraph: StackDependencyGraph(commits: commits),
+        selectedCommitId: parts.first.id);
+    return true;
   }
 
+  void selectCommit(String? commitId) {
+    state = state.copyWith(
+      selectedCommitId: commitId,
+      clearSelectedCommitId: commitId == null,
+    );
+  }
+
+  /// Immediately clears repository-specific data after the daemon switches
+  /// paths, before the replacement workspace fetch completes.
   void updateGuardrailPolicy(GuardrailPolicy policy) {
     state = state.copyWith(guardrailPolicy: policy);
   }
@@ -242,7 +365,12 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       await refreshWorkspace();
       return commit;
     } catch (e) {
-      state = state.copyWith(isLoading: false, errorMessage: e.toString());
+      final message = e is Failure ? e.message : e.toString();
+      state = state.copyWith(
+          isLoading: false,
+          commitError: message.contains('is stale or not part')
+              ? 'The selection has changed. Refresh the workspace and select the changes again.'
+              : message);
       return null;
     }
   }
@@ -261,7 +389,31 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   }
 }
 
-final workspaceProvider = StateNotifierProvider<WorkspaceNotifier, WorkspaceState>((ref) {
+extension WorkspaceNotifierWorkspaceSwitch on WorkspaceNotifier {
+  /// Clears repository-specific data before the replacement fetch completes.
+  void prepareForWorkspaceSwitch(String repositoryPath) {
+    final cleanPath = repositoryPath.trim();
+    final parts = cleanPath
+        .split(RegExp(r'[\\/]'))
+        .where((part) => part.isNotEmpty)
+        .toList();
+    state = state.copyWith(
+      isLoading: true,
+      uncommittedDiffs: const [],
+      stackGraph: StackDependencyGraph(commits: const []),
+      currentBranch: '',
+      verifiedBranch: '',
+      localBranches: const [],
+      clearSelectedCommitId: true,
+      errorMessage: null,
+      repositoryPath: cleanPath,
+      repositoryName: parts.isEmpty ? cleanPath : parts.last,
+    );
+  }
+}
+
+final workspaceProvider =
+    StateNotifierProvider<WorkspaceNotifier, WorkspaceState>((ref) {
   final fetch = ref.watch(fetchWorkspaceStateUseCaseProvider);
   final slice = ref.watch(sliceDiffUseCaseProvider);
   final push = ref.watch(pushAtomicStackUseCaseProvider);

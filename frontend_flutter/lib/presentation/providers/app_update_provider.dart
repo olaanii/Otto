@@ -41,7 +41,8 @@ class AppUpdateState {
   bool get showRestartButton => isReady || isApplying;
 
   factory AppUpdateState.fromJson(Map<String, dynamic> json) {
-    final rawStatus = (json['status'] as String?)?.trim().toLowerCase() ?? 'idle';
+    final rawStatus =
+        (json['status'] as String?)?.trim().toLowerCase() ?? 'idle';
     final phase = switch (rawStatus) {
       'checking' => AppUpdatePhase.checking,
       'downloading' => AppUpdatePhase.downloading,
@@ -53,9 +54,10 @@ class AppUpdateState {
 
     return AppUpdateState(
       phase: phase,
-      currentVersion: (json['currentVersion'] as String?)?.trim().isNotEmpty == true
-          ? (json['currentVersion'] as String).trim()
-          : '1.0.0',
+      currentVersion:
+          (json['currentVersion'] as String?)?.trim().isNotEmpty == true
+              ? (json['currentVersion'] as String).trim()
+              : '1.0.0',
       latestVersion: (json['latestVersion'] as String?)?.trim(),
       releaseNotes: (json['releaseNotes'] as String?)?.trim(),
       releaseUrl: (json['releaseUrl'] as String?)?.trim(),
@@ -95,7 +97,7 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
     bool enableAutoPoll = true,
   })  : _client = client,
         _stopDaemon = stopDaemon ?? DaemonSupervisor.instance.stopManagedDaemon,
-        _quitApp = quitApp ?? WindowManagerService.instance.quitApplication,
+        _quitApp = quitApp ?? WindowManagerService.instance.requestQuit,
         super(const AppUpdateState()) {
     if (enableAutoPoll && !Platform.environment.containsKey('FLUTTER_TEST')) {
       unawaited(refreshStatus());
@@ -117,7 +119,8 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
 
   Future<void> refreshStatus() async {
     try {
-      final resp = await _client.get<Map<String, dynamic>>(ApiEndpoints.updatesStatus);
+      final resp =
+          await _client.get<Map<String, dynamic>>(ApiEndpoints.updatesStatus);
       final data = resp.data;
       if (data != null && mounted) {
         state = AppUpdateState.fromJson(data);
@@ -130,7 +133,8 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
   Future<void> checkForUpdates() async {
     state = state.copyWith(phase: AppUpdatePhase.checking, error: null);
     try {
-      final resp = await _client.post<Map<String, dynamic>>(ApiEndpoints.updatesCheck);
+      final resp =
+          await _client.post<Map<String, dynamic>>(ApiEndpoints.updatesCheck);
       final data = resp.data;
       if (data != null && mounted) {
         state = AppUpdateState.fromJson(data);
@@ -163,7 +167,8 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
   }
 }
 
-final appUpdateProvider = StateNotifierProvider<AppUpdateNotifier, AppUpdateState>((ref) {
+final appUpdateProvider =
+    StateNotifierProvider<AppUpdateNotifier, AppUpdateState>((ref) {
   final client = ref.watch(apiClientProvider);
   final notifier = AppUpdateNotifier(client: client);
 

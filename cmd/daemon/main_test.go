@@ -239,11 +239,21 @@ func TestAntigravityConnectAndStatusEndpoints(t *testing.T) {
 	t.Setenv("CLERK_OAUTH_AUTHORIZE_URL", "")
 	t.Setenv("CLERK_PUBLISHABLE_KEY", "")
 	t.Setenv("CLERK_FRONTEND_API", "")
+	t.Setenv("CLERK_OAUTH_CLIENT_ID", "")
 	reqLogin := httptest.NewRequest(http.MethodGet, "/auth/login?format=json", nil)
 	recLogin := httptest.NewRecorder()
 	mux.ServeHTTP(recLogin, reqLogin)
 	if recLogin.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /auth/login without Clerk OAuth config expected 503, got %d", recLogin.Code)
+	}
+
+	// A configured authorize endpoint without the OAuth app client ID must not
+	// send users to Clerk's generic authorization error page.
+	t.Setenv("CLERK_OAUTH_AUTHORIZE_URL", "https://clerk.example.test/oauth/authorize")
+	recMissingClientID := httptest.NewRecorder()
+	mux.ServeHTTP(recMissingClientID, httptest.NewRequest(http.MethodGet, "/auth/login?format=json", nil))
+	if recMissingClientID.Code != http.StatusServiceUnavailable || !strings.Contains(recMissingClientID.Body.String(), "CLERK_OAUTH_CLIENT_ID") {
+		t.Fatalf("GET /auth/login without OAuth client ID should return an actionable 503, got %d: %s", recMissingClientID.Code, recMissingClientID.Body.String())
 	}
 
 	// 4. GET /api/antigravity/status
@@ -362,6 +372,7 @@ func TestAuthSessionAndPKCECallbackFlow(t *testing.T) {
 	t.Setenv("CLERK_SECRET_KEY", "sk_test_pkce")
 	t.Setenv("CLERK_API_URL", clerkMock.URL)
 	t.Setenv("CLERK_OAUTH_AUTHORIZE_URL", clerkMock.URL+"/oauth/authorize")
+	t.Setenv("CLERK_OAUTH_CLIENT_ID", "client_otto_test")
 	t.Setenv("CLERK_OAUTH_TOKEN_URL", clerkMock.URL+"/v1/oauth/token")
 
 	server, mux := setupTestServer(t)
@@ -400,6 +411,13 @@ func TestAuthSessionAndPKCECallbackFlow(t *testing.T) {
 	authURL, _ := loginResp["url"].(string)
 	if state == "" || challenge == "" || !strings.Contains(authURL, "code_challenge_method=S256") {
 		t.Fatalf("Invalid PKCE login response: %+v", loginResp)
+	}
+	parsedAuthURL, err := url.Parse(authURL)
+	if err != nil {
+		t.Fatalf("Invalid authorization URL: %v", err)
+	}
+	if got := parsedAuthURL.Query().Get("client_id"); got != "client_otto_test" {
+		t.Fatalf("Authorization URL is missing the configured OAuth client ID: %q", got)
 	}
 	if strings.Contains(authURL, "tough-escargot-7465") {
 		t.Fatalf("Hardcoded Clerk URL leaked into authURL: %s", authURL)

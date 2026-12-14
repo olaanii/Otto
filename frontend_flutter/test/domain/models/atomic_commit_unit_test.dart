@@ -3,7 +3,36 @@ import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
 
 void main() {
   group('AtomicCommitUnit.fromJson Schema Resilience', () {
-    test('parses server format with title, totalAdditions, totalDeletions, parentBranch, and pr_open', () {
+    test('retains full daemon stack hunk details for a safe split', () {
+      final unit = AtomicCommitUnit.fromJson({
+        'id': 'slice-1',
+        'title': 'combined changes',
+        'type': 'feat',
+        'branchName': 'feature',
+        'hunks': [
+          {
+            'id': 'hunk-1',
+            'filePath': 'lib/parser.dart',
+            'additions': 1,
+            'deletions': 1,
+            'diffSnippet': '@@ -4 +4 @@\n-return oldValue\n+return newValue',
+          },
+        ],
+      });
+
+      expect(unit.proposedHunks, hasLength(1));
+      expect(unit.includedHunks, hasLength(1));
+      expect(unit.includedHunks!.single.id, 'hunk-1');
+      expect(unit.includedHunks!.single.filePath, 'lib/parser.dart');
+      expect(unit.includedHunks!.single.additionsCount, 1);
+      expect(unit.includedHunks!.single.deletionsCount, 1);
+      expect(unit.includedHunks!.single.oldStart, 4);
+      expect(unit.includedHunks!.single.newStart, 4);
+    });
+
+    test(
+        'parses server format with title, totalAdditions, totalDeletions, parentBranch, and pr_open',
+        () {
       final json = {
         'id': 'commit-abc',
         'title': 'feat(auth): add PKCE validator',
@@ -31,7 +60,8 @@ void main() {
       expect(unit.status, CommitStatus.inReview);
       expect(unit.isPushed, true);
       expect(unit.prNumber, 144);
-      expect(unit.changedFiles, containsAll(['lib/auth.dart', 'lib/verifier.dart']));
+      expect(unit.changedFiles,
+          containsAll(['lib/auth.dart', 'lib/verifier.dart']));
     });
 
     test('seamlessly maps all status string variants', () {
@@ -55,11 +85,14 @@ void main() {
           'summary': 'test commit',
           'status': entry.key,
         });
-        expect(unit.status, entry.value, reason: 'Failed for status string: ${entry.key}');
+        expect(unit.status, entry.value,
+            reason: 'Failed for status string: ${entry.key}');
       }
     });
 
-    test('falls back to client format (summary, additions, deletions, parentCommitId)', () {
+    test(
+        'falls back to client format (summary, additions, deletions, parentCommitId)',
+        () {
       final json = {
         'id': 'client-commit',
         'summary': 'fix: handle null pointer',
@@ -78,7 +111,8 @@ void main() {
       expect(unit.status, CommitStatus.draft);
     });
 
-    test('falls back to bodyBullets and sha if description and id are absent', () {
+    test('falls back to bodyBullets and sha if description and id are absent',
+        () {
       final json = {
         'sha': '8f4e2c1',
         'title': 'refactor(core): streamline DAG traversal',
@@ -100,7 +134,9 @@ void main() {
       expect(unit.status, CommitStatus.readyToPush);
     });
 
-    test('toJson generates bidirectional schema with title, totalAdditions, parentBranch', () {
+    test(
+        'toJson generates bidirectional schema with title, totalAdditions, parentBranch',
+        () {
       final unit = AtomicCommitUnit(
         id: 'c-test',
         summary: 'feat: test commit',

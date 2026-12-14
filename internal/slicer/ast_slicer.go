@@ -99,7 +99,16 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 	if len(docFiles) > 0 {
 		docBatches := s.batchFiles(docFiles)
 		for _, batch := range docBatches {
-			unit := s.createCommitUnit(unitIndex, "docs", "plans", "add architecture plan", batch, currentBase)
+			scope, summary := "", fmt.Sprintf("update %d documents", len(batch))
+			for _, file := range batch {
+				if strings.Contains(strings.ToLower(diffFilePath(file)), "plan") {
+					scope = "plans"
+				}
+			}
+			if len(batch) == 1 {
+				summary = fileChangeSummary(batch[0])
+			}
+			unit := s.createCommitUnit(unitIndex, "docs", scope, summary, batch, currentBase)
 			units = append(units, unit)
 			currentBase = unit.BranchName
 			unitIndex++
@@ -149,7 +158,10 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 				if chunkIntent == "" {
 					chunkIntent = intent
 				}
-				summary := fmt.Sprintf("implement %s logic", chunkScope)
+				summary := fileChangeSummary(impl)
+				if strings.EqualFold(filepath.Ext(path), ".txt") {
+					chunkIntent, chunkScope = "chore", ""
+				}
 				unit := s.createCommitUnit(unitIndex, chunkIntent, chunkScope, summary, []*git.FileDiff{chunk}, currentBase)
 				units = append(units, unit)
 				currentBase = unit.BranchName
@@ -182,7 +194,10 @@ func (s *ASTSlicer) SliceDiffReport(report *git.DiffReport, baseBranch string) [
 			if scope == "" {
 				scope = git.ExtractModuleScope(testPath)
 			}
-			summary := fmt.Sprintf("add test coverage for %s", scope)
+			if strings.EqualFold(scope, strings.TrimPrefix(filepath.Ext(testPath), ".")) {
+				scope = ""
+			}
+			summary := fileChangeSummary(testFile)
 			unit := s.createCommitUnit(unitIndex, "test", scope, summary, []*git.FileDiff{testFile}, currentBase)
 			units = append(units, unit)
 			currentBase = unit.BranchName
@@ -309,7 +324,7 @@ func (s *ASTSlicer) createCommitUnit(index int, commitType, scope, summary strin
 	bullets := GenerateRationaleBullets(commitType, scope, filePaths, totalLOC, "")
 	fullMsg := BuildFullCommitMessage(header, bullets)
 
-	branchSlug := strings.ToLower(fmt.Sprintf("%s-%s", commitType, scope))
+	branchSlug := strings.TrimSuffix(strings.ToLower(fmt.Sprintf("%s-%s", commitType, scope)), "-")
 	branchSlug = strings.ReplaceAll(branchSlug, "/", "-")
 	branchSlug = strings.ReplaceAll(branchSlug, "_", "-")
 	branchName := fmt.Sprintf("otto/%d-%s", index, branchSlug)
@@ -329,6 +344,19 @@ func (s *ASTSlicer) createCommitUnit(index int, commitType, scope, summary strin
 		Rationale:   bullets,
 		PRTitle:     header,
 	}
+}
+
+func fileChangeSummary(file *git.FileDiff) string {
+	verb := "update"
+	switch file.Status {
+	case git.FileStatusAdded:
+		verb = "add"
+	case git.FileStatusDeleted:
+		verb = "remove"
+	case git.FileStatusRenamed:
+		verb = "rename"
+	}
+	return verb + " " + filepath.Base(diffFilePath(file))
 }
 
 func isDocPlan(path string) bool {

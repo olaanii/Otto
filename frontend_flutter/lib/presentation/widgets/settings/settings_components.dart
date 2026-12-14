@@ -7,16 +7,20 @@ class SettingsPalette {
 
   const SettingsPalette(this.isDark);
 
-  Color get surface =>
-      isDark ? FluentMicaColors.micaBaseDark : FluentMicaColors.layerBackgroundLight;
+  Color get surface => isDark
+      ? FluentMicaColors.micaBaseDark
+      : FluentMicaColors.layerBackgroundLight;
   Color get recessedSurface =>
       isDark ? FluentMicaColors.navBackground : FluentMicaColors.micaBaseLight;
-  Color get cardBg =>
-      isDark ? FluentMicaColors.cardBackground : FluentMicaColors.layerBackgroundAltLight;
-  Color get border =>
-      isDark ? FluentMicaColors.borderDefault : FluentMicaColors.borderDefault.withValues(alpha: 0.14);
-  Color get inputBg =>
-      isDark ? FluentMicaColors.cardBackground : FluentMicaColors.layerBackgroundLight;
+  Color get cardBg => isDark
+      ? FluentMicaColors.cardBackground
+      : FluentMicaColors.layerBackgroundAltLight;
+  Color get border => isDark
+      ? FluentMicaColors.borderDefault
+      : FluentMicaColors.borderDefault.withValues(alpha: 0.14);
+  Color get inputBg => isDark
+      ? FluentMicaColors.cardBackground
+      : FluentMicaColors.layerBackgroundLight;
   Color get inputBorder =>
       isDark ? const Color(0xFF3D3D3D) : const Color(0xFFD0D0D0);
   Color get buttonDefaultBg =>
@@ -28,12 +32,15 @@ class SettingsPalette {
   Color get buttonPrimaryFg => isDark ? Colors.black : Colors.white;
   Color get accent =>
       isDark ? FluentMicaColors.accentDefault : FluentMicaColors.accentDark;
-  Color get textPrimary =>
-      isDark ? FluentMicaColors.textPrimaryDark : FluentMicaColors.textPrimaryLight;
-  Color get textSecondary =>
-      isDark ? FluentMicaColors.textSecondaryDark : FluentMicaColors.textSecondaryLight;
-  Color get textTertiary =>
-      isDark ? FluentMicaColors.textTertiaryDark : FluentMicaColors.textTertiaryLight;
+  Color get textPrimary => isDark
+      ? FluentMicaColors.textPrimaryDark
+      : FluentMicaColors.textPrimaryLight;
+  Color get textSecondary => isDark
+      ? FluentMicaColors.textSecondaryDark
+      : FluentMicaColors.textSecondaryLight;
+  Color get textTertiary => isDark
+      ? FluentMicaColors.textTertiaryDark
+      : FluentMicaColors.textTertiaryLight;
   Color get statusReady => FluentMicaColors.statusReady;
   Color get statusReadyBg =>
       isDark ? const Color(0xFF1F3A2A) : const Color(0xFFE6F4EA);
@@ -41,6 +48,16 @@ class SettingsPalette {
       isDark ? const Color(0xFF1F6F3A) : const Color(0xFF2E7D32);
   Color get danger =>
       isDark ? FluentMicaColors.dangerText : const Color(0xFFC5221F);
+  Color get errorBg =>
+      isDark ? const Color(0xFF3B2020) : const Color(0xFFFCE8E6);
+  Color get errorBorder =>
+      isDark ? const Color(0xFF7A3B3B) : const Color(0xFFF1B5B1);
+  Color get errorText => danger;
+  Color get successBg =>
+      isDark ? const Color(0xFF1F3A2A) : const Color(0xFFE6F4EA);
+  Color get successBorder =>
+      isDark ? const Color(0xFF356B46) : const Color(0xFF9BCBA6);
+  Color get successText => statusReady;
 }
 
 /// Consistent section heading + description used at the top of each settings tab.
@@ -137,7 +154,8 @@ class SettingsPrimaryButton extends StatelessWidget {
         style: FilledButton.styleFrom(
           backgroundColor: palette.buttonPrimaryBg,
           foregroundColor: palette.buttonPrimaryFg,
-          disabledBackgroundColor: palette.buttonPrimaryBg.withValues(alpha: 0.5),
+          disabledBackgroundColor:
+              palette.buttonPrimaryBg.withValues(alpha: 0.5),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
           textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
@@ -180,10 +198,12 @@ class SettingsDefaultButton extends StatelessWidget {
       child: OutlinedButton(
         onPressed: onPressed,
         style: OutlinedButton.styleFrom(
-          backgroundColor: palette.buttonDefaultBg.withValues(alpha: disabled ? 0.5 : 1),
+          backgroundColor:
+              palette.buttonDefaultBg.withValues(alpha: disabled ? 0.5 : 1),
           foregroundColor: textColor ?? palette.textPrimary,
           side: BorderSide(
-            color: palette.buttonDefaultBorder.withValues(alpha: disabled ? 0.5 : 1),
+            color: palette.buttonDefaultBorder
+                .withValues(alpha: disabled ? 0.5 : 1),
           ),
           padding: const EdgeInsets.symmetric(horizontal: 16),
           shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(4)),
@@ -226,7 +246,8 @@ class SettingsTextField extends StatelessWidget {
           filled: true,
           fillColor: palette.inputBg,
           isDense: true,
-          contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          contentPadding:
+              const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
           enabledBorder: OutlineInputBorder(
             borderRadius: BorderRadius.circular(4),
             borderSide: BorderSide(color: palette.inputBorder),

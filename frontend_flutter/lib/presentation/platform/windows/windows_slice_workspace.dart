@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
+import 'check_status_text.dart';
 import 'package:flutter_svg/flutter_svg.dart';
+import '../../../core/platform/slice_check_runner.dart';
 import '../../../domain/models/atomic_commit_unit.dart';
+import '../../../domain/models/diff_hunk.dart';
 import '../../../domain/models/guardrail_policy.dart';
 import 'windows_fluent_theme.dart';
 
@@ -10,8 +13,15 @@ class OttoCommitInspector extends StatefulWidget {
   final int sliceIndex;
   final int totalSlices;
   final int maxLoc;
+  final GuardrailPolicy policy;
   final VoidCallback onInspectSplitDiff;
-  final VoidCallback onApproveAndCommit;
+  final SliceCheckResult? checkResult;
+  final List<FileDiff> currentDiffs;
+  final bool isRunningChecks;
+  final bool checksFirst;
+  final VoidCallback? onStopChecks;
+  final bool canRunChecks;
+  final VoidCallback onRunChecks;
 
   const OttoCommitInspector({
     super.key,
@@ -19,8 +29,15 @@ class OttoCommitInspector extends StatefulWidget {
     required this.sliceIndex,
     required this.totalSlices,
     this.maxLoc = 80,
+    this.policy = const GuardrailPolicy(),
     required this.onInspectSplitDiff,
-    required this.onApproveAndCommit,
+    required this.onRunChecks,
+    this.checkResult,
+    this.currentDiffs = const [],
+    this.isRunningChecks = false,
+    this.checksFirst = false,
+    this.onStopChecks,
+    this.canRunChecks = true,
   });
 
   @override
@@ -29,18 +46,22 @@ class OttoCommitInspector extends StatefulWidget {
 
 class _OttoCommitInspectorState extends State<OttoCommitInspector> {
   bool _inspectHovered = false;
-  bool _approveHovered = false;
 
   @override
   Widget build(BuildContext context) {
     final c = widget.commit;
-    final locUsed = c?.totalLoc ?? 36;
+    final locUsed = c?.totalLoc ?? 0;
     final locLeft = (widget.maxLoc - locUsed).clamp(0, widget.maxLoc);
-    final progress = (locUsed / widget.maxLoc).clamp(0.0, 1.0);
-    final title = c?.conventionalTitle ?? 'refactor(diff): extract tokenizer';
-    final files = (c?.changedFiles.isNotEmpty ?? false)
-        ? c!.changedFiles
-        : const ['diff/tokenizer.go', 'diff/tokenizer_test.go'];
+    final progress = widget.maxLoc > 0
+        ? (locUsed / widget.maxLoc).clamp(0.0, 1.0)
+        : (locUsed > 0 ? 1.0 : 0.0);
+    final violations = c == null
+        ? <String>[]
+        : widget.policy
+            .copyWith(maxLocPerCommit: widget.maxLoc)
+            .validateCommit(c);
+    final title = c?.conventionalTitle ?? 'No slice selected';
+    final files = c?.changedFiles ?? const <String>[];
 
     return Container(
       width: 390,
@@ -58,6 +79,17 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  if (widget.checksFirst) ...[
+                    Text('Checks',
+                        style: OttoTypography.inter(
+                          size: 16,
+                          weight: FontWeight.w600,
+                          color: OttoColors.accentCyan,
+                        )),
+                    const SizedBox(height: 8),
+                    _checksCard(),
+                    const SizedBox(height: 20),
+                  ],
                   Container(
                     padding: const EdgeInsets.only(bottom: 13),
                     decoration: const BoxDecoration(
@@ -107,26 +139,16 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Row(
-                    children: [
-                      SvgPicture.asset(
-                        'assets/icons/icon_check_circle.svg',
-                        width: 13,
-                        height: 13,
-                      ),
-                      const SizedBox(width: 4),
-                      Flexible(
-                        child: Text(
-                          'Conventional commit · valid',
-                          style: OttoTypography.inter(
+                  if (c != null)
+                    Text(
+                        violations.isEmpty
+                            ? 'Slicing rules passed'
+                            : violations.join('\n'),
+                        style: OttoTypography.inter(
                             size: 12,
-                            color: OttoColors.statusGreen,
-                          ),
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                      ),
-                    ],
-                  ),
+                            color: violations.isEmpty
+                                ? OttoColors.statusGreen
+                                : OttoColors.statusYellow)),
                   const SizedBox(height: 20),
                   Text(
                     'LOC budget',
@@ -153,7 +175,9 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                       ),
                       Flexible(
                         child: Text(
-                          '$locLeft LOC left in this slice',
+                          locUsed > widget.maxLoc
+                              ? '${locUsed - widget.maxLoc} lines over the limit'
+                              : '$locLeft LOC left in this slice',
                           style: OttoTypography.inter(
                             size: 12,
                             color: OttoColors.textSecondary,
@@ -181,7 +205,7 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                   ),
                   const SizedBox(height: 20),
                   Text(
-                    'Files (${files.length})',
+                    'Files (${files.length} / ${widget.policy.maxFilesPerCommit})',
                     style: OttoTypography.inter(
                       size: 12,
                       weight: FontWeight.w600,
@@ -190,107 +214,86 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                   ),
                   const SizedBox(height: 8),
                   for (var i = 0; i < files.length; i++)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 4),
-                      padding: const EdgeInsets.all(9),
-                      decoration: BoxDecoration(
-                        color: OttoColors.surface,
-                        borderRadius: BorderRadius.circular(OttoRadii.chip),
-                        border: Border.all(color: OttoColors.border, width: 1),
-                      ),
-                      child: Row(
-                        children: [
-                          Text(
-                            'M',
-                            style: OttoTypography.mono(
-                              size: 11.5,
-                              color: OttoColors.statusYellow,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: Text(
-                              files[i],
-                              style: OttoTypography.mono(
-                                size: 11.5,
-                                color: OttoColors.textPrimary,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text.rich(
-                            TextSpan(
-                              children: [
-                                TextSpan(
-                                  text: '+${c != null ? (i == 0 ? c.additions : 8) : 14}',
-                                  style: OttoTypography.mono(
-                                    size: 11.5,
-                                    color: OttoColors.statusGreen,
-                                  ),
-                                ),
-                                TextSpan(
-                                  text: ' ',
-                                  style: OttoTypography.mono(size: 11.5),
-                                ),
-                                TextSpan(
-                                  text: '-${c != null ? (i == 0 ? c.deletions : 5) : 9}',
-                                  style: OttoTypography.mono(
-                                    size: 11.5,
-                                    color: OttoColors.dangerRed,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  const SizedBox(height: 20),
-                  Text(
-                    'Coupled test',
-                    style: OttoTypography.inter(
-                      size: 12,
-                      weight: FontWeight.w600,
-                      color: OttoColors.textMuted,
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Expanded(
+                    Builder(builder: (context) {
+                      final selectedRefs = c?.proposedHunks
+                          ?.where((ref) => ref.filePath == files[i])
+                          .toList();
+                      final selectedIds =
+                          selectedRefs?.map((ref) => ref.id).toSet() ??
+                              const <String>{};
+                      final scopedHunks = selectedIds.isEmpty
+                          ? const <DiffHunk>[]
+                          : widget.currentDiffs
+                              .where((diff) => diff.filePath == files[i])
+                              .expand((diff) => diff.hunks)
+                              .where((hunk) => selectedIds.contains(hunk.id))
+                              .toList();
+                      final hasExactStats = selectedRefs != null &&
+                          selectedRefs.isNotEmpty &&
+                          scopedHunks.length == selectedIds.length;
+                      return Container(
+                        margin: const EdgeInsets.only(bottom: 4),
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: OttoColors.surface,
+                          borderRadius: BorderRadius.circular(OttoRadii.chip),
+                          border:
+                              Border.all(color: OttoColors.border, width: 1),
+                        ),
                         child: Row(
                           children: [
-                            SvgPicture.asset(
-                              'assets/icons/icon_check_circle.svg',
-                              width: 13,
-                              height: 13,
-                            ),
-                            const SizedBox(width: 4),
-                            Flexible(
+                            const Icon(Icons.insert_drive_file_outlined,
+                                size: 14, color: OttoColors.textMuted),
+                            const SizedBox(width: 8),
+                            Expanded(
                               child: Text(
-                                '${files.length > 1 ? files[1].split('/').last : 'tokenizer_test.go'} · 6 passed',
+                                files[i],
                                 style: OttoTypography.mono(
                                   size: 11.5,
-                                  color: OttoColors.statusGreen,
+                                  color: OttoColors.textPrimary,
                                 ),
                                 overflow: TextOverflow.ellipsis,
                               ),
                             ),
+                            if (hasExactStats) ...[
+                              const SizedBox(width: 8),
+                              Text.rich(
+                                TextSpan(children: [
+                                  TextSpan(
+                                    text:
+                                        '+${scopedHunks.fold<int>(0, (n, h) => n + h.additionsCount)}',
+                                    style: OttoTypography.mono(
+                                        size: 11.5,
+                                        color: OttoColors.statusGreen),
+                                  ),
+                                  const TextSpan(text: ' '),
+                                  TextSpan(
+                                    text:
+                                        '-${scopedHunks.fold<int>(0, (n, h) => n + h.deletionsCount)}',
+                                    style: OttoTypography.mono(
+                                        size: 11.5,
+                                        color: OttoColors.dangerRed),
+                                  ),
+                                ]),
+                              ),
+                            ],
                           ],
                         ),
+                      );
+                    }),
+                  if (!widget.checksFirst) ...[
+                    const SizedBox(height: 20),
+                    Text(
+                      'Checks',
+                      style: OttoTypography.inter(
+                        size: 12,
+                        weight: FontWeight.w600,
+                        color: OttoColors.textMuted,
                       ),
-                      const SizedBox(width: 8),
-                      Text(
-                        '0.42s',
-                        style: OttoTypography.mono(
-                          size: 11.5,
-                          color: OttoColors.textMuted,
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                    const SizedBox(height: 4),
+                    _checksCard(),
+                  ],
                 ],
               ),
             ),
@@ -305,6 +308,37 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
+                SizedBox(
+                  height: 36,
+                  child: OutlinedButton.icon(
+                    onPressed: widget.isRunningChecks
+                        ? widget.onStopChecks
+                        : widget.canRunChecks
+                            ? widget.onRunChecks
+                            : null,
+                    icon: widget.isRunningChecks
+                        ? const SizedBox.square(
+                            dimension: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2),
+                          )
+                        : const Icon(Icons.play_arrow_rounded, size: 16),
+                    label: Text(widget.isRunningChecks
+                        ? (widget.onStopChecks == null
+                            ? 'Running checks…'
+                            : 'Stop checks')
+                        : widget.checkResult == null
+                            ? 'Run checks'
+                            : 'Rerun checks'),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: OttoColors.textPrimary,
+                      side: const BorderSide(color: OttoColors.borderInput),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
                 MouseRegion(
                   onEnter: (_) => setState(() => _inspectHovered = true),
                   onExit: (_) => setState(() => _inspectHovered = false),
@@ -318,7 +352,8 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                             ? OttoColors.hoverSurface
                             : OttoColors.buttonBg,
                         borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                        border: Border.all(color: OttoColors.borderInput, width: 1),
+                        border:
+                            Border.all(color: OttoColors.borderInput, width: 1),
                       ),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.center,
@@ -342,36 +377,101 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                     ),
                   ),
                 ),
-                const SizedBox(height: 8),
-                MouseRegion(
-                  onEnter: (_) => setState(() => _approveHovered = true),
-                  onExit: (_) => setState(() => _approveHovered = false),
-                  child: InkWell(
-                    onTap: widget.onApproveAndCommit,
-                    borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                    child: Container(
-                      height: 36,
-                      decoration: BoxDecoration(
-                        color: _approveHovered
-                            ? const Color(0xFF7AD6FF)
-                            : OttoColors.accentCyan,
-                        borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                      ),
-                      alignment: Alignment.center,
-                      child: Text(
-                        'Approve & commit',
-                        style: OttoTypography.inter(
-                          size: 13,
-                          weight: FontWeight.w600,
-                          color: OttoColors.windowBg,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
               ],
             ),
           ),
+        ],
+      ),
+    );
+  }
+
+  Widget _checksCard() {
+    final result = widget.checkResult;
+    final color = switch (result?.status) {
+      SliceCheckStatus.passed => OttoColors.statusGreen,
+      SliceCheckStatus.failed ||
+      SliceCheckStatus.timedOut =>
+        OttoColors.dangerRed,
+      SliceCheckStatus.unavailable ||
+      SliceCheckStatus.stopped =>
+        OttoColors.statusYellow,
+      null => OttoColors.textMuted,
+    };
+    final title = widget.isRunningChecks
+        ? 'Checks are running for this slice…'
+        : result?.summary ?? 'Not yet run for this slice.';
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: OttoColors.surface,
+        borderRadius: BorderRadius.circular(OttoRadii.chip),
+        border: Border.all(color: OttoColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(children: [
+            Icon(
+              result?.passed == true
+                  ? Icons.check_circle_outline
+                  : Icons.info_outline,
+              size: 14,
+              color: color,
+            ),
+            const SizedBox(width: 6),
+            Expanded(
+              child: CheckStatusText(
+                title,
+                style: OttoTypography.inter(size: 11.5, color: color),
+              ),
+            ),
+          ]),
+          if (widget.isRunningChecks) ...[
+            const SizedBox(height: 10),
+            const LinearProgressIndicator(minHeight: 3),
+          ],
+          if (result != null && result.command.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+                [
+                  '${result.duration.inMilliseconds} ms',
+                  if (result.exitCode != null) 'Exit code ${result.exitCode}',
+                ].join(' · '),
+                style: OttoTypography.caption),
+            const SizedBox(height: 6),
+            Text(
+              result.command,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style:
+                  OttoTypography.mono(size: 10.5, color: OttoColors.textMuted),
+            ),
+            SelectableText(
+              'Scope: ${result.checkedFiles.join(', ')}',
+              style:
+                  OttoTypography.mono(size: 10.5, color: OttoColors.textMuted),
+            ),
+          ],
+          if (result != null && result.output.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Container(
+              constraints: const BoxConstraints(maxHeight: 110),
+              width: double.infinity,
+              padding: const EdgeInsets.all(8),
+              decoration: BoxDecoration(
+                color: OttoColors.windowBg,
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: SingleChildScrollView(
+                child: SelectableText(
+                  result.output,
+                  style: OttoTypography.mono(
+                      size: 10, color: OttoColors.textSecondary),
+                ),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -407,7 +507,7 @@ class OttoGuardrailsPanel extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'Atomic Slicer Guardrails',
+              'Slicing rules',
               style: OttoTypography.inter(
                 size: 20,
                 weight: FontWeight.w600,
@@ -434,7 +534,7 @@ class OttoGuardrailsPanel extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'Strict LOC Ceiling',
+                              'Line limit',
                               style: OttoTypography.inter(
                                 size: 13,
                                 weight: FontWeight.w600,
@@ -459,8 +559,8 @@ class OttoGuardrailsPanel extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: OttoColors.mainBg,
                           borderRadius: BorderRadius.circular(OttoRadii.chip),
-                          border:
-                              Border.all(color: OttoColors.borderInput, width: 1),
+                          border: Border.all(
+                              color: OttoColors.borderInput, width: 1),
                         ),
                         child: Text(
                           '${policy.maxLocPerCommit} LOC',
@@ -489,7 +589,7 @@ class OttoGuardrailsPanel extends StatelessWidget {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               Text(
-                                'Strict File Ceiling',
+                                'File limit',
                                 style: OttoTypography.inter(
                                   size: 13,
                                   weight: FontWeight.w600,
@@ -599,7 +699,6 @@ class OttoStackTimelinePane extends StatelessWidget {
   final ValueChanged<int> onSelectBranch;
   final ValueChanged<int> onSelectSlice;
   final VoidCallback onCancelRebase;
-  final VoidCallback onApplyRebase;
 
   const OttoStackTimelinePane({
     super.key,
@@ -613,7 +712,6 @@ class OttoStackTimelinePane extends StatelessWidget {
     required this.onSelectBranch,
     required this.onSelectSlice,
     required this.onCancelRebase,
-    required this.onApplyRebase,
   });
 
   @override
@@ -657,14 +755,18 @@ class OttoStackTimelinePane extends StatelessWidget {
                                 left: 8,
                                 top: 16,
                                 bottom: 16,
-                                child: Container(width: 1, color: OttoColors.border),
+                                child: Container(
+                                    width: 1, color: OttoColors.border),
                               ),
                               Padding(
                                 padding: const EdgeInsets.only(left: 20),
                                 child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
                                   children: [
-                                    for (var i = 0; i < commits.length; i++) ...[
+                                    for (var i = 0;
+                                        i < commits.length;
+                                        i++) ...[
                                       _prArticleCard(commits[i], i),
                                       const SizedBox(height: 12),
                                     ],
@@ -709,7 +811,8 @@ class OttoStackTimelinePane extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: const BoxDecoration(
                 color: OttoColors.surface,
-                border: Border(bottom: BorderSide(color: OttoColors.border, width: 1)),
+                border: Border(
+                    bottom: BorderSide(color: OttoColors.border, width: 1)),
               ),
               child: Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -736,7 +839,7 @@ class OttoStackTimelinePane extends StatelessWidget {
                     ],
                   ),
                   Text(
-                    '${commits.length} nodes · base: $baseBranch',
+                    '${commits.length} nodes · base: ${baseBranch.isEmpty ? 'unavailable' : baseBranch}',
                     style: OttoTypography.mono(
                       size: 11.5,
                       color: OttoColors.textMuted,
@@ -1010,20 +1113,21 @@ class OttoStackTimelinePane extends StatelessWidget {
             child: Row(
               children: [
                 Text(
-                  baseBranch,
+                  baseBranch.isEmpty ? 'Branch unavailable' : baseBranch,
                   style: OttoTypography.mono(
                     size: 11.5,
                     color: OttoColors.textPrimary,
                   ),
                 ),
-                const SizedBox(width: 8),
-                Text(
-                  '· origin/$baseBranch · up to date',
-                  style: OttoTypography.inter(
-                    size: 12,
-                    color: OttoColors.textMuted,
+                if (baseBranch.isNotEmpty) const SizedBox(width: 8),
+                if (baseBranch.isNotEmpty)
+                  Text(
+                    '· local branch',
+                    style: OttoTypography.inter(
+                      size: 12,
+                      color: OttoColors.textMuted,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -1103,27 +1207,6 @@ class OttoStackTimelinePane extends StatelessWidget {
                     ),
                   ),
                 ),
-                const SizedBox(width: 8),
-                InkWell(
-                  onTap: onApplyRebase,
-                  borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                  child: Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: OttoColors.accentCyan,
-                      borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                    ),
-                    child: Text(
-                      'Apply rebase',
-                      style: OttoTypography.inter(
-                        size: 13,
-                        weight: FontWeight.w600,
-                        color: OttoColors.windowBg,
-                      ),
-                    ),
-                  ),
-                ),
               ],
             ),
           ],
@@ -1193,7 +1276,8 @@ class _DagCanvas extends StatelessWidget {
     final parentOf = <int, int?>{};
     for (var i = 0; i < commits.length; i++) {
       final pid = commits[i].parentCommitId;
-      if (pid != null && (indexById.containsKey(pid) || branchByName.containsKey(pid))) {
+      if (pid != null &&
+          (indexById.containsKey(pid) || branchByName.containsKey(pid))) {
         parentOf[i] = indexById[pid] ?? branchByName[pid];
       } else if (i + 1 < commits.length) {
         parentOf[i] = i + 1;
@@ -1232,8 +1316,10 @@ class _DagCanvas extends StatelessWidget {
     const baseNodeW = 190.0;
     const baseNodeH = 34.0;
 
-    final maxCols = layers.values.fold<int>(1, (m, l) => l.length > m ? l.length : m);
-    final canvasW = (maxCols * nodeW + (maxCols - 1) * hGap + padX * 2).clamp(620.0, 2400.0);
+    final maxCols =
+        layers.values.fold<int>(1, (m, l) => l.length > m ? l.length : m);
+    final canvasW = (maxCols * nodeW + (maxCols - 1) * hGap + padX * 2)
+        .clamp(620.0, 2400.0);
     final totalRows = maxDepth + 1;
     final canvasH = padY * 2 + totalRows * nodeH + totalRows * vGap + baseNodeH;
 
@@ -1242,7 +1328,8 @@ class _DagCanvas extends StatelessWidget {
     for (var d = 0; d <= maxDepth; d++) {
       final rowIndices = layers[d] ?? const [];
       final row = maxDepth - d;
-      final rowWidth = rowIndices.length * nodeW + (rowIndices.length - 1).clamp(0, 99) * hGap;
+      final rowWidth = rowIndices.length * nodeW +
+          (rowIndices.length - 1).clamp(0, 99) * hGap;
       final startX = (canvasW - rowWidth) / 2;
       final y = padY + row * (nodeH + vGap);
       for (var c = 0; c < rowIndices.length; c++) {
@@ -1306,7 +1393,9 @@ class _DagCanvas extends StatelessWidget {
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      '$baseBranch · origin/$baseBranch',
+                      baseBranch.isEmpty
+                          ? 'Branch unavailable'
+                          : '$baseBranch · local branch',
                       style: OttoTypography.mono(
                         size: 11.5,
                         color: OttoColors.textSecondary,
@@ -1377,7 +1466,8 @@ class _DagCanvas extends StatelessWidget {
                   '${c.totalLoc}/$maxLoc LOC',
                   style: OttoTypography.mono(
                     size: 11,
-                    color: selected ? OttoColors.accentCyan : OttoColors.textMuted,
+                    color:
+                        selected ? OttoColors.accentCyan : OttoColors.textMuted,
                   ),
                 ),
               ],
@@ -1451,8 +1541,10 @@ class _DagEdgePainter extends CustomPainter {
       final childIdx = entry.key;
       final childRect = entry.value;
       final parentIdx = parentOf[childIdx];
-      final targetRect = parentIdx != null ? (nodeRects[parentIdx] ?? baseRect) : baseRect;
-      final isHighlighted = childIdx == selectedIndex || parentIdx == selectedIndex;
+      final targetRect =
+          parentIdx != null ? (nodeRects[parentIdx] ?? baseRect) : baseRect;
+      final isHighlighted =
+          childIdx == selectedIndex || parentIdx == selectedIndex;
 
       final start = Offset(childRect.center.dx, childRect.bottom);
       final end = Offset(targetRect.center.dx, targetRect.top);

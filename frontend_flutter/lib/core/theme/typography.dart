@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 
 /// App typography combining Inter for interface controls and JetBrains Mono for diff lines.
 class AppTypography {
   const AppTypography._();
 
-  static TextStyle get uiFont => GoogleFonts.inter();
-  static TextStyle get codeFont => GoogleFonts.jetBrainsMono();
+  static TextStyle get uiFont => const TextStyle(fontFamily: 'Inter');
+  static TextStyle get codeFont =>
+      const TextStyle(fontFamily: 'JetBrains Mono');
 
   static TextTheme textTheme(Color textColor, Color subtextColor) {
     return TextTheme(
@@ -76,7 +76,8 @@ class AppTypography {
       fontSize: 12.5,
       height: 1.45,
       fontWeight: fontWeight,
-      color: color ?? (isDark ? const Color(0xFFE4E4E7) : const Color(0xFF18181B)),
+      color:
+          color ?? (isDark ? const Color(0xFFE4E4E7) : const Color(0xFF18181B)),
     );
   }
 

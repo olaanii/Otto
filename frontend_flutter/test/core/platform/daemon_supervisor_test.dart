@@ -224,7 +224,12 @@ void main() {
     test('TrayService safely no-ops in headless tests and exposes expected menu items', () async {
       expect(
         TrayService.menuItemLabels,
-        const ['Open Otto', 'Toggle HUD', 'Restart Daemon', 'Quit'],
+        [
+          'Open Otto',
+          Platform.isWindows ? 'Open command palette' : 'Toggle HUD',
+          'Restart Daemon',
+          'Quit',
+        ],
       );
       await TrayService.instance.initialize();
       expect(TrayService.instance.isInitialized, isFalse);
@@ -296,6 +301,7 @@ void main() {
     });
 
     test('parses active_stack, stagedSlices, stack, and refined_commits across endpoints', () async {
+      dynamic capturedRefineBody;
       final dio = Dio(BaseOptions(baseUrl: 'http://127.0.0.1:3000'));
       dio.interceptors.add(InterceptorsWrapper(
         onRequest: (options, handler) {
@@ -336,6 +342,7 @@ void main() {
             return;
           }
           if (options.path == '/api/ai/refine-stack') {
+            capturedRefineBody = options.data;
             handler.resolve(
               Response<dynamic>(
                 requestOptions: options,
@@ -382,9 +389,11 @@ void main() {
       final refined = await ds.refineStackWithAi(
         diffs: const <FileDiff>[],
         provider: LlmProviderConfig.standardProviders.first,
+        baseBranch: 'main',
       );
       expect(refined.length, 1);
       expect(refined.first['id'], 'ref-1');
+      expect(capturedRefineBody['base_ref'], 'main');
     });
 
     test('rebaseStack forwards ordered_commit_ids and surfaces GitConflictFailure on HTTP 409', () async {

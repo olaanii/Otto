@@ -73,7 +73,8 @@ class GitRepositoryImpl implements IGitRepository {
     final raw = data['conflicting_files'] ?? data['conflicts'];
     if (raw is! List) return const <String>[];
     return raw
-        .map((e) => e is Map ? (e['file'] ?? e['path'] ?? e).toString() : e.toString())
+        .map((e) =>
+            e is Map ? (e['file'] ?? e['path'] ?? e).toString() : e.toString())
         .where((s) => s.isNotEmpty)
         .toList();
   }
@@ -110,14 +111,23 @@ class GitRepositoryImpl implements IGitRepository {
   }
 
   @override
-  Future<({List<FileDiff> uncommittedDiffs, StackDependencyGraph stackGraph, String currentBranch})>
-      fetchWorkspaceState() async {
+  Future<
+      ({
+        List<FileDiff> uncommittedDiffs,
+        StackDependencyGraph stackGraph,
+        String currentBranch
+      })> fetchWorkspaceState() async {
     try {
+      // /api/git/analyze refreshes the daemon's staged slices. Read state
+      // afterwards so the stack and diff describe the same repository snapshot.
+      final analysis = await restDataSource.analyzeDiff();
+      final rawDiff = DaemonRestDataSource.rawDiffFromAnalysis(analysis);
       final stateData = await restDataSource.getWorkspaceState();
       final branch = _nonEmptyString(stateData['current_branch']) ??
           _nonEmptyString(stateData['currentBranch']) ??
           (stateData['githubConfig'] is Map
-              ? _nonEmptyString((stateData['githubConfig'] as Map)['defaultBranch'])
+              ? _nonEmptyString(
+                  (stateData['githubConfig'] as Map)['defaultBranch'])
               : null) ??
           _nonEmptyString(stateData['base_branch']) ??
           'main';
@@ -126,11 +136,13 @@ class GitRepositoryImpl implements IGitRepository {
       final stackGraph = StackDependencyGraph(commits: commits);
 
       // Fetch uncommitted raw diff and parse in background isolate
-      final rawDiff = await restDataSource.getRawDiff();
       List<FileDiff> uncommittedDiffs = const [];
       if (rawDiff.trim().isNotEmpty) {
         uncommittedDiffs = await DiffTokenizerIsolate.parseDiffAsync(
-          DiffTokenizeRequest(rawUnifiedDiff: rawDiff),
+          DiffTokenizeRequest(
+              rawUnifiedDiff: rawDiff,
+              workingTreeHunks:
+                  (analysis['workingTreeHunks'] as List?) ?? const []),
         );
       }
 
@@ -150,6 +162,20 @@ class GitRepositoryImpl implements IGitRepository {
       return await restDataSource.getRawDiff();
     } catch (e) {
       throw _mapFailure(e, 'Failed to retrieve raw diff');
+    }
+  }
+
+  @override
+  Future<void> switchWorkspaceBranch(String branch) async {
+    try {
+      final response = await restDataSource.switchWorkspaceBranch(branch);
+      if (response['ok'] != true) {
+        throw ServerException(
+          response['error']?.toString() ?? 'Could not switch workspace branch',
+        );
+      }
+    } catch (e) {
+      throw _mapFailure(e, 'Failed to switch workspace branch');
     }
   }
 
@@ -184,7 +210,8 @@ class GitRepositoryImpl implements IGitRepository {
       normalized['description'] ??= description;
       normalized['type'] ??= type;
       if (scope != null) normalized['scope'] ??= scope;
-      normalized['changedFiles'] ??= hunks.map((h) => h.filePath).toSet().toList();
+      normalized['changedFiles'] ??=
+          hunks.map((h) => h.filePath).toSet().toList();
       normalized['additions'] ??=
           hunks.fold<int>(0, (sum, h) => sum + h.additionsCount);
       normalized['deletions'] ??=
@@ -199,11 +226,13 @@ class GitRepositoryImpl implements IGitRepository {
   Future<List<AtomicCommitUnit>> splitCommit({
     required String commitId,
     required List<List<DiffHunk>> partitionedHunks,
+    required String newSliceTitle,
   }) async {
     try {
       final list = await restDataSource.splitCommit(
         commitId: commitId,
         partitionedHunks: partitionedHunks,
+        newSliceTitle: newSliceTitle,
       );
       return list
           .map((m) => AtomicCommitUnit.fromJson(_normalizeCommitJson(m)))
@@ -214,7 +243,8 @@ class GitRepositoryImpl implements IGitRepository {
   }
 
   @override
-  Future<StackDependencyGraph> rebaseAndReorderStack(List<String> orderedCommitIds) async {
+  Future<StackDependencyGraph> rebaseAndReorderStack(
+      List<String> orderedCommitIds) async {
     try {
       final data = await restDataSource.rebaseStack(orderedCommitIds);
       final conflicts = _extractConflictFiles(data);
@@ -222,7 +252,8 @@ class GitRepositoryImpl implements IGitRepository {
         final msg = _nonEmptyString(data['error']) ??
             _nonEmptyString(data['message']) ??
             'Rebase conflict detected';
-        throw GitConflictFailure(msg, conflictingFiles: conflicts, statusCode: 409);
+        throw GitConflictFailure(msg,
+            conflictingFiles: conflicts, statusCode: 409);
       }
       final commits = _parseCommitStack(data);
       return StackDependencyGraph(commits: commits);
