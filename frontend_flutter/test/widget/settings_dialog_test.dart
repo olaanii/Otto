@@ -425,3 +425,4 @@ void main() {
     expect(find.text('Otto daemon is running.'), findsOneWidget);
   });
 }
+import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';

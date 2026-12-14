@@ -342,3 +342,4 @@ void main() {
     expect(find.text('System'), findsOneWidget);
   });
 }
+import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
