@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
 import 'package:otto_frontend/domain/models/clerk_user_session.dart';
 import 'package:otto_frontend/domain/models/guardrail_policy.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_settings_workspace.dart';
@@ -342,4 +343,3 @@ void main() {
     expect(find.text('System'), findsOneWidget);
   });
 }
-import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';

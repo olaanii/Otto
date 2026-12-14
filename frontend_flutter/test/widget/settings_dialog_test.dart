@@ -2,6 +2,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
 import 'package:otto_frontend/core/network/api_client.dart';
 import 'package:otto_frontend/domain/models/guardrail_policy.dart';
 import 'package:otto_frontend/domain/models/clerk_user_session.dart';
@@ -425,4 +426,3 @@ void main() {
     expect(find.text('Otto daemon is running.'), findsOneWidget);
   });
 }
-import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
