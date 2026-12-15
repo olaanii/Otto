@@ -1,3 +1,6 @@
+import '../platform/windows/desktop_controls.dart' as desk;
+import '../platform/windows/device_options.dart';
+import '../providers/app_preferences_provider.dart';
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
@@ -66,7 +69,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
 
   // LLM Providers
   int _llmArchitectureMode =
-      0; // 0 = Local CLI Subscriptions ($0 Cost), 1 = Bring Your Own Key (BYOK)
+      0; // 0 = Local CLI, 1 = Bring Your Own Key (BYOK)
   bool _isLoadingLlmProviders = true;
   List<Map<String, dynamic>> _localClis = const [];
   final _geminiKeyController = TextEditingController();
@@ -80,10 +83,10 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   String? _llmStatusMessage;
 
   static const _tabs = [
-    'LLM Providers & BYOK',
+    'Overview',
     'Atomic Guardrails',
     'GitHub & Clerk Auth',
-    'Daemon (:3000)',
+    'AI providers & BYOK',
   ];
 
   @override
@@ -215,6 +218,10 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     String? baseUrl,
     String? model,
   }) async {
+    if (key.trim().isEmpty && baseUrl == null && model == null) {
+      setState(() => _llmStatusMessage = 'Enter an API key before saving.');
+      return;
+    }
     setState(() {
       _isSavingLlm = true;
       _llmStatusMessage = null;
@@ -490,11 +497,11 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       case 0:
         final userName = (authState.session?.fullName.isNotEmpty ?? false)
             ? authState.session!.fullName
-            : (workspace.githubUser ?? 'olani');
+            : (workspace.githubUser ?? 'Local user');
         final initial = userName.isNotEmpty ? userName[0].toUpperCase() : 'O';
         final ghHandle = _connectedGithubUser?['login']?.toString() ??
             workspace.githubUser ??
-            'olani-dev';
+            'Not connected';
         return SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
@@ -529,32 +536,21 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                   Icons.notifications_none_outlined
                 ),
               ]) ...[
-                Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-                  decoration: BoxDecoration(
-                      color: OttoColors.surface,
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(color: OttoColors.border)),
-                  child: Row(children: [
-                    Icon(item.$3, size: 16, color: OttoColors.textSecondary),
-                    const SizedBox(width: 10),
-                    Expanded(
-                        child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                          Text(item.$1,
-                              style: OttoTypography.inter(
-                                  size: 13,
-                                  weight: FontWeight.w500,
-                                  color: OttoColors.textPrimary)),
-                          const SizedBox(height: 3),
-                          Text(item.$2,
-                              style: OttoTypography.inter(
-                                  size: 12, color: OttoColors.textSecondary)),
-                        ])),
-                  ]),
-                ),
+                desk.Fold(title:Text(item.$1),subtitle:Text(item.$2),children:[
+                  if(item.$1=='Theme')
+                    desk.ChoiceMenu(value:ref.watch(appThemeModeProvider).name,entries:[
+                      for(final mode in ThemeMode.values)(id:mode.name,label:mode.name,icon:Icons.contrast_rounded)
+                    ],onSelected:(id)async{
+                      final state=ref.read(appThemeModeProvider.notifier);
+                      try {
+                        await ref.read(secureStorageProvider).write(DeviceSetting.theme.key,id);
+                        if(state.mounted)state.state=ThemeMode.values.byName(id);
+                      }catch(_){
+                        if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not save theme.')));
+                      }
+                    })
+                  else DeviceOptions(switch(item.$1){'Accessibility'=>'accessibility','Notifications'=>'notifications',_=>'shortcuts'})
+                ]),
                 const SizedBox(height: 8),
               ],
               const SizedBox(height: 8),
@@ -672,21 +668,16 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                     ),
                     const SizedBox(height: 12),
                     _gatewayProviderCard(
-                      title:
-                          'Anthropic · ${llmState.selectedProvider.name} (BYOK)',
-                      subtitle: 'sk-ant-••••••••••••49a1',
-                      badge: 'Default',
+                      title: llmState.selectedProvider.name,
+                      subtitle: llmState.selectedProvider.modelId,
+                      badge: 'Selected',
                       badgeColor: OttoColors.accentCyan,
                       selected: true,
                     ),
                     const SizedBox(height: 12),
-                    _gatewayProviderCard(
-                      title: 'Ollama · Local Model',
-                      subtitle:
-                          '${_ollamaUrlController.text} · qwen2.5-coder:14b',
-                      badge: 'Ready',
-                      badgeColor: OttoColors.statusGreen,
-                      selected: false,
+                    TextButton(
+                      onPressed: () => setState(() => _selectedTab = 3),
+                      child: const Text('Manage AI connections'),
                     ),
                   ],
                 ),
@@ -860,7 +851,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                   ? 'Connected · @${session.githubUsername ?? 'connected'}'
                   : 'Not connected'),
         ],
-        const SizedBox(height: 256),
+        const SizedBox(height: 20),
         FilledButton(
           onPressed: signedIn
               ? () => Navigator.of(context).push(MaterialPageRoute<void>(
@@ -1025,7 +1016,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                         size: 12, color: const Color(0xFFFF6B6B))),
               ],
             ])),
-        const SizedBox(height: 256),
+        const SizedBox(height: 20),
         Wrap(spacing: 10, runSpacing: 10, children: [
           FilledButton(
             onPressed: _isCheckingDaemon ? null : _refreshDaemonStatus,

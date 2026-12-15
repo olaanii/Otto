@@ -20,6 +20,7 @@ final refineStackWithAiUseCaseProvider =
 });
 
 class LlmSelectorState {
+  final bool codexChatInstalled;
   final List<LlmProviderConfig> providers;
   final LlmProviderConfig selectedProvider;
   final bool isRefining;
@@ -28,6 +29,7 @@ class LlmSelectorState {
   final String? errorMessage;
 
   LlmSelectorState({
+    this.codexChatInstalled = false,
     this.providers = const [],
     LlmProviderConfig? selectedProvider,
     this.isRefining = false,
@@ -40,6 +42,7 @@ class LlmSelectorState {
                 : LlmProviderConfig.standardProviders.first);
 
   LlmSelectorState copyWith({
+    bool? codexChatInstalled,
     List<LlmProviderConfig>? providers,
     LlmProviderConfig? selectedProvider,
     bool? isRefining,
@@ -48,6 +51,7 @@ class LlmSelectorState {
     String? errorMessage,
   }) {
     return LlmSelectorState(
+      codexChatInstalled: codexChatInstalled ?? this.codexChatInstalled,
       providers: providers ?? this.providers,
       selectedProvider: selectedProvider ?? this.selectedProvider,
       isRefining: isRefining ?? this.isRefining,
@@ -74,7 +78,9 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
 
   Future<void> loadProviders() async {
     try {
-      final list = await _llmRepository.getProviders();
+      final all = await _llmRepository.getProviders();
+      // The ChatGPT conversation runner never receives planner diffs.
+      final list = all.where((p) => p.id != 'codex-chatgpt').toList();
       if (list.isEmpty) return;
 
       final matchedAgent =
@@ -95,7 +101,10 @@ class LlmSelectorNotifier extends StateNotifier<LlmSelectorState> {
             (p) => p.isDefault,
             orElse: () => list.first,
           );
-      state = state.copyWith(providers: list, selectedProvider: defaultProv);
+      state = state.copyWith(
+          providers: list,
+          codexChatInstalled: all.any((p) => p.id == 'codex-chatgpt'),
+          selectedProvider: defaultProv);
     } catch (_) {}
   }
 

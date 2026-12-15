@@ -131,12 +131,14 @@ class AppUpdateNotifier extends StateNotifier<AppUpdateState> {
   }
 
   Future<void> checkForUpdates() async {
+    if(state.phase==AppUpdatePhase.checking || state.phase==AppUpdatePhase.applying || state.phase==AppUpdatePhase.downloading)return;
     state = state.copyWith(phase: AppUpdatePhase.checking, error: null);
     try {
       final resp =
           await _client.post<Map<String, dynamic>>(ApiEndpoints.updatesCheck);
       final data = resp.data;
-      if (data != null && mounted) {
+      if(data==null || data.isEmpty)throw StateError("Otto received no update status.");
+      if (mounted) {
         state = AppUpdateState.fromJson(data);
       }
     } catch (e) {

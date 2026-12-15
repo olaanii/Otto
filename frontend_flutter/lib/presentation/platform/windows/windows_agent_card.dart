@@ -82,14 +82,7 @@ class _WindowsAgentCardState extends ConsumerState<WindowsAgentCard> {
 
     return GestureDetector(
       onTap: () {
-        if (isAwaiting) {
-          WindowsAgentConnector.showHandshakeDialog(
-            context: context,
-            ref: ref,
-            agent: agent,
-            showInfoBar: widget.showInfoBar,
-          );
-        } else if (!isConnected) {
+        if (!isConnected) {
           WindowsAgentConnector.connect(
             ref: ref,
             context: context,

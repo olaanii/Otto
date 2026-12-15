@@ -1,5 +1,5 @@
+import 'desktop_controls.dart' as desk;
 import 'package:flutter/material.dart';
-import 'package:flutter_svg/flutter_svg.dart';
 import 'windows_fluent_theme.dart';
 import 'windows_launcher_composer.dart';
 
@@ -45,6 +45,7 @@ class LauncherRepoStatus {
 
 /// Repository and branch selection for a new stack session.
 class WindowsSessionLauncher extends StatefulWidget {
+  final ValueChanged<bool>? onPendingChange;
   final String? selectedRepo;
   final String? selectedRepoPath;
   final String? selectedBranch;
@@ -68,6 +69,7 @@ class WindowsSessionLauncher extends StatefulWidget {
 
   const WindowsSessionLauncher(
       {super.key,
+      this.onPendingChange,
       this.selectedRepo,
       this.selectedRepoPath,
       this.selectedBranch,
@@ -186,7 +188,8 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      Text('Open repository', style: OttoTypography.heading),
+                      Text('Open repository',
+                          style: desk.face(24, weight: FontWeight.w600)),
                       const SizedBox(height: 8),
                       Text(
                           all.isEmpty
@@ -204,6 +207,9 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                           decoration: InputDecoration(
                             hintText: 'Search repositories',
                             prefixIcon: const Icon(Icons.search, size: 18),
+                            isDense: true,
+                            contentPadding:
+                                const EdgeInsets.symmetric(vertical: 13),
                             filled: true,
                             fillColor: OttoColors.surface,
                             border: OutlineInputBorder(
@@ -239,22 +245,23 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                       ],
                       if (pendingIsCurrent && pending != null) ...[
                         const SizedBox(height: 12),
-                        PopupMenuButton<String>(
-                          enabled: availableBranches.isNotEmpty,
-                          tooltip: availableBranches.isEmpty
-                              ? 'Open a repository to choose a branch'
-                              : 'Choose base branch',
-                          color: OttoColors.surface,
-                          onSelected: widget.onSelectBranch,
-                          itemBuilder: (_) => [
-                            for (final value in availableBranches)
-                              PopupMenuItem(value: value, child: Text(value))
-                          ],
-                          child: _field(
-                              icon: 'assets/icons/launcher_branch_figma.svg',
-                              label: branch ?? 'Choose base branch',
-                              trailing: true),
-                        ),
+                        Row(children: [
+                          Text('Base branch',
+                              style: desk.face(12, color: desk.quiet)),
+                          const SizedBox(width: 12),
+                          Flexible(
+                              child: desk.ChoiceMenu(
+                                  value: branch ?? 'Choose base branch',
+                                  onSelected: widget.onSelectBranch,
+                                  entries: [
+                                for (final value in availableBranches)
+                                  (
+                                    id: value,
+                                    label: value,
+                                    icon: Icons.account_tree_outlined
+                                  )
+                              ]))
+                        ]),
                         if (availableBranches.isNotEmpty) ...[
                           const SizedBox(height: 6),
                           Text(
@@ -265,7 +272,9 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                       ],
                       const SizedBox(height: 12),
                       Wrap(spacing: 10, runSpacing: 8, children: [
-                        FilledButton(
+                        desk.SurfaceAction(
+                            primary: true,
+                            icon: const Icon(Icons.arrow_forward_rounded),
                             onPressed: pending == null ||
                                     pending.effectiveReadiness ==
                                         LauncherRepoReadiness.accessDenied ||
@@ -275,55 +284,50 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                                         LauncherRepoReadiness.error
                                 ? null
                                 : () => widget.onSelectRepo(_pendingPath!),
-                            style: FilledButton.styleFrom(
-                                backgroundColor: OttoColors.accentCyan,
-                                foregroundColor: const Color(0xFF17232A),
-                                minimumSize: const Size(122, 36),
-                                shape: RoundedRectangleBorder(
-                                    borderRadius: BorderRadius.circular(6))),
                             child: const Text('Open repository')),
-                        OutlinedButton(
+                        desk.SurfaceAction(
+                          icon: const Icon(Icons.folder_open_outlined),
                           onPressed: widget.onBrowseFolder,
                           child: const Text('Choose folder'),
                         ),
                         if (repos.length > 4)
-                          OutlinedButton(
+                          desk.SurfaceAction(
                             onPressed: () =>
                                 setState(() => _showAll = !_showAll),
                             child: Text(
                                 _showAll ? 'Show fewer' : 'View all recent'),
                           ),
                         if (_pendingPath != _currentPath)
-                          OutlinedButton(
+                          desk.SurfaceAction(
                               onPressed: _pendingPath == _currentPath
                                   ? null
-                                  : () => setState(
-                                      () => _pendingPath = _currentPath),
-                              style: OutlinedButton.styleFrom(
-                                  foregroundColor: OttoColors.textPrimary,
-                                  minimumSize: const Size(84, 36),
-                                  shape: RoundedRectangleBorder(
-                                      borderRadius: BorderRadius.circular(6))),
+                                  : () {
+                                      setState(
+                                          () => _pendingPath = _currentPath);
+                                      widget.onPendingChange?.call(false);
+                                    },
                               child: const Text('Cancel')),
                         if (pendingIsCurrent &&
                             (pending?.changeCount ?? 0) > 0 &&
                             widget.onSliceRepo != null)
-                          OutlinedButton(
+                          desk.SurfaceAction(
                               onPressed: () => widget.onSliceRepo!(pending!),
                               child: const Text('Review working changes')),
                       ]),
                     ],
                   )),
-              if (pendingIsCurrent &&
+              if (widget.onPendingChange == null &&
+                  pendingIsCurrent &&
                   pending != null &&
                   pending.effectiveReadiness !=
                       LauncherRepoReadiness.accessDenied &&
                   pending.effectiveReadiness !=
                       LauncherRepoReadiness.error) ...[
-                const SizedBox(height: 36),
+                const SizedBox(height: 22),
                 ConstrainedBox(
                     constraints: const BoxConstraints(maxWidth: 600),
                     child: LauncherComposer(
+                        offerReview: (pending.changeCount ?? 0) > 0,
                         key: ValueKey(widget.selectedRepoPath),
                         initialDraft: widget.readDraft?.call() ??
                             const TextEditingValue(),
@@ -342,38 +346,6 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
         );
       }),
     );
-  }
-
-  Widget _field(
-      {required String icon,
-      required String label,
-      VoidCallback? onTap,
-      bool trailing = false}) {
-    final contents = Container(
-        height: 42,
-        padding: const EdgeInsets.symmetric(horizontal: 12),
-        decoration: BoxDecoration(
-            color: OttoColors.raisedRow,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: OttoColors.borderInput)),
-        child: Row(children: [
-          SvgPicture.asset(icon, width: 16, height: 16),
-          const SizedBox(width: 10),
-          Expanded(
-              child: Text(label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: OttoTypography.body)),
-          if (trailing)
-            SvgPicture.asset('assets/icons/launcher_chevron_figma.svg',
-                width: 16, height: 16)
-        ]));
-    return onTap == null
-        ? contents
-        : InkWell(
-            onTap: onTap,
-            borderRadius: BorderRadius.circular(10),
-            child: contents);
   }
 
   Widget _repoRow(LauncherRepoStatus repo, bool selected) {
@@ -408,24 +380,26 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
           label: repo.name,
           value: repo.path,
           hint: description,
-          child: InkWell(
-            onTap: () => setState(() => _pendingPath = repo.path),
-            borderRadius: BorderRadius.circular(10),
-            child: Container(
-                height: 58,
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                decoration: BoxDecoration(
-                    color: selected ? OttoColors.raisedRow : OttoColors.surface,
-                    border: Border.all(
-                        color: selected
-                            ? const Color(0xFF59ADCC)
-                            : OttoColors.border),
-                    borderRadius: BorderRadius.circular(10)),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
+          child: desk.SurfaceAction(
+              bare: true,
+              selected: selected,
+              onPressed: () {
+                setState(() => _pendingPath = repo.path);
+                widget.onPendingChange?.call(repo.path != _currentPath);
+              },
+              child: Row(children: [
+                Icon(
+                    selected
+                        ? Icons.folder_open_outlined
+                        : Icons.folder_outlined,
+                    size: 19,
+                    color: selected ? desk.accent : desk.quiet),
+                const SizedBox(width: 12),
+                Expanded(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
                       Row(children: [
                         Flexible(
                             child: Text(repo.name,
@@ -440,7 +414,7 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                               child: Text(repo.path,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: OttoTypography.caption),
+                                  style: desk.face(11.5, color: desk.quiet)),
                             )),
                       ]),
                       const SizedBox(height: 3),
@@ -450,7 +424,9 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                           style: OttoTypography.caption
                               .copyWith(color: statusColor)),
                     ])),
-          ),
+                if (selected)
+                  const Icon(Icons.check_rounded, size: 17, color: desk.accent)
+              ])),
         ));
   }
 
@@ -490,6 +466,15 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
         ),
       LauncherRepoReadiness.ready => ('Repository ready', ''),
     };
+    if (state == LauncherRepoReadiness.dirty)
+      return Row(key: ValueKey('repo-state-${state.name}'), children: [
+        const Icon(Icons.circle, size: 7, color: desk.ember),
+        const SizedBox(width: 9),
+        Text(title, style: desk.face(12, color: desk.ember)),
+        const SizedBox(width: 10),
+        Expanded(
+            child: Text(message, style: desk.face(11.5, color: desk.quiet)))
+      ]);
     return Container(
       key: ValueKey('repo-state-${state.name}'),
       width: double.infinity,
@@ -515,13 +500,14 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
           const SizedBox(height: 8),
           Wrap(spacing: 8, runSpacing: 8, children: [
             if (widget.onRetryRepositoryStatus != null)
-              OutlinedButton(
+              desk.SurfaceAction(
                 onPressed: () => widget.onRetryRepositoryStatus!(repo),
                 child: const Text('Retry checks'),
               ),
             if (state == LauncherRepoReadiness.accessDenied ||
                 state == LauncherRepoReadiness.missingBranch)
-              OutlinedButton(
+              desk.SurfaceAction(
+                icon: const Icon(Icons.folder_open_outlined),
                 onPressed: widget.onBrowseFolder,
                 child: const Text('Choose another folder'),
               ),

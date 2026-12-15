@@ -159,11 +159,10 @@ func resolveIdeExecutableWithEnv(
 	return "", false
 }
 
-func buildAuthHandshakeURL(agentID, targetDir, token string) string {
-	return buildAuthHandshakeURLWithBase(agentID, targetDir, token, "http://127.0.0.1:3000")
-}
-
 func buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL string) string {
+	if !isAllowedAgentID(agentID) {
+		return ""
+	}
 	cleanBase := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if cleanBase == "" {
 		cleanBase = "http://127.0.0.1:3000"
@@ -189,17 +188,8 @@ func isAllowedAgentID(agentID string) bool {
 	}
 }
 
-// launchAgentHandshake dispatches the IDE URI and opens the authorization confirmation page.
-func launchAgentHandshake(agentID string, targetDir string, token string) string {
-	return launchAgentHandshakeWithBase(agentID, targetDir, token, "http://127.0.0.1:3000")
-}
-
-// launchAgentHandshakeWithBase dispatches the IDE URI using the active daemon base URL.
-func launchAgentHandshakeWithBase(agentID string, targetDir string, token string, baseURL string) string {
-	if !isAllowedAgentID(agentID) {
-		return ""
-	}
-	authUrl := buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL)
+// Only launch an editor when explicitly requested by the desktop client.
+func launchLocalEditor(agentID, targetDir string) {
 	cleanDir := ""
 	if strings.TrimSpace(targetDir) != "" {
 		cleanDir = filepath.Clean(targetDir)
@@ -216,18 +206,13 @@ func launchAgentHandshakeWithBase(agentID string, targetDir string, token string
 			}
 		}
 
-		if cmd, err := buildBrowserCommand(runtime.GOOS, authUrl); err == nil {
-			git.HideWindow(cmd)
-			_ = startDetachedCmd(cmd)
-		}
 	}()
-	return authUrl
 }
 
 // provisionOttoBridge ensures the authentic agent rules exist in the workspace and global config.
-func provisionOttoBridge(targetDir string) {
+func provisionOttoBridge(targetDir, baseURL string) {
 	ruleContent := "# Otto Atomic Git & Workflow Rules for Antigravity\n\n" +
-		"Daemon Address: http://localhost:3000\n" +
+		"Daemon Address: " + baseURL + "\n" +
 		"Events: POST /api/antigravity/events\n" +
 		"LOC Limit: <= 80 LOC per commit unit\n" +
 		"Plans: isolate in docs(plans) before implementation\n"

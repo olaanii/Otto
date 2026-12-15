@@ -38,9 +38,27 @@ class SliceCheckResult {
   final Duration duration;
 
   bool get passed => status == SliceCheckStatus.passed;
+
+  /// Local UI only. Logs may contain private file paths and test data.
+  String? get failureExcerpt {
+    if (status != SliceCheckStatus.failed) return null;
+    final lines = output
+        .replaceAll(RegExp(r'\x1B\[[0-9;]*m'), '')
+        .split(RegExp(r'[\r\n]+'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+    final marker = RegExp(
+        r'^(--- FAIL:|panic:|Expected:|Error:|Actual:)|\.(go|dart):\d+:|\[E\]$',
+        caseSensitive: false);
+    final start = lines.indexWhere(marker.hasMatch);
+    if (start == -1) return null;
+    final excerpt = lines.skip(start).take(3).join('\n');
+    return excerpt.length > 450 ? '${excerpt.substring(0, 450)}…' : excerpt;
+  }
 }
 
-/// Runs only test files explicitly included in the selected slice.
+/// Runs only selected Flutter tests and the Go packages containing selected tests.
 ///
 /// The runner uses fixed Flutter/Go commands, never a shell command supplied
 /// by the repository or model. It does not fall back to running the whole repo.
@@ -49,17 +67,26 @@ class SliceCheckRunner {
 
   final Duration timeout;
 
-  Future<SliceCheckResult> run({
-    required String repositoryPath,
-    required List<String> changedFiles,
-    SliceCheckCancellation? cancellation,
-  }) async {
+  Future<List<String>> preview(
+      String repositoryPath, List<String> files) async {
+    final plan = await _resolve(repositoryPath, files);
+    if (plan.error != null) return [plan.error!];
+    return [
+      for (final command in plan.commands)
+        '${p.relative(command.workingDirectory, from: p.absolute(repositoryPath))}  ·  ${command.display}'
+            '${command.executable == "go" ? "  (whole package)" : ""}',
+    ];
+  }
+
+  Future<_CheckPlan> _resolve(
+      String repositoryPath, List<String> changedFiles) async {
     final repository = p.normalize(p.absolute(repositoryPath));
     if (!Directory(repository).existsSync()) {
-      return _unavailable('The repository path is unavailable.');
+      return _CheckPlan.error('The repository path is unavailable.');
     }
 
     final candidates = <_TestCommand>[];
+    final root = await Directory(repository).resolveSymbolicLinks();
     for (final relative in changedFiles) {
       final normalized = p.normalize(relative.replaceAll('\\', '/'));
       if (p.isAbsolute(normalized) ||
@@ -73,6 +100,13 @@ class SliceCheckRunner {
         continue;
       }
       final fileName = p.basename(normalized);
+      if (!fileName.endsWith('_test.go') && !fileName.endsWith('_test.dart')) {
+        continue;
+      }
+      if (!p.isWithin(root, await File(absolute).resolveSymbolicLinks())) {
+        return _CheckPlan.error(
+            'A selected test resolves outside the repository.');
+      }
       if (fileName.endsWith('_test.go')) {
         final moduleRoot = _findAncestorWithFile(
           p.dirname(absolute),
@@ -124,17 +158,36 @@ class SliceCheckRunner {
       commands.putIfAbsent(command.key, () => command);
     }
     if (commands.isEmpty) {
-      return _unavailable(
+      return _CheckPlan.error(
         'This slice does not include a supported Go or Flutter test file.',
       );
     }
 
-    final files = commands.values.map((e) => e.file).toList(growable: false);
-    final labels =
-        commands.values.map((e) => e.display).toList(growable: false);
+    final files = candidates.map((e) => e.file).toSet().toList(growable: false);
+    final requested = changedFiles
+        .where(
+            (path) => path.endsWith('_test.go') || path.endsWith('_test.dart'))
+        .map((path) => p.normalize(path.replaceAll('\\', '/')))
+        .toSet();
+    if (!files.toSet().containsAll(requested)) {
+      return _CheckPlan.error(
+          'Some selected tests are missing or unsupported. Review the test selection.');
+    }
+    return _CheckPlan(commands.values.toList(), candidates);
+  }
+
+  Future<SliceCheckResult> run({
+    required String repositoryPath,
+    required List<String> changedFiles,
+    SliceCheckCancellation? cancellation,
+  }) async {
+    final plan = await _resolve(repositoryPath, changedFiles);
+    if (plan.error != null) return _unavailable(plan.error!);
+    final labels = <String>[];
+    final files = <String>[];
     final watch = Stopwatch()..start();
     final output = StringBuffer();
-    for (final command in commands.values) {
+    for (final command in plan.commands) {
       if (cancellation?.isCancelled ?? false) {
         watch.stop();
         return SliceCheckResult(
@@ -155,6 +208,11 @@ class SliceCheckRunner {
           runInShell: command.useShell,
           mode: ProcessStartMode.normal,
         );
+        labels.add(command.display);
+        files.addAll(plan.candidates
+            .where((target) => target.key == command.key)
+            .map((target) => target.file.replaceAll('\\', '/'))
+            .toSet());
         final stdoutFuture = process.stdout.transform(utf8.decoder).join();
         final stderrFuture = process.stderr.transform(utf8.decoder).join();
         final exitCode = await _waitForProcess(
@@ -263,6 +321,16 @@ class SliceCheckRunner {
         output: '',
         checkedFiles: const [],
       );
+}
+
+class _CheckPlan {
+  _CheckPlan(this.commands, this.candidates) : error = null;
+  _CheckPlan.error(this.error)
+      : commands = const [],
+        candidates = const [];
+  final List<_TestCommand> commands;
+  final List<_TestCommand> candidates;
+  final String? error;
 }
 
 class _TestCommand {

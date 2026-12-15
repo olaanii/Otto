@@ -136,8 +136,7 @@ func TestDetectLocalClisDynamicPathsAndMissingFallbacks(t *testing.T) {
 
 func TestTestCliBinaryDirectExec(t *testing.T) {
 	t.Setenv("GO_WANT_CLI_VERSION_HELPER", "1")
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
+	ctx := context.Background()
 
 	ok, msg := testCliBinary(ctx, CliToolInfo{
 		ID:           "claude",
@@ -159,6 +158,15 @@ func TestTestCliBinaryDirectExec(t *testing.T) {
 	})
 	if okMissing {
 		t.Fatalf("expected failure for missing binary path, got ok=true: %s", msgMissing)
+	}
+}
+
+func TestCLIProbeHonorsCallerCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	ok, msg := testCliBinary(ctx, CliToolInfo{Installed: true, BinaryPath: os.Args[0]})
+	if ok || msg != context.Canceled.Error() {
+		t.Fatalf("cancelled probe returned (%v, %q)", ok, msg)
 	}
 }
 

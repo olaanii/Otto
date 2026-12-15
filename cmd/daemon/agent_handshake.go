@@ -34,8 +34,9 @@ func (s *DaemonServer) RegisterAgentHandshakeEndpoints(mux *http.ServeMux) {
 		}
 		w.Header().Set("Content-Type", "application/json")
 		var body struct {
-			AgentID string `json:"agentId"`
-			Token   string `json:"token"`
+			AgentID    string `json:"agentId"`
+			Token      string `json:"token"`
+			OpenEditor bool   `json:"openEditor"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		s.mu.Lock()
@@ -57,8 +58,12 @@ func (s *DaemonServer) RegisterAgentHandshakeEndpoints(mux *http.ServeMux) {
 		s.mu.Unlock()
 
 		if confirmed {
-			provisionOttoBridge(targetDir)
-			focusOttoDesktopWindow()
+			provisionOttoBridge(targetDir, s.activeBaseURL())
+			if body.OpenEditor {
+				launchLocalEditor(body.AgentID, targetDir)
+			} else if r.Referer() != "" {
+				focusOttoDesktopWindow()
+			}
 			discovered := s.DiscoverAgentProjects(body.AgentID)
 			s.mu.Lock()
 			for _, dp := range discovered {

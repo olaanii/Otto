@@ -1,3 +1,5 @@
+import 'dart:async';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import '../design_capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,6 +8,8 @@ import 'package:otto_frontend/core/storage/local_prompt_session_history.dart';
 import 'package:otto_frontend/core/platform/slice_check_runner.dart';
 import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
 import 'package:otto_frontend/domain/models/diff_hunk.dart';
+import 'package:otto_frontend/domain/usecases/review_changes.dart';
+import 'package:otto_frontend/domain/usecases/workspace_review_request.dart';
 import 'package:otto_frontend/domain/models/guardrail_policy.dart';
 import 'package:otto_frontend/domain/models/llm_provider_config.dart';
 import 'package:otto_frontend/domain/repositories/i_llm_repository.dart';
@@ -47,7 +51,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   int refreshCalls = 0;
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -150,10 +156,12 @@ void main() {
   });
 
   Widget app({
+    String instructions = 'Group parser tests',
     bool reopened = false,
     String? sessionId,
     LocalPromptSelectedScopeSnapshot? scope,
     ValueChanged<AgentChatLifecycleEvent>? onLifecycleEvent,
+    ValueChanged<String?>? onPlanStatus,
     SliceCheckRunner? checkRunner,
     Key? key,
   }) =>
@@ -172,13 +180,14 @@ void main() {
             body: WindowsPlanJourney(
               key: key,
               repositoryPath: '.',
-              initialInstructions: 'Group parser tests',
+              initialInstructions: instructions,
               baseBranch: 'main',
               currentBranch: 'feature',
               reopenedPrompt: reopened,
               promptSessionId: sessionId,
               selectedScopeSnapshot: scope,
               onLifecycleEvent: onLifecycleEvent,
+              onPlanStatus: onPlanStatus,
               checkRunner: checkRunner ?? const SliceCheckRunner(),
               onBackToStack: () => backToStackCalls++,
               onSelectedScopeChanged: (snapshot) => savedScope = snapshot,
@@ -203,6 +212,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Commit locally'), findsOneWidget);
   }
+
+  testWidgets('rechecks disk after approval before dispatching any commit',
+      (tester) async {
+    hunk = hunk.copyWith(filePath: 'lib/parser.dart');
+    file = FileDiff(filePath: hunk.filePath, hunks: [hunk]);
+    proposal = AtomicCommitUnit(
+      summary: 'adjust parser',
+      branchName: 'main',
+      proposedHunks: [ProposalHunkRef(id: hunk.id, filePath: file.filePath)],
+    );
+    workspace.state = workspace.state.copyWith(uncommittedDiffs: [file]);
+    await tester.pumpWidget(app());
+    await proposeAndSelect(tester);
+    await tester.tap(find.text('Commit locally'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsOneWidget);
+    workspace.beforeRefresh = () {
+      workspace.state = workspace.state.copyWith(uncommittedDiffs: [
+        file.copyWith(hunks: [hunk.copyWith(header: 'edited during approval')]),
+      ]);
+    };
+    await tester.tap(find.text('Commit locally').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Update your commit plan'), findsOneWidget);
+    expect(approveCalls, 0);
+  });
 
   testWidgets('requires checks for an included test file before commit',
       (tester) async {
@@ -250,6 +285,295 @@ void main() {
     await tester.pumpAndSettle();
     expect(events.first.kind, AgentChatLifecycleKind.analysisStarted);
     expect(events.first.message.text, contains('default grouping'));
+  });
+
+  test('review only flags new lines and counts context but not deletions', () {
+    final findings = reviewAdditions([
+      hunk.copyWith(newStart: 42, lines: [
+        DiffLine(type: DiffLineType.context, content: 'debugger;'),
+        DiffLine(type: DiffLineType.deletion, content: 'debugger;'),
+        DiffLine(type: DiffLineType.addition, content: 'debugger;'),
+        DiffLine(type: DiffLineType.addition, content: 'test.only("example")'),
+        DiffLine(type: DiffLineType.addition, content: '<<<<<<< main'),
+        DiffLine(
+            type: DiffLineType.addition,
+            content: '} catch (_) {}',
+            newLineNumber: 60),
+        DiffLine(
+            type: DiffLineType.addition,
+            content: "final fixture = '} catch (_) {}';"),
+        DiffLine(type: DiffLineType.addition, content: '// catch (ignored) {}'),
+      ])
+    ]);
+    expect(findings.map((f) => f.line), [43, 44, 45, 60]);
+  });
+
+  test('flags language-specific risks and skips comparisons and handled errors', () {
+    DiffHunk edit(String path, List<String> lines) => hunk.copyWith(
+        filePath: path,
+        lines: [for (final content in lines)
+          DiffLine(type: DiffLineType.addition, content: content)]);
+    final issues = reviewAdditions([
+      edit('ui.tsx', ['if (state.ready = true) {', 'if (x === 1)', 'if (f => f)', '// if (x = 1)']),
+      edit('model.py', ['def init(cache={}):', 'def init(cache=None):', 'def init(label="x=[]"):']),
+      edit('model.dart', ['if (state.ready = true)', '} catch (_) {', '', '}', 'catch (e) {', 'rethrow;', '}']),
+    ]);
+    expect(issues.map((f) => f.path), ['ui.tsx', 'model.py', 'model.dart']);
+    expect(issues.map((f) => f.line), [1, 1, 2]);
+  });
+
+  testWidgets('inspects finding context without including code in drafts', (tester) async {
+    final edit = hunk.copyWith(lines: [
+      DiffLine(type: DiffLineType.context, content: 'privateExample();'),
+      DiffLine(type: DiffLineType.addition, content: '} catch (_) {'),
+      DiffLine(type: DiffLineType.addition, content: '}'),
+    ]);
+    workspace.state = workspace.state.copyWith(
+        uncommittedDiffs: [file.copyWith(hunks: [edit])]);
+    await tester.pumpWidget(app(instructions: '/review'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Empty catch may hide an error'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Handle the error'), findsOneWidget);
+    await tester.ensureVisible(find.text('Markdown'));
+    await tester.tap(find.text('Markdown'));
+    await tester.pumpAndSettle();
+    final previews = tester.widgetList<SelectableText>(find.byType(SelectableText))
+        .map((widget) => widget.data ?? '');
+    expect(previews.any((text) => text.contains('privateExample();') && text.contains('> 2')), isTrue);
+    final draft = previews.firstWhere((text) => text.startsWith('# '));
+    expect(draft, contains('test/parser_test.dart:2'));
+    expect(draft, isNot(contains('privateExample')));
+    expect(draft, isNot(contains('catch (_)')));
+  });
+
+  test('workflow intent requires a review goal or explicit shortcut', () {
+    expect(WorkspaceReviewRequest.matches('/review'), isTrue);
+    expect(WorkspaceReviewRequest.matches('Group parser tests'), isFalse);
+    expect(
+        WorkspaceReviewRequest.matches('Please organise changes and draft PRs'),
+        isTrue);
+    expect(WorkspaceReviewRequest.matches('Push my changes and draft PRs'),
+        isFalse);
+  });
+
+  testWidgets(
+      'one request groups changes and prepares a local review before checks',
+      (tester) async {
+    var calls = 0;
+    final runner = _FakeSliceCheckRunner(
+      ({required repositoryPath, required changedFiles, cancellation}) async {
+        calls++;
+        throw StateError('Tests require an explicit click');
+      },
+    );
+    await tester.pumpWidget(
+        app(instructions: WorkspaceReviewRequest.prompt, checkRunner: runner));
+    await tester.pumpAndSettle();
+    expect(find.text('Review changes and prepare PRs'), findsOneWidget);
+    expect(find.text('Run selected checks (1)'), findsOneWidget);
+    expect(find.textContaining('test: update parser'), findsWidgets);
+    expect(find.text(proposal.conventionalTitle), findsNothing);
+    expect(workspace.refreshCalls, 1);
+    expect(calls, 0);
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('Escape leaves review and reorder without approving or applying', (tester) async {
+    workspace.state=workspace.state.copyWith(uncommittedDiffs:[
+      file,FileDiff(filePath:'docs/readme.md',hunks:[hunk.copyWith(id:'other',filePath:'docs/readme.md')])
+    ]);
+    await tester.pumpWidget(app(instructions:'/review'));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy draft'),findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Copy draft'),findsNothing);
+    await tester.ensureVisible(find.text('Reorder'));
+    await tester.tap(find.text('Reorder'));
+    await tester.pumpAndSettle();
+    expect(find.text('Apply order'),findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(find.text('Apply order'),findsNothing);
+    expect(approveCalls,0);
+  });
+
+  testWidgets('folder draft includes whole commits only and preserves order',
+      (tester) async {
+    FileDiff edit(String path) => FileDiff(filePath: path, hunks: [
+      hunk.copyWith(id: path, filePath: path),
+    ]);
+    workspace.state = workspace.state.copyWith(
+      guardrailPolicy: const GuardrailPolicy(maxFilesPerCommit: 1),
+      uncommittedDiffs: [file, edit('test/z_test.dart'), edit('other/a.dart')],
+    );
+    await tester.pumpWidget(app(instructions: '/review'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Entire plan'));
+    await tester.tap(find.text('Entire plan'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('test · 2 commits').last);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Markdown'));
+    await tester.tap(find.text('Markdown'));
+    await tester.pumpAndSettle();
+    final draft = tester.widgetList<SelectableText>(find.byType(SelectableText))
+        .firstWhere((text) => text.data?.startsWith('# ') == true).data!;
+    expect(draft, startsWith('# Changes in `test`'));
+    expect(draft, contains('test/parser_test.dart'));
+    expect(draft.indexOf('test/z_test.dart'), greaterThan(draft.indexOf('test/parser_test.dart')));
+    expect(draft, isNot(contains('other/a.dart')));
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('review discloses excluded binary files and oversized proposals',
+      (tester) async {
+    workspace.state = workspace.state.copyWith(
+      guardrailPolicy: const GuardrailPolicy(maxLocPerCommit: 0),
+      uncommittedDiffs: [
+        file,
+        const FileDiff(filePath: 'asset.png', hunks: [], isBinary: true),
+      ],
+    );
+    await tester.pumpWidget(app(instructions: '/review'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('1 blocked by slicing rules'), findsOneWidget);
+    await tester.ensureVisible(find.text('Markdown'));
+    await tester.tap(find.text('Markdown'));
+    await tester.pumpAndSettle();
+    final draft = tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .firstWhere((text) => text.data?.startsWith('# ') == true)
+        .data!;
+    expect(draft, contains('Excluded files without text hunks · asset.png'));
+    expect(draft, contains('Commit exceeds LOC threshold'));
+    await tester.ensureVisible(find.textContaining('1 blocked by slicing rules'));
+    await tester.tap(find.textContaining('1 blocked by slicing rules'));
+    await tester.pumpAndSettle();
+    expect(find.text('asset.png'), findsOneWidget);
+    expect(find.text('No text hunks to review'), findsOneWidget);
+    expect(approveCalls, 0);
+  });
+
+  testWidgets(
+      'background run survives closing review and reopens without rerunning',
+      (tester) async {
+    final pending = Completer<SliceCheckResult>();
+    var calls = 0;
+    final statuses = <String?>[];
+    final runner = _FakeSliceCheckRunner(
+      ({required repositoryPath, required changedFiles, cancellation}) {
+        calls++;
+        return pending.future;
+      },
+    );
+    await tester.pumpWidget(app(instructions: '/review', onPlanStatus: statuses.add, checkRunner: runner));
+    await tester.pumpAndSettle();
+    final run = find.text('Run selected checks (1)');
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pump();
+    await tester.tap(find.text('Continue in background'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.text('Checking the working tree…'), findsOneWidget);
+    expect(statuses.last, 'Checking the working tree…');
+    pending.complete(SliceCheckResult(
+        status: SliceCheckStatus.passed,
+        summary: 'Parser passed',
+        command: 'flutter test test/parser_test.dart',
+        output: 'ok',
+        checkedFiles: [file.filePath]));
+    await tester.pumpAndSettle();
+    expect(find.text('Working tree · Parser passed'), findsOneWidget);
+    await tester.tap(find.text('Check details'));
+    await tester.pumpAndSettle();
+    expect(find.text('Parser passed'), findsOneWidget);
+    expect(statuses.last, 'Parser passed');
+    expect(calls, 1);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    workspace.state = workspace.state.copyWith(verifiedBranch: 'different');
+    await tester.pumpAndSettle();
+    expect(find.text('Working tree · Parser passed'), findsNothing);
+    expect(statuses.last, 'Working tree changed. Review the plan again.');
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('partial plan checks never authorize an uncovered test file',
+      (tester) async {
+    final runner = _FakeSliceCheckRunner(
+      ({required repositoryPath, required changedFiles, cancellation}) async =>
+          const SliceCheckResult(
+              status: SliceCheckStatus.passed,
+              summary: 'Different test passed',
+              command: 'flutter test test/other_test.dart',
+              output: 'ok',
+              checkedFiles: ['test/other_test.dart']),
+    );
+    await tester.pumpWidget(app(checkRunner: runner));
+    await tester.tap(find.text('Refine with AI'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review and draft PRs'));
+    await tester.pumpAndSettle();
+    final run = find.text('Run selected checks (1)');
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(proposal.conventionalTitle));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Select this slice'));
+    await tester.tap(find.text('Select this slice'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Commit locally'));
+    await tester.tap(find.text('Commit locally'));
+    await tester.pumpAndSettle();
+    expect(find.text('Test results unavailable'), findsOneWidget);
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('plan review verifies checks and rejects a stale draft',
+      (tester) async {
+    final runner = _FakeSliceCheckRunner(
+      ({required repositoryPath, required changedFiles, cancellation}) async {
+        expect(changedFiles, [file.filePath]);
+        return SliceCheckResult(
+            status: SliceCheckStatus.passed,
+            summary: '1 test passed',
+            command: 'flutter test test/parser_test.dart',
+            output: 'private log',
+            checkedFiles: changedFiles);
+      },
+    );
+    await tester.pumpWidget(app(checkRunner: runner));
+    await tester.tap(find.text('Refine with AI'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review and draft PRs'));
+    await tester.pumpAndSettle();
+    final run = find.text('Run selected checks (1)');
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pumpAndSettle();
+    expect(find.text('1 test passed'), findsOneWidget);
+    await tester.ensureVisible(find.text('Markdown'));
+    await tester.tap(find.text('Markdown'));
+    await tester.pumpAndSettle();
+    final draft = tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .firstWhere((t) => t.data?.startsWith('# ') == true)
+        .data!;
+    expect(draft, contains('passed · 1 test passed'));
+    expect(draft, isNot(contains('private log')));
+    workspace.beforeRefresh = () {
+      workspace.state = workspace.state.copyWith(verifiedBranch: 'different');
+    };
+    await tester.tap(find.text('Copy draft'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Could not verify this plan'), findsOneWidget);
+    expect(approveCalls, 0);
   });
 
   testWidgets('records actual failed selected-slice check details',
@@ -420,6 +744,107 @@ void main() {
     expect(reviewRulesCalls, 1);
   });
 
+  testWidgets('live grouping pairs tests locally and waits for idle edits',
+      (tester) async {
+    await tester.pumpWidget(app());
+    await tester.tap(find.text('Live local grouping'));
+    await tester.pumpAndSettle();
+    expect(find.text('test: update parser'), findsOneWidget);
+    final source = DiffHunk(
+      id: 'parser-source',
+      filePath: 'lib/parser.dart',
+      oldStart: 1,
+      oldLines: 0,
+      newStart: 1,
+      newLines: 1,
+      header: 'parser',
+      lines: [
+        DiffLine(type: DiffLineType.addition, content: 'class Parser {}'),
+      ],
+    );
+    workspace.state = workspace.state.copyWith(uncommittedDiffs: [
+      file,
+      FileDiff(filePath: source.filePath, hunks: [source]),
+    ]);
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('Update your commit plan'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+    expect(find.text('chore: update parser'), findsOneWidget);
+    expect(find.text('test: update parser'), findsNothing);
+    expect(workspace.refreshCalls, 0);
+    workspace.beforeRefresh = () {
+      workspace.state = workspace.state.copyWith(uncommittedDiffs: [file]);
+    };
+    await tester.pump(const Duration(seconds: 8));
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(workspace.refreshCalls, 1);
+    expect(find.text('test: update parser'), findsOneWidget);
+    await tester.tap(find.text('Live local grouping'));
+    await tester.pump(const Duration(seconds: 10));
+    expect(workspace.refreshCalls, 1);
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('proposal order can be cancelled or applied to the draft',
+      (tester) async {
+    const path = 'docs/usage.md';
+    workspace.state = workspace.state.copyWith(uncommittedDiffs: [
+      file,
+      FileDiff(
+          filePath: path, hunks: [hunk.copyWith(id: 'usage', filePath: path)]),
+    ]);
+    await tester.pumpWidget(app());
+    await tester.tap(find.text('Live local grouping'));
+    await tester.pumpAndSettle();
+    for (final confirm in [false, true]) {
+      await tester.tap(find.text('Reorder'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byTooltip('Move proposal 2 up'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(confirm ? 'Apply order' : 'Cancel'));
+      await tester.pumpAndSettle();
+      final parser = tester.getTopLeft(find.text('test: update parser')).dy;
+      final usage = tester.getTopLeft(find.text('chore: update usage')).dy;
+      expect(usage < parser, confirm);
+    }
+    await tester.tap(find.text('Review and draft PRs'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Markdown'));
+    await tester.tap(find.text('Markdown'));
+    await tester.pumpAndSettle();
+    final preview = tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .firstWhere((t) => t.data?.startsWith('# ') == true)
+        .data!;
+    expect(preview.indexOf('update usage'),
+        lessThan(preview.indexOf('update parser')));
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('review pauses regrouping until explicitly resumed locally',
+      (tester) async {
+    await tester.pumpWidget(app());
+    await tester.tap(find.text('Live local grouping'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('test: update parser'));
+    await tester.pumpAndSettle();
+    workspace.state = workspace.state.copyWith(uncommittedDiffs: [
+      file.copyWith(hunks: [hunk.copyWith(header: 'new edit')]),
+    ]);
+    await tester.pump(const Duration(seconds: 3));
+    await tester.pumpAndSettle();
+    expect(find.text('Update your commit plan'), findsOneWidget);
+    await tester.ensureVisible(find.text('Regroup locally'));
+    await tester.tap(find.text('Regroup locally'));
+    await tester.pumpAndSettle();
+    expect(find.text('test: update parser'), findsOneWidget);
+    expect(find.text('Update your commit plan'), findsNothing);
+    expect(approveCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('refreshes and blocks checks when the working snapshot changed',
       (tester) async {
     await tester.pumpWidget(app());
@@ -436,6 +861,9 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.textContaining('working tree changed'), findsOneWidget);
+    expect(find.text('Update your commit plan'), findsOneWidget);
+    expect(find.text('changed'), findsOneWidget);
+    expect(find.text('Review changed files'), findsOneWidget);
     expect(find.text('Run checks'), findsNothing);
     expect(find.text('Commit locally'), findsNothing);
     expect(approveCalls, 0);

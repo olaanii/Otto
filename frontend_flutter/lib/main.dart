@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'app.dart';
+import 'core/storage/secure_storage_service.dart';
+import 'presentation/providers/app_preferences_provider.dart';
 import 'core/platform/daemon_supervisor.dart';
 import 'core/platform/tray_service.dart';
 import 'core/platform/window_manager_service.dart';
@@ -25,9 +27,11 @@ Future<void> main() async {
   // Initialize desktop window customizations (frameless design for Moonjar custom titlebar)
   await WindowManagerService.instance.initializeDesktopWindow();
 
+  final defaults = await DeviceDefaults.load(SecureStorageService());
   runApp(
-    const ProviderScope(
-      child: OttoApp(),
+    ProviderScope(
+      overrides: [deviceDefaultsProvider.overrideWithValue(defaults)],
+      child: const OttoApp(),
     ),
   );
 }

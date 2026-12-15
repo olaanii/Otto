@@ -313,7 +313,20 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       final response = await apiClient.get<Map<String, dynamic>>(
         ApiEndpoints.providers,
       );
-      return extractMapList(response.data, const ['providers']);
+      final clis = response.data?['localClis'];
+      return [
+        ...extractMapList(response.data, const ['providers']),
+        if (clis is List &&
+            clis.whereType<Map<String, dynamic>>().any(
+                (cli) => cli['id'] == 'codex' && cli['installed'] == true))
+          {
+            'id': 'codex-chatgpt',
+            'name': 'ChatGPT via Codex',
+            'provider': 'codex_cli',
+            'model': 'codex',
+            'isConfigured': true,
+          },
+      ];
     } catch (e) {
       debugPrint('Failed to fetch LLM providers: $e');
       return [];

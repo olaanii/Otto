@@ -1,3 +1,4 @@
+import 'package:otto_frontend/presentation/platform/windows/desktop_controls.dart' show SurfaceAction;
 import '../design_capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -157,7 +158,7 @@ void main() {
     await tester.pump();
     expect(opened, isNull);
     expect(find.text('main'), findsNothing);
-    await tester.tap(find.widgetWithText(FilledButton, 'Open repository'));
+    await tester.tap(find.widgetWithText(SurfaceAction, 'Open repository'));
     expect(opened, '/tally');
   });
 
@@ -307,8 +308,8 @@ void main() {
     expect(find.text('Folder permissions need attention.'), findsOneWidget);
     expect(
       tester
-          .widget<FilledButton>(
-            find.widgetWithText(FilledButton, 'Open repository'),
+          .widget<SurfaceAction>(
+            find.widgetWithText(SurfaceAction, 'Open repository'),
           )
           .onPressed,
       isNull,

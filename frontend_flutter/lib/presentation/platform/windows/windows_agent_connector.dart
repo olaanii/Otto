@@ -1,9 +1,6 @@
-import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/constants/api_endpoints.dart';
-import '../../../core/network/sse_client.dart';
-import '../../../core/platform/url_launcher_helper.dart';
 import '../../../domain/models/ide_agent_profile.dart';
 import '../../providers/auth_state_provider.dart';
 import '../../providers/workspace_provider.dart';
@@ -16,39 +13,58 @@ class WindowsAgentConnector {
     required String repoPath,
     required void Function({required String message, bool isError}) showInfoBar,
   }) async {
+    final approved = await showDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text('Connect ${agent.name} to Otto?'),
+        content: SingleChildScrollView(
+          child: Text(
+            'Otto will discover local projects, monitor working changes and '
+            'install workflow rules in the workspace and your local Gemini configuration. '
+            'Supported editors will open the folder.\n\n$repoPath\n\n'
+            'AI chat uses the provider you choose separately.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            autofocus: true,
+            onPressed: () => Navigator.pop(dialog, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(dialog, true),
+            child: const Text('Connect'),
+          ),
+        ],
+      ),
+    );
+    if (approved != true || !context.mounted) return;
     final client = ref.read(apiClientProvider);
     try {
-      final res = await client.post<Map<String, dynamic>>(
+      final request = await client.post<Map<String, dynamic>>(
         ApiEndpoints.agentsConnect,
-        data: {
-          'agentId': agent.id,
-          'workspacePath': repoPath,
-        },
+        data: {'agentId': agent.id, 'workspacePath': repoPath},
       );
-      final ok = res.data?['ok'] == true;
-      if (ok) {
-        await ref.read(workspaceProvider.notifier).refreshWorkspace();
-        final authUrl = res.data?['authUrl'] as String?;
-        if (authUrl != null && authUrl.isNotEmpty) {
-          await launchExternalUrl(authUrl);
-        }
-        showHandshakeDialog(
-          context: context,
-          ref: ref,
-          agent: agent,
-          authUrl: authUrl,
-          showInfoBar: showInfoBar,
-        );
-      } else {
-        await showConnectionFailureDialog(
-          context: context,
-          ref: ref,
-          agent: agent,
-          repoPath: repoPath,
-          showInfoBar: showInfoBar,
-        );
+      final token = request.data?['token'];
+      if (request.data?['ok'] != true ||
+          request.data?['agentId'] != agent.id ||
+          token is! String ||
+          token.isEmpty) {
+        throw StateError('Missing local editor approval');
       }
-    } catch (e) {
+      final response = await client.post<Map<String, dynamic>>(
+        ApiEndpoints.agentsConfirm,
+        data: {'agentId': agent.id, 'token': token, 'openEditor': true},
+      );
+      if (response.data?['connected'] != true ||
+          response.data?['agentId'] != agent.id) {
+        throw StateError('Editor approval was not accepted');
+      }
+      if (!context.mounted) return;
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (context.mounted) showInfoBar(message: '${agent.name} connected');
+    } catch (_) {
+      if (!context.mounted) return;
       await showConnectionFailureDialog(
         context: context,
         ref: ref,
@@ -85,7 +101,7 @@ class WindowsAgentConnector {
                         fontSize: 20,
                         fontWeight: FontWeight.w600)),
                 const SizedBox(height: 12),
-                const Text('The editor did not respond.',
+                const Text('Otto could not confirm the local connection.',
                     style: TextStyle(color: Color(0xFFFCE100), fontSize: 12)),
                 const SizedBox(height: 24),
                 Wrap(spacing: 10, children: [
@@ -113,142 +129,6 @@ class WindowsAgentConnector {
         showInfoBar: showInfoBar,
       );
     }
-  }
-
-  static void showHandshakeDialog({
-    required BuildContext context,
-    required WidgetRef ref,
-    required IdeAgentProfile agent,
-    String? authUrl,
-    required void Function({required String message, bool isError}) showInfoBar,
-  }) {
-    StreamSubscription<SseEvent>? sseSub;
-    Timer? fallbackTimer;
-    var closed = false;
-    var approvalNotConfirmed = false;
-    StateSetter? updateDialog;
-
-    void cleanup() {
-      closed = true;
-      sseSub?.cancel();
-      fallbackTimer?.cancel();
-    }
-
-    Future<bool> checkConnectedAndClose(BuildContext ctx) async {
-      if (closed || !ctx.mounted) return false;
-      await ref.read(workspaceProvider.notifier).refreshWorkspace();
-      if (closed || !ctx.mounted) return false;
-      final current = ref
-          .read(workspaceProvider)
-          .activeAgents
-          .where((a) => a.id == agent.id)
-          .firstOrNull;
-      if (current != null && current.isActive) {
-        cleanup();
-        if (Navigator.of(ctx).canPop()) {
-          Navigator.of(ctx).pop();
-          showInfoBar(message: '${agent.name} connected successfully!');
-        }
-        return true;
-      }
-      return false;
-    }
-
-    showDialog<void>(
-      context: context,
-      builder: (ctx) {
-        sseSub ??= ref.read(sseClientProvider).subscribe().listen((ev) {
-          final payload = ev.parseJson();
-          final eventType = ev.event ?? payload['type']?.toString();
-          if (eventType == 'agent_connected') {
-            final nested =
-                payload['payload'] is Map ? payload['payload'] as Map : payload;
-            if (nested['agentId'] == agent.id) {
-              unawaited(checkConnectedAndClose(ctx));
-            }
-          }
-        });
-        // Gentle fallback poll only if SSE is temporarily disconnected
-        fallbackTimer ??= Timer.periodic(const Duration(seconds: 8), (_) {
-          unawaited(checkConnectedAndClose(ctx));
-        });
-        return StatefulBuilder(
-          builder: (ctx, setDialogState) {
-            updateDialog = setDialogState;
-            return AlertDialog(
-              backgroundColor: const Color(0xFF2B2B2B),
-              title: approvalNotConfirmed
-                  ? const Text('Approval not confirmed',
-                      style: TextStyle(
-                          color: Color(0xFFF3F3F3),
-                          fontSize: 20,
-                          fontWeight: FontWeight.w600))
-                  : Row(
-                      children: [
-                        const SizedBox(
-                            width: 14,
-                            height: 14,
-                            child: CircularProgressIndicator(
-                                strokeWidth: 2, color: Color(0xFF60CDFF))),
-                        const SizedBox(width: 8),
-                        Text('Connecting to ${agent.name}...',
-                            style: const TextStyle(
-                                color: Color(0xFFF3F3F3), fontSize: 16)),
-                      ],
-                    ),
-              content: Text(
-                approvalNotConfirmed
-                    ? "Otto couldn't confirm the editor yet. Check browser approval, then try again."
-                    : 'Waiting for the editor.',
-                style: const TextStyle(color: Color(0xFFB8B8B8), fontSize: 12),
-              ),
-              actions: approvalNotConfirmed
-                  ? [
-                      TextButton(
-                        onPressed: () async {
-                          final connected = await checkConnectedAndClose(ctx);
-                          if (!connected && ctx.mounted) {
-                            updateDialog
-                                ?.call(() => approvalNotConfirmed = true);
-                          }
-                        },
-                        child: const Text('Check again'),
-                      ),
-                      if (authUrl != null && authUrl.isNotEmpty)
-                        TextButton(
-                          onPressed: () => launchExternalUrl(authUrl),
-                          child: const Text('Open browser'),
-                        ),
-                    ]
-                  : [
-                      TextButton(
-                        onPressed: () {
-                          cleanup();
-                          Navigator.of(ctx).pop();
-                        },
-                        child: const Text('Cancel'),
-                      ),
-                      if (authUrl != null && authUrl.isNotEmpty)
-                        TextButton(
-                          onPressed: () => launchExternalUrl(authUrl),
-                          child: const Text('Open browser'),
-                        ),
-                      TextButton(
-                        onPressed: () async {
-                          final connected = await checkConnectedAndClose(ctx);
-                          if (!connected && ctx.mounted) {
-                            updateDialog
-                                ?.call(() => approvalNotConfirmed = true);
-                          }
-                        },
-                        child: const Text('Check approval'),
-                      ),
-                    ],
-            );
-          },
-        );
-      },
-    ).then((_) => cleanup());
   }
 
   static Future<void> disconnect({

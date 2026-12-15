@@ -129,7 +129,7 @@ void main() {
     });
   }
 
-  testWidgets('renders header, all 4 tabs, and LLM Providers & BYOK by default',
+  testWidgets('renders header, all 4 tabs, and Overview by default',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
@@ -138,10 +138,10 @@ void main() {
 
     expect(find.text('Settings & Profile'), findsOneWidget);
     expect(find.text('Preferences'), findsNWidgets(2));
-    expect(find.text('LLM Providers & BYOK'), findsOneWidget);
+    expect(find.text('Overview'), findsOneWidget);
     expect(find.text('Atomic Guardrails'), findsOneWidget);
     expect(find.text('GitHub & Clerk Auth'), findsOneWidget);
-    expect(find.text('Daemon (:3000)'), findsOneWidget);
+    expect(find.text('AI providers & BYOK'), findsOneWidget);
 
     expect(find.text('LLM Gateway (Optional AI Refinement)'), findsOneWidget);
     expect(
@@ -150,28 +150,28 @@ void main() {
     expect(find.text('Max files per commit'), findsOneWidget);
   });
 
-  testWidgets('switches to Daemon (:3000) tab and toggles CLI / BYOK modes',
+  testWidgets('switches to AI providers & BYOK tab and toggles CLI / BYOK modes',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
     await tester.pumpWidget(buildHarness(workspaceNotifier: ws));
     await tester.pump();
 
-    await tester.tap(find.text('Daemon (:3000)'));
+    await tester.tap(find.text('AI providers & BYOK'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Dual-engine AI architecture'), findsOneWidget);
+    expect(find.text('AI connections'), findsOneWidget);
     expect(
-        find.text('Google Antigravity (Google AI Pro plan)'), findsOneWidget);
-    expect(find.text('Claude Code CLI (Claude Pro / Team)'), findsOneWidget);
+        find.text('Google Antigravity CLI'), findsOneWidget);
+    expect(find.text('Claude Code CLI'), findsOneWidget);
     expect(find.text('OpenAI Codex CLI'), findsOneWidget);
 
     await tester.ensureVisible(find.text('Bring your own key (BYOK)'));
     await tester.tap(find.text('Bring your own key (BYOK)'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Google AI Studio (Gemini Free Tier)'), findsOneWidget);
-    expect(find.text('Local Ollama Endpoint (100% Free / Offline)'),
+    expect(find.text('Google AI Studio (Gemini)'), findsOneWidget);
+    expect(find.text('Local Ollama endpoint'),
         findsOneWidget);
   });
 

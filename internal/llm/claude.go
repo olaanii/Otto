@@ -15,6 +15,7 @@ import (
 
 // ClaudeProvider integrates Anthropic's Messages API.
 type ClaudeProvider struct {
+	baseURL    string
 	apiKey     string
 	model      string
 	httpClient *http.Client
@@ -22,6 +23,19 @@ type ClaudeProvider struct {
 
 // NewClaudeProvider initializes Anthropic Claude client.
 func NewClaudeProvider(apiKey, model string) *ClaudeProvider {
+	return NewClaudeProviderAt(apiKey, model, os.Getenv("ANTHROPIC_BASE_URL"))
+}
+
+// ClaudeBaseURL accepts either a service root or its versioned API root.
+func ClaudeBaseURL(raw string) string {
+	root := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if root == "" {
+		return "https://api.anthropic.com"
+	}
+	return strings.TrimSuffix(root, "/v1")
+}
+
+func NewClaudeProviderAt(apiKey, model, baseURL string) *ClaudeProvider {
 	if apiKey == "" {
 		apiKey = os.Getenv("ANTHROPIC_API_KEY")
 	}
@@ -33,10 +47,12 @@ func NewClaudeProvider(apiKey, model string) *ClaudeProvider {
 	}
 
 	return &ClaudeProvider{
-		apiKey: apiKey,
-		model:  model,
+		baseURL: ClaudeBaseURL(baseURL),
+		apiKey:  apiKey,
+		model:   model,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout:       60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
@@ -60,7 +76,7 @@ func (p *ClaudeProvider) Info(ctx context.Context) ProviderInfo {
 		Type:        "cloud",
 		IsAvailable: p.IsAvailable(ctx),
 		Model:       p.model,
-		Endpoint:    "https://api.anthropic.com",
+		Endpoint:    p.baseURL,
 	}
 }
 
@@ -70,6 +86,7 @@ type claudeMessage struct {
 }
 
 type claudeReq struct {
+	Stream      bool            `json:"stream,omitempty"`
 	Model       string          `json:"model"`
 	Messages    []claudeMessage `json:"messages"`
 	System      string          `json:"system,omitempty"`
@@ -125,6 +142,7 @@ func (p *ClaudeProvider) Generate(ctx context.Context, req CompletionRequest) (*
 	}
 
 	payload := claudeReq{
+		Stream:      req.OnDelta != nil,
 		Model:       model,
 		Messages:    messages,
 		System:      systemPrompt,
@@ -137,7 +155,7 @@ func (p *ClaudeProvider) Generate(ctx context.Context, req CompletionRequest) (*
 		return nil, err
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.anthropic.com/v1/messages", bytes.NewReader(bodyBytes))
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+"/v1/messages", bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
 	}
@@ -151,6 +169,9 @@ func (p *ClaudeProvider) Generate(ctx context.Context, req CompletionRequest) (*
 		return nil, fmt.Errorf("claude request error: %w", err)
 	}
 	defer httpResp.Body.Close()
+	if isEventStream(httpResp, req) {
+		return readCompletionStream(httpResp.Body, p.ID(), model, req.OnDelta)
+	}
 
 	respBytes, err := io.ReadAll(httpResp.Body)
 	if err != nil {

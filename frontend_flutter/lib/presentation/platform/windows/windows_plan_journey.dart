@@ -1,6 +1,13 @@
+import 'desktop_controls.dart' as desk;
+import 'dart:async';
 import 'dart:convert';
+import '../../../domain/usecases/group_local_changes.dart';
+import '../../../domain/usecases/workspace_review_request.dart';
 import 'package:flutter/material.dart';
 import 'check_status_text.dart';
+import 'plan_review.dart';
+import 'plan_checks.dart';
+import 'proposal_order.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../../core/storage/local_prompt_session_history.dart';
 import '../../../core/platform/slice_check_runner.dart';
@@ -24,6 +31,7 @@ class WindowsPlanJourney extends ConsumerStatefulWidget {
       this.selectedScopeSnapshot,
       this.onSelectedScopeChanged,
       this.onLifecycleEvent,
+      this.onPlanStatus,
       this.checkRunner = const SliceCheckRunner(),
       this.onBackToStack,
       required this.onKeepWorking,
@@ -39,6 +47,7 @@ class WindowsPlanJourney extends ConsumerStatefulWidget {
   final ValueChanged<LocalPromptSelectedScopeSnapshot?>? onSelectedScopeChanged;
   final ValueChanged<AgentChatLifecycleEvent>? onLifecycleEvent;
   final SliceCheckRunner checkRunner;
+  final ValueChanged<String?>? onPlanStatus;
   final VoidCallback? onBackToStack;
   final VoidCallback onKeepWorking;
   final VoidCallback? onReviewSlicingRules;
@@ -59,6 +68,229 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
   bool _running = false;
   bool _committing = false;
   bool _runningChecks = false;
+  bool _live = false;
+  bool _reviewOpen = false;
+
+  Future<void> _orderPlan() async {
+    if (_reviewOpen || _runningChecks || _committing) return;
+    final before = _proposal;
+    final snapshot = _snapshot;
+    _reviewOpen = true;
+    _regroup?.cancel();
+    try {
+      final ids = await editProposalOrder(context,
+          [for (final item in before) _messageOverrides[item.id] ?? item]);
+      if (!mounted || ids == null || before != _proposal) return;
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (!mounted || before != _proposal) return;
+      final fresh = ref.read(workspaceProvider);
+      if (fresh.isLoading ||
+          fresh.errorMessage != null ||
+          workingSnapshotSignature(fresh) != snapshot) {
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+            content:
+                Text('Plan could not be verified. Order left unchanged.')));
+        return;
+      }
+      final items = {for (final c in before) c.id: c};
+      setState(() {
+        _proposal = [for (final id in ids) items[id]!];
+        _stopLive();
+      });
+    } finally {
+      _reviewOpen = false;
+    }
+  }
+
+  PlanChecks? _planChecks;
+  bool get _planBusy => _planChecks?.running == true;
+
+  void _publishStatus(String? message) {
+    final notify = widget.onPlanStatus;
+    // Workspace refreshes and disposal can occur during the shell build.
+    if (notify != null) scheduleMicrotask(() => notify(message));
+  }
+
+  void _clearPlanChecks() {
+    if (_planChecks != null) _publishStatus(null);
+    _planChecks?.dispose();
+    _planChecks = null;
+  }
+
+  SliceCheckResult? _sliceResult(String id) {
+    if (_checkResultSliceId == id && _checkResult != null) return _checkResult;
+    final checks = _planChecks?.result;
+    if (checks == null) return null;
+    final required = _proposalHunks[id]!
+        .map((h) => h.filePath.replaceAll('\\', '/'))
+        .where((f) => f.endsWith('_test.go') || f.endsWith('_test.dart'))
+        .toSet();
+    if (required.isEmpty) return null;
+    final covered =
+        checks.checkedFiles.map((f) => f.replaceAll('\\', '/')).toSet();
+    return covered.containsAll(required) ? checks : null;
+  }
+
+  Future<void> _reviewPlan() async {
+    if (_reviewOpen || _runningChecks || _committing) return;
+    final snapshot = _snapshot;
+    final session = widget.promptSessionId;
+    final workspace = ref.read(workspaceProvider);
+    final commits = [for (final c in _proposal) _messageOverrides[c.id] ?? c];
+    final membership = _proposalHunks;
+    final version = _requestVersion;
+    Future<bool> verify() async {
+      if (!mounted ||
+          widget.promptSessionId != session ||
+          version != _requestVersion) {
+        return false;
+      }
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (!mounted ||
+          widget.promptSessionId != session ||
+          version != _requestVersion) {
+        return false;
+      }
+      final fresh = ref.read(workspaceProvider);
+      return !fresh.isLoading &&
+          fresh.errorMessage == null &&
+          workingSnapshotSignature(fresh) == snapshot;
+    }
+
+    if (_planChecks?.stale == true && !_planBusy) _clearPlanChecks();
+    final checks = _planChecks ??= PlanChecks(
+      repository: widget.repositoryPath,
+      runner: widget.checkRunner,
+      verify: verify,
+    )..addListener(() {
+        if (!mounted) return;
+        final current = _planChecks!;
+        _publishStatus(current.stale
+            ? 'Working tree changed. Review the plan again.'
+            : current.running
+                ? 'Checking the working tree…'
+                : current.result?.summary);
+        setState(() {
+          if (_planBusy) {
+            _checkResult = null;
+            _checkResultSliceId = null;
+          }
+        });
+      });
+    _reviewOpen = true;
+    _regroup?.cancel();
+    try {
+      await showDialog<void>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => PlanReview(
+          repository: widget.repositoryPath,
+          checks: checks,
+          commits: commits,
+          membership: membership,
+          policy: workspace.guardrailPolicy,
+          omittedFiles: [
+            for (final file in workspace.uncommittedDiffs)
+              if (file.hunks.isEmpty) file.filePath,
+          ],
+          verify: verify,
+        ),
+      );
+    } finally {
+      _reviewOpen = false;
+    }
+  }
+
+  Timer? _regroup;
+  Timer? _liveRefresh;
+
+  void _startLive() {
+    setState(() => _live = true);
+    _refine(local: true);
+    // Some local daemon versions only emit events for Otto's own Git actions.
+    // Reconcile IDE saves without starting another request during a refresh.
+    _liveRefresh?.cancel();
+    _liveRefresh = Timer.periodic(const Duration(seconds: 8), (_) {
+      if (!mounted ||
+          !_live ||
+          _reviewOpen ||
+          _running ||
+          _runningChecks ||
+          _committing ||
+          ref.read(workspaceProvider).isLoading) {
+        return;
+      }
+      unawaited(ref.read(workspaceProvider.notifier).refreshWorkspace());
+    });
+  }
+
+  Future<void> _resumeLocal() async {
+    if (_messageOverrides.isNotEmpty || _editingMessageId != null) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: const Text('Replace edited commit messages?'),
+          content: const Text(
+              'Regrouping creates new suggestions. Your files stay unchanged.'),
+          actions: [
+            TextButton(
+                onPressed: () => Navigator.pop(context, false),
+                child: const Text('Cancel')),
+            FilledButton(
+                onPressed: () => Navigator.pop(context, true),
+                child: const Text('Replace and regroup')),
+          ],
+        ),
+      );
+      if (!mounted || discard != true || !_live) return;
+    }
+    widget.onSelectedScopeChanged?.call(null);
+    await _refine(local: true);
+  }
+
+  void _stopLive() {
+    _liveRefresh?.cancel();
+    _regroup?.cancel();
+    _live = false;
+  }
+
+  void _scheduleLocal(WorkspaceState? previous, WorkspaceState next) {
+    if (_planChecks != null && _snapshot != workingSnapshotSignature(next)) {
+      _planChecks!.invalidate();
+    }
+    if (!_live || previous == null) return;
+    if (previous.repositoryPath != next.repositoryPath ||
+        previous.verifiedBranch != next.verifiedBranch ||
+        previous.currentBranch != next.currentBranch) {
+      setState(_stopLive);
+      return;
+    }
+    if (workingSnapshotSignature(previous) == workingSnapshotSignature(next)) {
+      return;
+    }
+    _regroup?.cancel();
+    _regroup = Timer(const Duration(seconds: 2), () {
+      if (!mounted ||
+          !_live ||
+          _reviewOpen ||
+          _running ||
+          _runningChecks ||
+          _committing ||
+          _inspectingSlice != null ||
+          _selectedSliceId != null ||
+          _editingMessageId != null ||
+          _messageOverrides.isNotEmpty) {
+        return;
+      }
+      final current = ref.read(workspaceProvider);
+      if (current.uncommittedDiffs.isEmpty ||
+          _snapshot == workingSnapshotSignature(current)) {
+        return;
+      }
+      _refine(local: true);
+    });
+  }
+
   SliceCheckResult? _checkResult;
   String? _checkResultSliceId;
   SliceCheckCancellation? _checkCancellation;
@@ -83,6 +315,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
   })? _editingReturnState;
 
   void _beginInstructionEdit() {
+    _stopLive();
     if (_editing) return;
     _editingReturnState = (
       selectedSliceId: _selectedSliceId,
@@ -134,11 +367,48 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
   void initState() {
     super.initState();
     _instructions = TextEditingController(text: widget.initialInstructions);
-    if (widget.reopenedPrompt) {
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _reopenPrompt();
-      });
+    if (widget.reopenedPrompt || _requestedReview) {
+      _scheduleRequest();
     }
+  }
+
+  bool get _requestedReview =>
+      WorkspaceReviewRequest.matches(widget.initialInstructions);
+
+  int _requestVersion = 0;
+
+  void _scheduleRequest() {
+    final version = ++_requestVersion;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted || version != _requestVersion) return;
+      if (widget.reopenedPrompt) {
+        await _reopenPrompt();
+        return;
+      }
+      if (widget.initialInstructions.trim().isEmpty) return;
+      if (!_requestedReview) {
+        await _refine();
+        return;
+      }
+      final repository = widget.repositoryPath;
+      await ref.read(workspaceProvider.notifier).refreshWorkspace();
+      if (!mounted || version != _requestVersion) return;
+      final fresh = ref.read(workspaceProvider);
+      if (fresh.isLoading ||
+          fresh.errorMessage != null ||
+          _canonicalRepositoryPath(fresh.repositoryPath) !=
+              _canonicalRepositoryPath(repository)) {
+        setState(() {
+          _attempted = true;
+          _error =
+              'Could not verify the current repository. Refresh Working changes and try again.';
+        });
+        return;
+      }
+      await _refine(local: true);
+      if (!mounted || version != _requestVersion || _proposal.isEmpty) return;
+      await _reviewPlan();
+    });
   }
 
   @override
@@ -148,8 +418,10 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
     final instructionsChanged =
         oldWidget.initialInstructions != widget.initialInstructions;
     final reopenChanged = widget.reopenedPrompt && !oldWidget.reopenedPrompt;
-    final resetForNewSession = sessionChanged && !widget.reopenedPrompt;
     if (instructionsChanged || sessionChanged || reopenChanged) {
+      _running = false;
+      _editing = true;
+      _stopLive();
       _instructions.text = widget.initialInstructions;
       _error = null;
       _validationState = null;
@@ -158,6 +430,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
       _selectedSliceId = null;
       _inspectingSlice = null;
       _snapshot = null;
+      _clearPlanChecks();
       _checkResult = null;
       _checkResultSliceId = null;
       _runningChecks = false;
@@ -166,39 +439,37 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
       _messageOverrides.clear();
       _editingMessageId = null;
       _editingReturnState = null;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.initialInstructions.trim().isNotEmpty) {
-          if (widget.reopenedPrompt &&
-              (reopenChanged || sessionChanged || instructionsChanged)) {
-            _reopenPrompt();
-          } else if (resetForNewSession) {
-            _refine();
-          } else {
-            _refine();
-          }
-        }
-      });
+      _scheduleRequest();
     }
   }
 
   @override
   void dispose() {
+    _clearPlanChecks();
+    _stopLive();
     _checkCancellation?.cancel();
     _instructions.dispose();
     super.dispose();
   }
 
   Future<void> _runChecks(String sliceId, List<DiffHunk> hunks) async {
-    if (_runningChecks) return;
+    if (_runningChecks || _planBusy) return;
+    final version = _requestVersion;
+    final proposal = _proposal;
     // Check runs are tied to the proposal snapshot. Refresh the repository
     // before each run (including retries) so a stale in-memory diff cannot
     // silently broaden the selected slice or validate different contents.
     await ref.read(workspaceProvider.notifier).refreshWorkspace();
-    if (!mounted) return;
+    if (!mounted ||
+        version != _requestVersion ||
+        proposal != _proposal ||
+        _runningChecks ||
+        _planBusy) return;
     final currentWorkspace = ref.read(workspaceProvider);
-    if (_snapshot == null ||
+    if (currentWorkspace.isLoading ||
+        currentWorkspace.errorMessage != null ||
+        _snapshot == null ||
         _snapshot != workingSnapshotSignature(currentWorkspace)) {
-      final files = hunks.map((hunk) => hunk.filePath).toSet().toList()..sort();
       setState(() {
         _checkResultSliceId = sliceId;
         _checkResult = SliceCheckResult(
@@ -207,7 +478,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
               'The working snapshot changed. Review the selected slice and analyze it again before running checks.',
           command: '',
           output: '',
-          checkedFiles: files,
+          checkedFiles: const [],
         );
       });
       _emitLifecycle(
@@ -218,6 +489,8 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
     }
     final files = hunks.map((hunk) => hunk.filePath).toSet().toList()..sort();
     final cancellation = SliceCheckCancellation();
+    // An explicit retry supersedes any earlier passing plan run.
+    _clearPlanChecks();
     setState(() {
       _runningChecks = true;
       _checkResult = null;
@@ -245,7 +518,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
           summary: 'Selected-slice checks could not be completed: $error',
           command: '',
           output: '$error',
-          checkedFiles: files,
+          checkedFiles: const [],
         );
       });
       _emitLifecycle(
@@ -320,13 +593,14 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
           : workspace.currentBranch);
 
   Future<void> _reopenPrompt() async {
+    final version = _requestVersion;
     // Refresh before comparing or re-running analysis. A reopened scope is only
     // a hint until the repository and the exact saved snapshot are confirmed.
     await ref.read(workspaceProvider.notifier).refreshWorkspace();
-    if (!mounted) return;
+    if (!mounted || version != _requestVersion) return;
     final savedScope = widget.selectedScopeSnapshot;
     if (savedScope == null) {
-      await _refine();
+      await _refine(local: _requestedReview);
       return;
     }
     final workspace = ref.read(workspaceProvider);
@@ -346,23 +620,33 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
       });
       return;
     }
-    await _refine(restoreScope: savedScope);
+    await _refine(restoreScope: savedScope, local: _requestedReview);
   }
 
   Future<void> _showTestOutput() async {
-    final result = _checkResult;
+    final result = _inspectingSlice == null
+        ? _checkResult
+        : _sliceResult(_proposal[_inspectingSlice!].id);
     if (result == null) return;
     await showDialog<void>(
       context: context,
       builder: (context) => AlertDialog(
         backgroundColor: const Color(0xff242628),
         title: const Text('Selected slice test output'),
+        scrollable: true,
         content: SizedBox(
           width: 680,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              if (result.failureExcerpt case final excerpt?) ...[
+                const Text('First failure',
+                    style: TextStyle(color: Color(0xffffb4a9))),
+                SelectableText(excerpt,
+                    style: const TextStyle(color: Color(0xfff2f5f7))),
+                const SizedBox(height: 12),
+              ],
               if (result.checkedFiles.isNotEmpty) ...[
                 const Text('Test targets',
                     style: TextStyle(
@@ -412,10 +696,13 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
   }
 
   Future<void> _refine({
+    bool local = false,
     bool defaults = false,
     LocalPromptSelectedScopeSnapshot? restoreScope,
   }) async {
-    if (_running) return;
+    if (_running || _planBusy) return;
+    _clearPlanChecks();
+    if (!local) _stopLive();
     final workspace = ref.read(workspaceProvider);
     if (workspace.uncommittedDiffs.isEmpty) {
       setState(() {
@@ -445,19 +732,23 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
       _checkResultSliceId = null;
       _snapshot = before;
     });
-    _emitLifecycle(
-      AgentChatLifecycleKind.analysisStarted,
-      defaults
-          ? 'Analyzing the working changes with Otto’s default grouping.'
-          : 'Analyzing the working changes for: ${_instructions.text.trim()}',
-    );
-    final results = await ref
-        .read(llmSelectorProvider.notifier)
-        .refineUncommittedDiffs(
+    if (!local) {
+      _emitLifecycle(
+        AgentChatLifecycleKind.analysisStarted,
+        defaults
+            ? 'Analyzing the working changes with Otto’s default grouping.'
+            : 'Analyzing the working changes for: ${_instructions.text.trim()}',
+      );
+    }
+    final version = _requestVersion;
+    final results = local
+        ? groupLocalChanges(workspace.uncommittedDiffs,
+            _currentBranch(workspace), workspace.guardrailPolicy)
+        : await ref.read(llmSelectorProvider.notifier).refineUncommittedDiffs(
             instructions: defaults ? null : _instructions.text.trim(),
             baseBranch: widget.baseBranch);
-    if (!mounted) return;
-    final error = ref.read(llmSelectorProvider).errorMessage;
+    if (!mounted || version != _requestVersion) return;
+    final error = local ? null : ref.read(llmSelectorProvider).errorMessage;
     final after = workingSnapshotSignature(ref.read(workspaceProvider));
     setState(() {
       _running = false;
@@ -522,9 +813,11 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
         AgentChatLifecycleKind.analysisFailed,
         'Analysis failed: ${_error ?? 'no commit suggestions were returned.'}',
       );
-    } else {
+    } else if (!local) {
       final selected =
-          _proposal.map((slice) => slice.conventionalTitle).join('; ');
+          _proposal.take(3).map((slice) => slice.conventionalTitle).join(', ');
+      final remaining =
+          _proposal.length > 3 ? ' and ${_proposal.length - 3} more' : '';
       final scope = _selectedSliceId == null
           ? null
           : _scopeSnapshot(
@@ -534,7 +827,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
             );
       _emitLifecycle(
         AgentChatLifecycleKind.analysisCompleted,
-        'Analysis proposed ${_proposal.length} commit ${_proposal.length == 1 ? 'slice' : 'slices'}${selected.isEmpty ? '' : ': $selected'}.',
+        'Analysis proposed ${_proposal.length} commit ${_proposal.length == 1 ? 'slice' : 'slices'}${selected.isEmpty ? '' : ': $selected$remaining'}.',
         scope: scope,
       );
     }
@@ -628,12 +921,10 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
         .where(
             (file) => file.endsWith('_test.go') || file.endsWith('_test.dart'))
         .toList(growable: false);
-    if (testFiles.isNotEmpty &&
-        !(_checkResultSliceId == commit.id && _checkResult?.passed == true)) {
+    if (testFiles.isNotEmpty && _sliceResult(commit.id)?.passed != true) {
       setState(() {
         _inspectingSlice = index;
-        final checkForThisSlice =
-            _checkResultSliceId == commit.id ? _checkResult : null;
+        final checkForThisSlice = _sliceResult(commit.id);
         _validationState = checkForThisSlice == null ||
                 checkForThisSlice.status == SliceCheckStatus.unavailable
             ? CommitValidationState.testsUnavailable
@@ -709,7 +1000,22 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
       ),
     );
     if (confirmed != true || !mounted) return;
-    if (_snapshot != workingSnapshotSignature(ref.read(workspaceProvider))) {
+    final approvedSnapshot = _snapshot;
+    setState(() => _committing = true);
+    await ref.read(workspaceProvider.notifier).refreshWorkspace();
+    if (!mounted) return;
+    final fresh = ref.read(workspaceProvider);
+    if (fresh.isLoading || fresh.errorMessage != null) {
+      setState(() {
+        _committing = false;
+        _error = 'Could not verify the latest changes. No commit was made.';
+      });
+      return;
+    }
+    if (_snapshot != approvedSnapshot ||
+        _selectedSliceId != commit.id ||
+        approvedSnapshot != workingSnapshotSignature(fresh)) {
+      _committing = false;
       setState(() => _error =
           'The working tree changed while the approval dialog was open. Analyze it again before committing.');
       _emitLifecycle(
@@ -718,10 +1024,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
       );
       return;
     }
-    setState(() {
-      _committing = true;
-      _error = null;
-    });
+    setState(() => _error = null);
     final created = await widget.onApproveCommit(commit: commit, hunks: hunks);
     if (!mounted) return;
     setState(() => _committing = false);
@@ -743,11 +1046,17 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen(workspaceProvider, _scheduleLocal);
     final workspace = ref.watch(workspaceProvider);
     final llm = ref.watch(llmSelectorProvider);
     final changed =
         _snapshot != null && _snapshot != workingSnapshotSignature(workspace);
     final analyzing = !_editing && _running;
+    final needsRefresh = changed && !analyzing;
+    final canAnalyze = !_planBusy &&
+        !_runningChecks &&
+        !_committing &&
+        workspace.uncommittedDiffs.isNotEmpty;
     final showProposal =
         !_editing && !analyzing && !changed && _proposal.isNotEmpty;
     final inspecting = showProposal && _inspectingSlice != null;
@@ -758,30 +1067,34 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
     final inspectedHunks =
         inspecting ? _proposalHunks[inspected!.id]! : const <DiffHunk>[];
     final inspectedCheck =
-        _checkResultSliceId == inspected?.id ? _checkResult : null;
+        inspected == null ? null : _sliceResult(inspected.id);
     final adds =
         workspace.uncommittedDiffs.fold<int>(0, (n, f) => n + f.additions);
     final dels =
         workspace.uncommittedDiffs.fold<int>(0, (n, f) => n + f.deletions);
     final summary =
         '${_fileCount(workspace.uncommittedDiffs.length)} · +$adds −$dels';
-    final title = analyzing
-        ? 'Analyzing the working tree'
-        : inspecting
-            ? 'Inspect slice ${_inspectingSlice! + 1} of ${_proposal.length}'
-            : showProposal
-                ? '${_proposal.length} commit ${_proposal.length == 1 ? 'slice' : 'slices'} proposed'
-                : 'Describe how the changes should be committed';
-    final subtitle = analyzing
-        ? '${llm.selectedProvider.name} is reading the current diff and grouping related changes.'
-        : inspecting
-            ? 'Check the suggested commit message and the changes it will include.'
-            : showProposal
-                ? 'Review the grouping before committing. Your working files have not changed.'
-                : 'Otto uses your instructions to group the changes in this working tree.';
+    final title = needsRefresh
+        ? 'Update your commit plan'
+        : analyzing
+            ? 'Analyzing the working tree'
+            : inspecting
+                ? 'Inspect slice ${_inspectingSlice! + 1} of ${_proposal.length}'
+                : showProposal
+                    ? '${_proposal.length} commit ${_proposal.length == 1 ? 'slice' : 'slices'} proposed'
+                    : 'Describe how the changes should be committed';
+    final subtitle = needsRefresh
+        ? 'Your instructions are preserved. Review the latest changes before approving a commit.'
+        : analyzing
+            ? '${llm.selectedProvider.name} is reading the current diff and grouping related changes.'
+            : inspecting
+                ? 'Check the suggested commit message and the changes it will include.'
+                : showProposal
+                    ? 'Review the grouping before committing. Your working files have not changed.'
+                    : 'Otto uses your instructions to group the changes in this working tree.';
     const fg = Color(0xfff2f5f7);
     const muted = Color(0xffa8b0b5);
-    const cyan = Color(0xff60cdff);
+    const cyan = desk.accent;
     TextStyle style(double n,
             {Color color = fg, FontWeight weight = FontWeight.w400}) =>
         TextStyle(
@@ -798,23 +1111,12 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
         ]));
     Widget action(String label, VoidCallback? callback,
             {bool primary = false}) =>
-        SizedBox(
-            height: 44,
-            child: FilledButton(
-                onPressed: callback,
-                style: FilledButton.styleFrom(
-                    backgroundColor: primary ? cyan : const Color(0xff222527),
-                    foregroundColor: primary ? const Color(0xff17232a) : fg,
-                    side: primary
-                        ? BorderSide.none
-                        : const BorderSide(color: Color(0xff8f8f8f)),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(8))),
-                child: Text(label)));
+        desk.SurfaceAction(
+            primary: primary, onPressed: callback, child: Text(label));
     return Container(
         color: const Color(0xff16181a),
         child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(42, 34, 42, 24),
+            padding: const EdgeInsets.fromLTRB(28, 16, 28, 24),
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -840,20 +1142,76 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                               ? inspecting
                                   ? 'SESSION · SLICE ${_inspectingSlice! + 1} OF ${_proposal.length}'
                                   : 'SESSION · PROPOSAL'
-                              : 'SESSION · NEW STACK',
+                              : needsRefresh
+                                  ? 'SESSION · PLAN OUT OF DATE'
+                                  : 'SESSION · NEW STACK',
                       style: style(11, color: cyan, weight: FontWeight.w600)),
                   const SizedBox(height: 12),
-                  Text(title, style: style(28, weight: FontWeight.w700)),
+                  Text(title, style: style(20, weight: FontWeight.w600)),
                   const SizedBox(height: 12),
-                  Text(subtitle, style: style(15, color: muted)),
+                  Text(subtitle, style: style(13, color: muted)),
+                  if (_planBusy || (!changed && _planChecks?.result != null))
+                    Row(children: [
+                      if (_planBusy) ...[
+                        const SizedBox.square(
+                            dimension: 14,
+                            child: CircularProgressIndicator(strokeWidth: 2)),
+                        const SizedBox(width: 10),
+                      ],
+                      Expanded(
+                          child: CheckStatusText(
+                        _planBusy
+                            ? 'Checking the working tree…'
+                            : 'Working tree · ${_planChecks!.result!.summary}',
+                        style: style(13, color: cyan),
+                      )),
+                      if (_planBusy)
+                        TextButton(
+                            onPressed: _planChecks!.stop,
+                            child: const Text('Stop checks')),
+                      if (!changed)
+                        TextButton(
+                            onPressed: _runningChecks || _committing
+                                ? null
+                                : _reviewPlan,
+                            child: const Text('Check details')),
+                    ]),
+                  if (!analyzing)
+                    desk.ToggleRow(
+                      toggle: true,
+                      title: Text('Live local grouping', style: style(13)),
+                      subtitle: Text(
+                        _live &&
+                                needsRefresh &&
+                                (_inspectingSlice != null ||
+                                    _selectedSliceId != null ||
+                                    _messageOverrides.isNotEmpty)
+                            ? 'Paused for review. Regroup locally to replace this proposal.'
+                            : _live &&
+                                    (_inspectingSlice != null ||
+                                        _selectedSliceId != null ||
+                                        _messageOverrides.isNotEmpty)
+                                ? 'Paused for review. Your selection and edits are protected.'
+                                : 'Groups files by folder and matching tests after 2 seconds idle. No AI requests or automatic commits.',
+                        style: style(12, color: muted),
+                      ),
+                      value: _live,
+                      onChanged: _live
+                          ? (_) => setState(_stopLive)
+                          : !canAnalyze ||
+                                  _selectedSliceId != null ||
+                                  _inspectingSlice != null ||
+                                  _messageOverrides.isNotEmpty
+                              ? null
+                              : (_) => _startLive(),
+                    ),
                   const SizedBox(height: 12),
                   Container(
-                      constraints: const BoxConstraints(minHeight: 420),
                       padding: const EdgeInsets.symmetric(
-                          horizontal: 24, vertical: 22),
+                          horizontal: 12, vertical: 14),
                       decoration: BoxDecoration(
-                          color: const Color(0xff222527),
-                          border: Border.all(color: const Color(0xff3b4045)),
+                          color: desk.panel,
+                          border: Border.all(color: desk.rule),
                           borderRadius: BorderRadius.circular(14)),
                       child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -887,8 +1245,7 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                                 decoration: BoxDecoration(
                                   color: const Color(0xff282828),
                                   borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                      color: const Color(0xff3b4045)),
+                                  border: Border.all(color: desk.rule),
                                 ),
                                 child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -958,7 +1315,9 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                               ],
                               const SizedBox(height: 8),
                               Wrap(spacing: 8, runSpacing: 8, children: [
-                                if (_runningChecks)
+                                if (_planBusy)
+                                  const Text('Working tree checks in progress')
+                                else if (_runningChecks)
                                   action('Stop checks', _stopChecks)
                                 else if (inspectedCheck?.status !=
                                         SliceCheckStatus.failed &&
@@ -1241,57 +1600,40 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                                         () => _inspectingSlice = null)),
                               ])
                             ] else if (showProposal) ...[
-                              for (var i = 0; i < _proposal.length; i++) ...[
-                                InkWell(
-                                  onTap: () =>
-                                      setState(() => _inspectingSlice = i),
-                                  borderRadius: BorderRadius.circular(6),
-                                  child: Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                        vertical: 12, horizontal: 8),
-                                    child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          Row(children: [
-                                            Expanded(
-                                                child: Text(
-                                                    (_messageOverrides[
-                                                                _proposal[i]
-                                                                    .id] ??
-                                                            _proposal[i])
-                                                        .conventionalTitle,
-                                                    style: style(15,
-                                                        weight:
-                                                            FontWeight.w700))),
-                                            if (_selectedSliceId ==
-                                                _proposal[i].id)
-                                              Text('SELECTED',
-                                                  style: style(10,
-                                                      color: cyan,
-                                                      weight: FontWeight.w600)),
-                                          ]),
-                                          const SizedBox(height: 5),
-                                          Text(
-                                              _proposalHunks[_proposal[i].id]!
-                                                  .map((hunk) => hunk.filePath)
-                                                  .toSet()
-                                                  .join(' · '),
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: style(11, color: muted)),
-                                          const SizedBox(height: 3),
-                                          Text(
-                                              '${_fileCount(_proposalHunks[_proposal[i].id]!.map((h) => h.filePath).toSet().length)} · +${_proposalHunks[_proposal[i].id]!.fold<int>(0, (n, h) => n + h.additionsCount)} −${_proposalHunks[_proposal[i].id]!.fold<int>(0, (n, h) => n + h.deletionsCount)}${_proposal[i].description == null ? '' : ' · ${_proposal[i].description}'}',
-                                              maxLines: 2,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: style(13)),
-                                        ]),
-                                  ),
+                              Wrap(spacing: 8, children: [
+                                desk.SurfaceAction(
+                                  onPressed: _runningChecks || _committing
+                                      ? null
+                                      : _reviewPlan,
+                                  icon: const Icon(Icons.fact_check_outlined),
+                                  primary: true,
+                                  child: const Text('Review and draft PRs'),
                                 ),
+                                if (_proposal.length > 1)
+                                  desk.SurfaceAction(
+                                    onPressed: _planBusy ||
+                                            _runningChecks ||
+                                            _committing
+                                        ? null
+                                        : _orderPlan,
+                                    icon: const Icon(Icons.reorder),
+                                    child: const Text('Reorder'),
+                                  ),
+                              ]),
+                              for (var i = 0; i < _proposal.length; i++) ...[
+                                if (i == 0) const SizedBox(height: 10),
+                                _PlanLine(
+                                    index: i,
+                                    commit:
+                                        _messageOverrides[_proposal[i].id] ??
+                                            _proposal[i],
+                                    hunks: _proposalHunks[_proposal[i].id]!,
+                                    selected:
+                                        _selectedSliceId == _proposal[i].id,
+                                    onOpen: () =>
+                                        setState(() => _inspectingSlice = i)),
                                 if (i < _proposal.length - 1)
-                                  const Divider(
-                                      color: Color(0xff54c7f2), height: 1)
+                                  const desk.Hairline(height: 0),
                               ],
                               const SizedBox(height: 14),
                               Wrap(spacing: 12, runSpacing: 8, children: [
@@ -1308,14 +1650,20 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                                       _committing
                                           ? 'Creating local commit…'
                                           : 'Commit locally',
-                                      _committing || changed || _runningChecks
+                                      _committing ||
+                                              changed ||
+                                              _runningChecks ||
+                                              _planBusy
                                           ? null
                                           : _approveSelectedSlice,
                                       primary: true),
                                 action('Review working changes',
                                     widget.onKeepWorking),
-                                action('Refine instructions',
-                                    _committing ? null : _beginInstructionEdit),
+                                action(
+                                    'Refine instructions',
+                                    _committing || _planBusy
+                                        ? null
+                                        : _beginInstructionEdit),
                                 if (_editingReturnState != null)
                                   action('Cancel', _cancelInstructionEdit)
                               ])
@@ -1328,14 +1676,19 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                               row('Base branch',
                                   widget.baseBranch ?? 'Not selected'),
                               row('Working tree', summary),
+                              if (needsRefresh)
+                                row(
+                                    'Current branch',
+                                    workspace.verifiedBranch.isEmpty
+                                        ? 'Unknown'
+                                        : workspace.verifiedBranch),
                               const SizedBox(height: 14),
                               Container(
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 16, vertical: 12),
                                   decoration: BoxDecoration(
                                       color: const Color(0xff282828),
-                                      border: Border.all(
-                                          color: const Color(0xff3b4045)),
+                                      border: Border.all(color: desk.rule),
                                       borderRadius: BorderRadius.circular(8)),
                                   child: Column(
                                       crossAxisAlignment:
@@ -1358,20 +1711,37 @@ class _WindowsPlanJourneyState extends ConsumerState<WindowsPlanJourney> {
                               if ((_attempted && _error != null) ||
                                   changed) ...[
                                 const SizedBox(height: 12),
-                                Text(
-                                    changed
-                                        ? 'The working tree changed. Analyze it again before reviewing proposals.'
-                                        : _error!,
-                                    style: style(13,
-                                        color: const Color(0xffffb4a9)))
+                                Semantics(
+                                    liveRegion: true,
+                                    child: Text(
+                                        changed
+                                            ? workspace.uncommittedDiffs.isEmpty
+                                                ? 'The working tree changed. There are no changes left to group.'
+                                                : 'The working tree changed. Refresh the grouping to run checks on the latest files.'
+                                            : _error!,
+                                        style: style(13,
+                                            color: changed
+                                                ? const Color(0xffffd580)
+                                                : const Color(0xffffb4a9))))
                               ],
                               const SizedBox(height: 14),
                               Wrap(spacing: 12, runSpacing: 8, children: [
-                                action('Refine with AI', () => _refine(),
-                                    primary: true),
-                                action('Use default grouping',
-                                    () => _refine(defaults: true)),
-                                if (_editingReturnState != null)
+                                if (needsRefresh && _live)
+                                  action('Regroup locally',
+                                      canAnalyze ? _resumeLocal : null,
+                                      primary: true),
+                                action('Refine with AI',
+                                    canAnalyze ? () => _refine() : null,
+                                    primary: !_live),
+                                action(
+                                    'Use default grouping',
+                                    canAnalyze
+                                        ? () => _refine(defaults: true)
+                                        : null),
+                                if (needsRefresh)
+                                  action('Review changed files',
+                                      widget.onKeepWorking),
+                                if (!changed && _editingReturnState != null)
                                   action('Cancel', _cancelInstructionEdit)
                               ])
                             ]
@@ -1402,3 +1772,57 @@ String workingSnapshotSignature(WorkspaceState w) => jsonEncode([
             ]
         ],
     ]);
+
+class _PlanLine extends StatelessWidget {
+  const _PlanLine(
+      {required this.index,
+      required this.commit,
+      required this.hunks,
+      required this.selected,
+      required this.onOpen});
+  final int index;
+  final AtomicCommitUnit commit;
+  final List<DiffHunk> hunks;
+  final bool selected;
+  final VoidCallback onOpen;
+  @override
+  Widget build(BuildContext context) {
+    final files = hunks.map((h) => h.filePath).toSet();
+    final plus = hunks.fold<int>(0, (v, h) => v + h.additionsCount);
+    final minus = hunks.fold<int>(0, (v, h) => v + h.deletionsCount);
+    return desk.SurfaceAction(
+        bare: true,
+        selected: selected,
+        onPressed: onOpen,
+        padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
+        child: Row(children: [
+          Text((index + 1).toString().padLeft(2, '0'),
+              style: desk.face(11, color: desk.quiet)),
+          const SizedBox(width: 12),
+          Expanded(
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Text(commit.conventionalTitle,
+                    style: desk.face(13, weight: FontWeight.w600)),
+                const SizedBox(height: 3),
+                Text(
+                    '${_WindowsPlanJourneyState._fileCount(files.length)} · ${files.join(' · ')}',
+                    overflow: TextOverflow.ellipsis,
+                    style: desk.face(11.5, color: desk.quiet)),
+                if (commit.description != null)
+                  Text(commit.description!,
+                      style: desk.face(11.5, color: desk.ember)),
+              ])),
+          const SizedBox(width: 8),
+          if (selected)
+            Text('SELECTED', style: desk.face(10, color: desk.accent)),
+          const SizedBox(width: 8),
+          Text('+$plus', style: desk.face(12, color: desk.leaf)),
+          const SizedBox(width: 8),
+          Text('−$minus', style: desk.face(12, color: const Color(0xffef9794))),
+          const SizedBox(width: 8),
+          const Icon(Icons.chevron_right, size: 15, color: desk.quiet)
+        ]));
+  }
+}

@@ -99,6 +99,7 @@ func TestSecurityCORSOrigins(t *testing.T) {
 }
 
 func TestSecurityHandshakeTokenVerification(t *testing.T) {
+	isolateBridgeHome(t)
 	server, mux := setupTestServer(t)
 
 	server.mu.Lock()
@@ -109,7 +110,7 @@ func TestSecurityHandshakeTokenVerification(t *testing.T) {
 			Status:           "pending_auth",
 			Connected:        false,
 			HandshakeToken:   "super-secret-handshake-token-999",
-			PendingWorkspace: "C:/test/workspace",
+			PendingWorkspace: t.TempDir(),
 		},
 	}
 	server.mu.Unlock()

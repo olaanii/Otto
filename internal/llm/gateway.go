@@ -16,11 +16,12 @@ type Message struct {
 
 // CompletionRequest provides structured input for LLM generation.
 type CompletionRequest struct {
-	Model       string    `json:"model,omitempty"`
-	Messages    []Message `json:"messages"`
-	Temperature float64   `json:"temperature,omitempty"`
-	MaxTokens   int       `json:"max_tokens,omitempty"`
-	JSONMode    bool      `json:"json_mode,omitempty"`
+	OnDelta     func(string) error `json:"-"`
+	Model       string             `json:"model,omitempty"`
+	Messages    []Message          `json:"messages"`
+	Temperature float64            `json:"temperature,omitempty"`
+	MaxTokens   int                `json:"max_tokens,omitempty"`
+	JSONMode    bool               `json:"json_mode,omitempty"`
 }
 
 // Usage holds token consumption statistics.

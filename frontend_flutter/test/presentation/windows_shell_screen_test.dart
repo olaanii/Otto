@@ -15,7 +15,10 @@ import 'package:otto_frontend/domain/models/llm_provider_config.dart';
 import 'package:otto_frontend/domain/models/stack_dependency_graph.dart';
 import 'package:otto_frontend/domain/repositories/i_git_repository.dart';
 import 'package:otto_frontend/domain/usecases/rebase_and_reorder_stack_usecase.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_agent_chat_workspace.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_plan_journey.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_shell_screen.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_agent_connector.dart';
 import 'package:otto_frontend/presentation/providers/auth_state_provider.dart';
 import 'package:otto_frontend/presentation/providers/llm_selector_provider.dart';
 import 'package:otto_frontend/presentation/providers/rebase_canvas_provider.dart';
@@ -293,6 +296,62 @@ ApiClient _buildMockApiClient({
 }
 
 void main() {
+  testWidgets('local editor confirmation stays in Otto and cancels cleanly',
+      (tester) async {
+    final requests = <RequestOptions>[];
+    final dio = Dio(BaseOptions(baseUrl: ApiEndpoints.baseUrl));
+    dio.interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
+      requests.add(options);
+      handler.resolve(Response<Map<String, dynamic>>(
+        requestOptions: options,
+        statusCode: 200,
+        data: {
+          'ok': true,
+          'agentId': 'vscode',
+          if (options.path == ApiEndpoints.agentsConnect) 'token': 'test-only',
+          if (options.path == ApiEndpoints.agentsConfirm) 'connected': true,
+        },
+      ));
+    }));
+    final client =
+        ApiClient(secureStorage: _InMemorySecureStorage(), customDio: dio);
+    String? status;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        apiClientProvider.overrideWithValue(client),
+        workspaceProvider.overrideWith((ref) => _FakeWorkspaceNotifier(WorkspaceState())),
+      ],
+      child: MaterialApp(home: Scaffold(body: Consumer(
+        builder: (context, ref, _) => TextButton(
+          onPressed: () => WindowsAgentConnector.connect(
+            context: context,
+            ref: ref,
+            agent: const IdeAgentProfile(
+                id: 'vscode', name: 'VS Code', description: '', colorHex: '', iconKey: ''),
+            repoPath: 'projects/東京',
+            showInfoBar: ({required message, isError = false}) => status = message,
+          ),
+          child: const Text('Pair'),
+        ),
+      ))),
+    ));
+    await tester.tap(find.text('Pair'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('projects/東京'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    await tester.tap(find.text('Pair'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Connect'));
+    await tester.pumpAndSettle();
+    expect(requests.map((r) => r.path),
+        [ApiEndpoints.agentsConnect, ApiEndpoints.agentsConfirm]);
+    expect(requests.first.data['workspacePath'], 'projects/東京');
+    expect(requests.last.data, {'agentId': 'vscode', 'token': 'test-only', 'openEditor': true});
+    expect(status, 'VS Code connected');
+  });
+
   group('URL & Pull Request Helpers', () {
     test('isSafeExternalHttpUrl permits only http and https schemes', () {
       expect(
@@ -636,17 +695,31 @@ void main() {
 
       await tester.tap(find.text('Agent sessions'));
       await tester.pumpAndSettle();
+      expect(find.textContaining(RegExp(r'^\d+ changed files?$')), findsOneWidget);
+      expect(find.text('Checks not run'), findsNothing);
       final composer = find.byType(TextField);
       await tester.enterText(composer, 'alpha question');
       final alphaController = tester.widget<TextField>(composer).controller!;
       alphaController.selection = const TextSelection.collapsed(offset: 5);
       await tester.pump();
 
+      final chat = tester.widget<WindowsAgentChatWorkspace>(
+          find.byType(WindowsAgentChatWorkspace));
+      final publishStatus =
+          (chat.conversationContent as WindowsPlanJourney).onPlanStatus!;
+      publishStatus('Checking the working tree…');
       await tester.tap(find.text('Checks').first);
       await tester.pumpAndSettle();
       expect(find.text('Checks'), findsWidgets);
-      await tester.tap(find.text('Agent sessions'));
+      expect(find.byWidgetPredicate((w) => w is TextField &&
+          identical(w.controller, alphaController)), findsNothing);
+      expect(find.text('Plan checks · Checking the working tree…'), findsOneWidget);
+      publishStatus('Parser passed');
       await tester.pumpAndSettle();
+      expect(find.text('Plan checks · Parser passed'), findsOneWidget);
+      await tester.tap(find.text('View plan'));
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(composer).controller, same(alphaController));
       expect(
           tester.widget<TextField>(composer).controller!.value,
           const TextEditingValue(
@@ -655,6 +728,12 @@ void main() {
           ));
 
       workspace.openProject(r'C:\projects\beta');
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Checks').first);
+      await tester.pumpAndSettle();
+      expect(find.text('View plan'), findsNothing);
+      expect(find.text('Plan checks · Parser passed'), findsNothing);
+      await tester.tap(find.text('Agent sessions'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
       await tester.enterText(composer, 'beta question');
@@ -834,7 +913,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Daemon (:3000)'));
+      await tester.tap(find.text('AI providers & BYOK'));
       await tester.pumpAndSettle();
 
       expect(find.textContaining('Detected agy.exe'), findsNothing);
@@ -903,7 +982,7 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      await tester.tap(find.text('Daemon (:3000)'));
+      await tester.tap(find.text('AI providers & BYOK'));
       await tester.pumpAndSettle();
 
       expect(

@@ -1,3 +1,7 @@
+import 'package:otto_frontend/core/storage/secure_storage_service.dart';
+import 'package:otto_frontend/presentation/providers/app_preferences_provider.dart';
+import 'package:otto_frontend/presentation/platform/windows/desktop_controls.dart'
+    show SurfaceAction;
 import '../design_capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -11,6 +15,18 @@ import 'package:otto_frontend/presentation/providers/app_update_provider.dart';
 import 'package:otto_frontend/presentation/providers/auth_state_provider.dart';
 import 'package:otto_frontend/presentation/providers/workspace_provider.dart';
 
+class _Preferences extends SecureStorageService {
+  final data = <String, String>{};
+  bool fail = false;
+  @override
+  Future<String?> read(String key) async => data[key];
+  @override
+  Future<void> write(String key, String value) async {
+    if (fail) throw StateError('Offline');
+    data[key] = value;
+  }
+}
+
 class _WorkspaceNotifier extends StateNotifier<WorkspaceState>
     implements WorkspaceNotifier {
   _WorkspaceNotifier() : super(WorkspaceState());
@@ -18,7 +34,9 @@ class _WorkspaceNotifier extends StateNotifier<WorkspaceState>
   int refreshCount = 0;
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -88,6 +106,7 @@ void main() {
   }
 
   Widget harness({
+    SecureStorageService? storage,
     AuthState auth = signedOut,
     AppUpdateState update = const AppUpdateState(),
     Future<bool> Function()? daemonHealthCheck,
@@ -103,6 +122,7 @@ void main() {
     final updateNotifier = _UpdateNotifier(update, onCheck: onCheck);
     return ProviderScope(
       overrides: [
+        if (storage != null) secureStorageProvider.overrideWithValue(storage),
         workspaceProvider.overrideWith((_) => actualWorkspace),
         authStateProvider.overrideWith((_) => _AuthNotifier(auth)),
         appUpdateProvider.overrideWith((_) => updateNotifier),
@@ -124,6 +144,39 @@ void main() {
       ),
     );
   }
+
+  testWidgets(
+      'theme, accessibility and plan updates survive a new settings load',
+      (tester) async {
+    setViewport(tester);
+    final storage = _Preferences();
+    await tester.pumpWidget(harness(storage: storage));
+    await tester.pumpAndSettle();
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label).last);
+      await tester.pumpAndSettle();
+    }
+
+    await tap('Theme');
+    await tap('Choose theme');
+    await tap('Light');
+    await tap('All preferences');
+    await tap('Accessibility');
+    await tap('Larger text');
+    await tap('Reduce motion');
+    await tap('All preferences');
+    await tap('Notifications');
+    await tap('Plan check updates');
+    final defaults = await DeviceDefaults.load(storage);
+    expect(defaults.theme, ThemeMode.light);
+    expect(defaults.motion, isTrue);
+    expect(defaults.text, isTrue);
+    expect(defaults.planUpdates, isFalse);
+    storage.fail = true;
+    await tap('Plan check updates');
+    expect(find.text('Could not save. Try again.'), findsOneWidget);
+    expect((await DeviceDefaults.load(storage)).planUpdates, isFalse);
+  });
 
   testWidgets('account profile exposes GitHub connection and sign-in states',
       (tester) async {
@@ -207,7 +260,7 @@ void main() {
     await tester.ensureVisible(find.text('Restart daemon'));
     await tester.tap(find.text('Restart daemon'));
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(FilledButton, 'Restart daemon').last);
+    await tester.tap(find.widgetWithText(SurfaceAction, 'Restart daemon').last);
     await tester.pumpAndSettle();
     expect(restarts, 1);
     expect(workspace.refreshCount, 1);

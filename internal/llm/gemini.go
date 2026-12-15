@@ -152,6 +152,9 @@ func (p *GeminiProvider) Generate(ctx context.Context, req CompletionRequest) (*
 	}
 
 	url := fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent?key=%s", model, p.apiKey)
+	if req.OnDelta != nil {
+		url = fmt.Sprintf("https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse&key=%s", model, p.apiKey)
+	}
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, err
@@ -163,6 +166,9 @@ func (p *GeminiProvider) Generate(ctx context.Context, req CompletionRequest) (*
 		return nil, fmt.Errorf("gemini request error: %w", err)
 	}
 	defer httpResp.Body.Close()
+	if isEventStream(httpResp, req) {
+		return readCompletionStream(httpResp.Body, p.ID(), model, req.OnDelta)
+	}
 
 	respBytes, err := io.ReadAll(httpResp.Body)
 	if err != nil {

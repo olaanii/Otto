@@ -13,6 +13,7 @@ import 'package:otto_frontend/presentation/platform/windows/windows_command_bar.
 import 'package:otto_frontend/presentation/platform/windows/windows_content_dialog.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_fluent_theme.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_navigation_view.dart';
+import 'package:otto_frontend/presentation/platform/windows/windows_session_launcher.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_session_sidebar.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_shell_screen.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_title_bar.dart';
@@ -113,7 +114,9 @@ class FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
         );
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -253,6 +256,78 @@ Widget createTestApp({
 }
 
 void main() {
+  testWidgets('Windows shortcuts, Unicode and palette selection with semantics',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
+    await tester.pumpAndSettle();
+
+    Future<void> press(LogicalKeyboardKey key,
+        {bool ctrl = false, bool shift = false}) async {
+      if (ctrl) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(key);
+      if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      if (ctrl) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+
+    for (final key in [LogicalKeyboardKey.keyK, LogicalKeyboardKey.f3]) {
+      await press(key, ctrl: key == LogicalKeyboardKey.keyK);
+      expect(find.text('Search sessions and messages'), findsOneWidget);
+      await press(LogicalKeyboardKey.escape);
+    }
+    await press(LogicalKeyboardKey.f3, ctrl: true);
+    expect(find.text('Search sessions and messages'), findsNothing);
+    await press(LogicalKeyboardKey.f1, shift: true);
+    expect(find.text('Search commands'), findsNothing);
+    await press(LogicalKeyboardKey.keyP, ctrl: true, shift: true);
+    final field = find.widgetWithText(TextField, 'Search commands');
+    final editable =
+        find.descendant(of: field, matching: find.byType(EditableText));
+    final input = tester.widget<EditableText>(editable);
+    expect(input.focusNode.hasFocus, isTrue);
+    for (var i = 0; i < 12; i++) {
+      await press(LogicalKeyboardKey.arrowDown);
+    }
+    expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, 'Settings'))
+            .selected,
+        isTrue);
+    await press(LogicalKeyboardKey.arrowUp);
+    const query = 'café 東京 مرحبا 👩🏾‍💻 e\u0301';
+    tester.testTextInput.enterText(query);
+    await tester.pumpAndSettle();
+    expect(input.controller.text, query);
+    expect(tester.getSemantics(editable).value, query);
+    expect(find.text('No matching commands'), findsOneWidget);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(input.focusNode.hasFocus, isTrue);
+    await press(LogicalKeyboardKey.keyA, ctrl: true);
+    expect(input.controller.selection.textInside(query), query);
+    tester.testTextInput.enterText('search sessions');
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<ListTile>(find.widgetWithText(ListTile, 'Search sessions'))
+            .selected,
+        isTrue);
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pumpAndSettle();
+    expect(find.text('Search sessions and messages'), findsOneWidget);
+    await press(LogicalKeyboardKey.escape);
+    await press(LogicalKeyboardKey.f1);
+    expect(field, findsOneWidget);
+    await press(LogicalKeyboardKey.escape);
+    await press(LogicalKeyboardKey.keyN, ctrl: true);
+    expect(find.byType(WindowsSessionLauncher), findsOneWidget);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.windows));
+
   group('1. WindowsShellScreen Desktop Screen Size Rendering', () {
     testWidgets(
         'minimum window keeps project context and one recent per folder',

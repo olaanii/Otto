@@ -90,7 +90,7 @@ func (p *LMStudioProvider) Generate(ctx context.Context, req CompletionRequest) 
 		"model":       model,
 		"messages":    req.Messages,
 		"temperature": req.Temperature,
-		"stream":      false,
+		"stream":      req.OnDelta != nil,
 	}
 
 	if req.MaxTokens > 0 {
@@ -117,6 +117,9 @@ func (p *LMStudioProvider) Generate(ctx context.Context, req CompletionRequest) 
 		return nil, fmt.Errorf("lm studio connection error: %w", err)
 	}
 	defer httpResp.Body.Close()
+	if isEventStream(httpResp, req) {
+		return readCompletionStream(httpResp.Body, p.ID(), model, req.OnDelta)
+	}
 
 	respBytes, err := io.ReadAll(httpResp.Body)
 	if err != nil {

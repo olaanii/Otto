@@ -1,3 +1,5 @@
+import 'device_options.dart';
+import 'desktop_controls.dart' as desk;
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -42,12 +44,12 @@ class WindowsSettingsWorkspace extends ConsumerStatefulWidget {
 
 class _WindowsSettingsWorkspaceState
     extends ConsumerState<WindowsSettingsWorkspace> {
-  static const _window = Color(0xff1b1b1b);
-  static const _surface = Color(0xff2b2b2b);
+  static const _window = Color(0xff17181a);
+  static const _surface = Color(0xff202124);
   static const _border = Color(0xff3a3a3a);
   static const _text = Color(0xfff3f3f3);
   static const _muted = Color(0xffb3b3b3);
-  static const _accent = Color(0xff60cdff);
+  static const _accent = Color(0xffa5c5ff);
 
   int _section = 0;
   String? _detail;
@@ -65,7 +67,7 @@ class _WindowsSettingsWorkspaceState
   }
 
   Future<void> _refreshDaemon() async {
-    if (!mounted) return;
+    if (!mounted || _checkingDaemon || _restartingDaemon) return;
     setState(() => _checkingDaemon = true);
     try {
       final connected = await (widget.daemonHealthCheck ??
@@ -82,23 +84,36 @@ class _WindowsSettingsWorkspaceState
     if (_restartingDaemon) return;
     if (_daemonConnected == true) {
       final confirmed = await showDialog<bool>(
-        context: context,
-        builder: (dialogContext) => AlertDialog(
-          backgroundColor: _surface,
-          title: const Text('Restart local daemon?'),
-          content: const Text('Active sessions may briefly disconnect.'),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(dialogContext).pop(false),
-              child: const Text('Cancel'),
-            ),
-            FilledButton(
-              onPressed: () => Navigator.of(dialogContext).pop(true),
-              child: const Text('Restart daemon'),
-            ),
-          ],
-        ),
-      );
+          context: context,
+          builder: (ctx) => desk.DialogKeys(
+              child: Center(
+                  child: Container(
+                      width: 392,
+                      padding: const EdgeInsets.all(22),
+                      decoration: BoxDecoration(
+                          color: desk.panel,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: desk.rule)),
+                      child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('Restart local daemon?',
+                                style: desk.face(17, weight: FontWeight.w600)),
+                            const SizedBox(height: 10),
+                            Text('Active sessions may briefly disconnect.',
+                                style: desk.face(13, color: desk.quiet)),
+                            const SizedBox(height: 20),
+                            Row(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  _secondaryButton('Cancel',
+                                      () => Navigator.pop(ctx, false)),
+                                  const SizedBox(width: 8),
+                                  _actionButton('Restart daemon',
+                                      () => Navigator.pop(ctx, true))
+                                ])
+                          ])))));
       if (confirmed != true || !mounted) return;
     }
     setState(() => _restartingDaemon = true);
@@ -131,7 +146,7 @@ class _WindowsSettingsWorkspaceState
 
   Future<void> _checkUpdates() async {
     await ref.read(appUpdateProvider.notifier).checkForUpdates();
-    if (mounted) {
+    if (mounted && _section == 2) {
       setState(() => _detail = 'updateDetails');
     }
   }
@@ -139,39 +154,65 @@ class _WindowsSettingsWorkspaceState
   Future<void> _chooseTheme() async {
     final current = ref.read(appThemeModeProvider);
     final selected = await showDialog<ThemeMode>(
-      context: context,
-      builder: (dialogContext) => SimpleDialog(
-        backgroundColor: _surface,
-        title: const Text('Choose theme', style: TextStyle(color: _text)),
-        children: [
-          for (final mode in ThemeMode.values)
-            SimpleDialogOption(
-              onPressed: () => Navigator.of(dialogContext).pop(mode),
-              child: Row(children: [
-                Icon(
-                  current == mode
-                      ? Icons.radio_button_checked
-                      : Icons.radio_button_off,
-                  color: current == mode ? _accent : _muted,
-                  size: 18,
-                ),
-                const SizedBox(width: 10),
-                Text(_themeName(mode), style: const TextStyle(color: _text)),
-              ]),
-            ),
-        ],
-      ),
-    );
+        context: context,
+        builder: (ctx) => desk.DialogKeys(
+            child: Center(
+                child: Container(
+                    width: 320,
+                    padding: const EdgeInsets.all(16),
+                    decoration: BoxDecoration(
+                        color: desk.panel,
+                        border: Border.all(color: desk.rule),
+                        borderRadius: BorderRadius.circular(15)),
+                    child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                              padding: const EdgeInsets.all(8),
+                              child: Text('Choose theme',
+                                  style:
+                                      desk.face(15, weight: FontWeight.w600))),
+                          for (final mode in ThemeMode.values)
+                            desk.SurfaceAction(
+                                bare: true,
+                                selected: mode == current,
+                                onPressed: () => Navigator.pop(ctx, mode),
+                                child: Row(children: [
+                                  Icon(switch (mode) {
+                                    ThemeMode.dark => Icons.dark_mode_outlined,
+                                    ThemeMode.light =>
+                                      Icons.light_mode_outlined,
+                                    _ => Icons.desktop_windows_outlined
+                                  }),
+                                  const SizedBox(width: 10),
+                                  Expanded(child: Text(_themeName(mode))),
+                                  if (mode == current)
+                                    const Icon(Icons.check_rounded)
+                                ])),
+                          const desk.Hairline(),
+                          _secondaryButton('Cancel', () => Navigator.pop(ctx))
+                        ])))));
     if (selected != null) {
       await _saveTheme(selected);
     }
   }
 
   Future<void> _saveTheme(ThemeMode requested) async {
-    final saved = ref.read(appThemeModeProvider);
+    final mode = ref.read(appThemeModeProvider.notifier);
+    final pending = ref.read(pendingPreferences.notifier);
+    if (pending.state.contains(DeviceSetting.theme)) return;
+    pending.state = {...pending.state, DeviceSetting.theme};
+    final saved = mode.state;
     try {
-      await widget.saveTheme?.call(requested);
-      ref.read(appThemeModeProvider.notifier).state = requested;
+      if (widget.saveTheme != null) {
+        await widget.saveTheme!(requested);
+      } else {
+        await ref
+            .read(secureStorageProvider)
+            .write(DeviceSetting.theme.key, requested.name);
+      }
+      if (mode.mounted) mode.state = requested;
       if (mounted) {
         setState(() {
           _detail = 'appearance';
@@ -188,6 +229,10 @@ class _WindowsSettingsWorkspaceState
         _themeSaveError = error.toString();
         _detail = 'themeSaveFailed';
       });
+    } finally {
+      if (pending.mounted) {
+        pending.state = {...pending.state}..remove(DeviceSetting.theme);
+      }
     }
   }
 
@@ -220,103 +265,94 @@ class _WindowsSettingsWorkspaceState
     final available = auth.session != null;
 
     return ColoredBox(
-      color: _window,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(
-            child: LayoutBuilder(builder: (context, constraints) {
-              final compact = constraints.maxWidth < 620;
-              final sideWidth = compact ? 164.0 : 218.0;
-              return SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(32, 32, 32, 24),
-                child: Align(
+        color: _window,
+        child: LayoutBuilder(builder: (context, size) {
+          final narrow = size.maxWidth < 650;
+          final links = [
+            _sectionButton(0, 'Preferences', 'Appearance and shortcuts'),
+            _sectionButton(1, 'Account', 'Profile and GitHub'),
+            _sectionButton(2, 'Local daemon', 'Status and updates'),
+          ];
+          final body = SingleChildScrollView(
+              key: ValueKey('$_section/$_detail'),
+              padding: EdgeInsets.all(narrow ? 18 : 30),
+              child: Align(
                   alignment: Alignment.topLeft,
                   child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 710),
-                    child: Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        SizedBox(
-                          width: sideWidth,
-                          child: Column(
-                            children: [
-                              _sectionButton(
-                                  0, 'Preferences', 'Appearance and shortcuts'),
-                              const SizedBox(height: 10),
-                              _sectionButton(
-                                  1, 'Account', 'Profile and GitHub'),
-                              const SizedBox(height: 10),
-                              _sectionButton(
-                                  2, 'Local daemon', 'Status and updates'),
-                            ],
-                          ),
-                        ),
-                        SizedBox(width: compact ? 18 : 30),
-                        Expanded(child: _buildDetails(available, update)),
-                      ],
-                    ),
-                  ),
-                ),
-              );
-            }),
-          ),
-        ],
-      ),
-    );
+                      constraints: const BoxConstraints(maxWidth: 640),
+                      child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (_detail != null)
+                              Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: Padding(
+                                      padding:
+                                          const EdgeInsets.only(bottom: 16),
+                                      child: desk.SurfaceAction(
+                                          bare: true,
+                                          icon: const Icon(
+                                              Icons.arrow_back_rounded),
+                                          child: Text(_section == 2
+                                              ? 'Daemon settings'
+                                              : 'All preferences'),
+                                          onPressed: () =>
+                                              setState(() => _detail = null)))),
+                            _buildDetails(available, update),
+                          ]))));
+          if (narrow)
+            return Column(children: [
+              SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(children: [
+                    for (final item in links) SizedBox(width: 185, child: item)
+                  ])),
+              Expanded(child: body)
+            ]);
+          return Row(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            SizedBox(
+                width: 222,
+                child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(16, 30, 12, 20),
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Padding(
+                              padding: const EdgeInsets.fromLTRB(10, 0, 0, 20),
+                              child: Text('Settings',
+                                  style:
+                                      desk.face(18, weight: FontWeight.w600))),
+                          for (final item in links)
+                            Padding(
+                                padding: const EdgeInsets.only(bottom: 4),
+                                child: item),
+                        ]))),
+            Container(width: 1, color: desk.rule),
+            Expanded(child: body)
+          ]);
+        }));
   }
 
-  Widget _sectionButton(int index, String title, String subtitle) {
-    final selected = _section == index;
-    return Semantics(
-      button: true,
-      selected: selected,
-      label: title,
-      hint: subtitle,
-      child: InkWell(
-        onTap: () => setState(() {
-          _section = index;
-          _detail = null;
-        }),
-        borderRadius: BorderRadius.circular(10),
-        child: Container(
-          height: 58,
-          width: double.infinity,
-          padding: const EdgeInsets.fromLTRB(14, 9, 8, 8),
-          decoration: BoxDecoration(
-            color: selected ? _surface : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: selected ? _border : Colors.transparent),
-          ),
-          child: Stack(
-            children: [
-              if (selected)
-                Positioned(
-                  left: -8,
-                  top: 7,
-                  bottom: 7,
-                  child: Container(width: 2, color: _accent),
-                ),
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                Text(title,
-                    style: const TextStyle(
-                        fontFamily: 'Inter',
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                        color: _text)),
-                const SizedBox(height: 3),
-                Text(subtitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                        fontFamily: 'Inter', fontSize: 11, color: _muted)),
-              ]),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
+  Widget _sectionButton(int index, String title, String subtitle) => Semantics(
+      selected: _section == index,
+      child: desk.SurfaceAction(
+          selected: _section == index,
+          bare: true,
+          onPressed: () => setState(() {
+                _section = index;
+                _detail = null;
+              }),
+          child: Row(children: [
+            Icon(
+                [
+                  Icons.tune_rounded,
+                  Icons.person_outline_rounded,
+                  Icons.dns_outlined
+                ][index],
+                color: _section == index ? desk.accent : desk.quiet),
+            const SizedBox(width: 10),
+            Expanded(child: Text(title)),
+          ])));
 
   Widget _buildDetails(bool available, AppUpdateState update) {
     if (_detail != null) return _buildDetail(available, update);
@@ -332,10 +368,14 @@ class _WindowsSettingsWorkspaceState
         children: [
           _heading('Preferences', 'Manage Otto on this device'),
           const SizedBox(height: 20),
-          _preferenceCard('Theme', 'Change Otto’s appearance', 'appearance'),
+          _preferenceCard('Theme', _themeName(ref.watch(appThemeModeProvider)),
+              'appearance'),
           const SizedBox(height: 8),
-          _preferenceCard('Accessibility', 'Review display and input options',
-              'accessibility'),
+          _preferenceCard(
+              'Accessibility', 'Text size and motion', 'accessibility'),
+          const SizedBox(height: 8),
+          _preferenceCard(
+              'Notifications', 'Background plan updates', 'notifications'),
           const SizedBox(height: 8),
           _preferenceCard(
               'Keyboard shortcuts', 'See the available commands', 'shortcuts'),
@@ -350,16 +390,28 @@ class _WindowsSettingsWorkspaceState
             if (widget.onOpenEditors != null)
               _repositoryLink(
                   'Editors', 'Manage connections', widget.onOpenEditors!),
+            _repositoryLink(
+                'AI connections',
+                'Manage providers',
+                () => showDialog<void>(
+                    context: context,
+                    builder: (_) => const SettingsDialog(initialTab: 3))),
             _repositoryLink('GitHub', 'Review access', _openGitHubSettings),
           ])),
         ],
       );
 
   Widget _repositoryLink(String label, String action, VoidCallback open) =>
-      Row(children: [
-        Expanded(child: Text(label, style: OttoTypography.body)),
-        Flexible(child: TextButton(onPressed: open, child: Text(action))),
-      ]);
+      desk.SurfaceAction(
+          bare: true,
+          onPressed: open,
+          child: Row(children: [
+            Expanded(child: Text(label)),
+            Flexible(
+                child: Text(action, style: desk.face(12, color: desk.quiet))),
+            const SizedBox(width: 8),
+            const Icon(Icons.arrow_outward_rounded, size: 14, color: desk.quiet)
+          ]));
 
   Widget _accountProfile() {
     final session = ref.watch(authStateProvider).session!;
@@ -431,7 +483,7 @@ class _WindowsSettingsWorkspaceState
                     : _daemonConnected == true
                         ? 'Restart daemon'
                         : 'Retry connection',
-                _restartingDaemon ? null : _restart),
+                _restartingDaemon || _checkingDaemon ? null : _restart),
           ]),
           const SizedBox(height: 10),
           _secondaryButton(
@@ -474,36 +526,20 @@ class _WindowsSettingsWorkspaceState
           _actionButton('Choose theme', _chooseTheme),
         ]),
       'themeSaveFailed' => _themeSaveFailed(),
-      'accessibility' =>
-        Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-          _heading('Accessibility', 'Display and keyboard navigation'),
-          const SizedBox(height: 16),
-          _card(MediaQuery.disableAnimationsOf(context)
-              ? 'Reduced motion is on.'
-              : 'Animations are enabled. To reduce motion, turn off Animation effects in Windows Settings under Accessibility › Visual effects.'),
-          const SizedBox(height: 12),
-          _card(
-              'Press Tab or Shift+Tab to move between controls. Press Escape to close a dialog.'),
+      'accessibility' ||
+      'shortcuts' ||
+      'notifications' =>
+        Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          _heading(
+              switch (_detail) {
+                'accessibility' => 'Accessibility',
+                'notifications' => 'Notifications',
+                _ => 'Keyboard shortcuts'
+              },
+              _detail == 'shortcuts' ? 'Windows' : 'Saved on this device'),
+          const SizedBox(height: 20),
+          _cardWidget(DeviceOptions(_detail!)),
         ]),
-      'shortcuts' => Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _heading('Keyboard shortcuts', 'Windows'),
-            const SizedBox(height: 16),
-            for (final shortcut in const [
-              ('Search sessions', 'Ctrl+K or F3'),
-              ('New stack session', 'Ctrl+N'),
-              ('Open command palette', 'Ctrl+Shift+P or F1'),
-              ('Show Otto and open commands', 'Ctrl+Shift+K'),
-              ('Select a command', '↑ / ↓'),
-              ('Run selected command', 'Enter'),
-              ('Dismiss commands', 'Esc'),
-            ]) ...[
-              _shortcutRow(shortcut.$1, shortcut.$2),
-              const SizedBox(height: 8),
-            ],
-          ],
-        ),
       'github' =>
         Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           _heading(
@@ -571,6 +607,19 @@ class _WindowsSettingsWorkspaceState
   }
 
   Widget _updateDetails(AppUpdateState update) {
+    if ([
+      AppUpdatePhase.checking,
+      AppUpdatePhase.downloading,
+      AppUpdatePhase.applying
+    ].contains(update.phase)) {
+      return _heading(
+          switch (update.phase) {
+            AppUpdatePhase.downloading => 'Downloading update…',
+            AppUpdatePhase.applying => 'Applying update…',
+            _ => 'Checking for updates…'
+          },
+          'Current version · ${update.currentVersion}');
+    }
     if (update.phase == AppUpdatePhase.error) {
       return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         _heading('Update failed', 'Try again when Otto is online'),
@@ -724,29 +773,25 @@ class _WindowsSettingsWorkspaceState
       );
 
   Widget _preferenceCard(String title, String subtitle, String detail) =>
-      Semantics(
-        button: true,
-        label: title,
-        hint: subtitle,
-        child: InkWell(
-          onTap: () => setState(() => _detail = detail),
-          borderRadius: BorderRadius.circular(10),
-          child: _cardWidget(Row(children: [
+      desk.SurfaceAction(
+          bare: true,
+          onPressed: () => setState(() => _detail = detail),
+          child: Row(children: [
+            Icon(
+                switch (detail) {
+                  'appearance' => Icons.contrast_rounded,
+                  'accessibility' => Icons.text_fields_rounded,
+                  'notifications' => Icons.notifications_none_rounded,
+                  _ => Icons.keyboard_outlined
+                },
+                color: desk.quiet,
+                size: 18),
+            const SizedBox(width: 14),
             Expanded(
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                  Text(title,
-                      style: const TextStyle(
-                          fontFamily: 'Inter', fontSize: 13, color: _text)),
-                  const SizedBox(height: 3),
-                  Text(subtitle,
-                      style: const TextStyle(
-                          fontFamily: 'Inter', fontSize: 12, color: _muted)),
-                ])),
-          ])),
-        ),
-      );
+                child:
+                    desk.Detail(title: Text(title), subtitle: Text(subtitle))),
+            const Icon(Icons.chevron_right_rounded, color: desk.quiet)
+          ]));
 
   Widget _card(String text) => _cardWidget(Align(
         alignment: Alignment.centerLeft,
@@ -767,46 +812,9 @@ class _WindowsSettingsWorkspaceState
         child: child,
       );
 
-  Widget _shortcutRow(String label, String keys) => _cardWidget(Row(children: [
-        Expanded(
-            child: Text(label,
-                style: const TextStyle(
-                    fontFamily: 'Inter', fontSize: 13, color: _text))),
-        Text(keys,
-            style: const TextStyle(
-                fontFamily: 'JetBrains Mono', fontSize: 12, color: _muted)),
-      ]));
-
-  Widget _actionButton(String label, VoidCallback onPressed) => SizedBox(
-        height: 36,
-        child: FilledButton(
-          onPressed: onPressed,
-          style: FilledButton.styleFrom(
-            backgroundColor: _accent,
-            foregroundColor: const Color(0xff101820),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-          ),
-          child: Text(label,
-              style: const TextStyle(
-                  fontFamily: 'Inter',
-                  fontSize: 12,
-                  fontWeight: FontWeight.w600)),
-        ),
-      );
-
-  Widget _secondaryButton(String label, VoidCallback? onPressed) => SizedBox(
-        height: 36,
-        child: OutlinedButton(
-          onPressed: onPressed,
-          style: OutlinedButton.styleFrom(
-            foregroundColor: _text,
-            side: const BorderSide(color: _border),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(6)),
-          ),
-          child: Text(label,
-              style: const TextStyle(fontFamily: 'Inter', fontSize: 12)),
-        ),
-      );
+  Widget _actionButton(String label, VoidCallback onPressed) =>
+      desk.SurfaceAction(
+          primary: true, onPressed: onPressed, child: Text(label));
+  Widget _secondaryButton(String label, VoidCallback? onPressed) =>
+      desk.SurfaceAction(onPressed: onPressed, child: Text(label));
 }

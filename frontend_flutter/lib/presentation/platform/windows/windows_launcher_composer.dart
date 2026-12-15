@@ -1,6 +1,8 @@
+import 'desktop_controls.dart' as desk;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'windows_fluent_theme.dart';
+import '../../../domain/usecases/workspace_review_request.dart';
 
 /// Bottom prompt composer and metadata bar matching Figma frames 254:181, 254:310, 256:863, 257:1174.
 class LauncherComposer extends StatefulWidget {
@@ -20,6 +22,7 @@ class LauncherComposer extends StatefulWidget {
   final VoidCallback? onSyncNow;
   final int maxLocPerCommit;
   final bool showSyncPopover;
+  final bool offerReview;
 
   const LauncherComposer({
     super.key,
@@ -39,6 +42,7 @@ class LauncherComposer extends StatefulWidget {
     this.onSyncNow,
     this.maxLocPerCommit = 80,
     this.showSyncPopover = false,
+    this.offerReview = false,
   });
 
   @override
@@ -105,6 +109,23 @@ class _LauncherComposerState extends State<LauncherComposer> {
         Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.offerReview &&
+                !_hasText &&
+                widget.onStartSession != null)
+              Align(
+                alignment: Alignment.centerLeft,
+                child: desk.SurfaceAction(
+                  bare: true,
+                  icon: const Icon(Icons.fact_check_outlined, size: 17),
+                  child: const Text('Organize changes and prepare draft PRs'),
+                  onPressed: _saving
+                      ? null
+                      : () {
+                          _ctrl.text = WorkspaceReviewRequest.prompt;
+                          _submit();
+                        },
+                ),
+              ),
             Container(
               height: 48,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -250,15 +271,15 @@ class _LauncherComposerState extends State<LauncherComposer> {
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Flexible(
-                          child: PopupMenuButton<String>(
-                            color: OttoColors.surface,
+                          child: desk.ChoiceMenu(
+                            value: widget.activeModelName,
                             onSelected: widget.onSelectModel,
-                            itemBuilder: (_) => [
+                            entries: [
                               for (final m in widget.availableModels)
-                                PopupMenuItem(
-                                  value: m,
-                                  child: Text(m,
-                                      style: const TextStyle(fontSize: 12)),
+                                (
+                                  id: m,
+                                  label: m,
+                                  icon: Icons.auto_awesome_outlined
                                 ),
                             ],
                             child: Text(

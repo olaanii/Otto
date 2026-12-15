@@ -1,3 +1,4 @@
+import 'desktop_controls.dart' as desk;
 import 'package:flutter/material.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../../core/storage/local_prompt_session_history.dart';
@@ -329,29 +330,25 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
 
   Widget _moreNavMenu() => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7),
-        child: PopupMenuButton<String>(
-          tooltip: 'More workspace views',
-          offset: const Offset(12, 34),
-          color: OttoColors.surface,
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(OttoRadii.chip),
-            side: const BorderSide(color: OttoColors.border),
-          ),
-          onSelected: (value) => widget.onMoreAction?.call(value),
-          itemBuilder: (_) => const [
-            PopupMenuItem(
-                value: 'rebase',
-                child:
-                    Text('Rebase Playground', style: TextStyle(fontSize: 12))),
-            PopupMenuItem(
-                value: 'switch-branch',
-                child: Text('Switch branch…', style: TextStyle(fontSize: 12))),
-            PopupMenuDivider(),
-            PopupMenuItem(
-                value: 'open',
-                child: Text('Open Repository...',
-                    style:
-                        TextStyle(fontSize: 12, color: OttoColors.accentCyan))),
+        child: desk.ChoiceMenu(
+          width: 225,
+          onSelected: widget.onMoreAction,
+          entries: const [
+            (
+              id: 'rebase',
+              label: 'Rebase Playground',
+              icon: Icons.reorder_rounded
+            ),
+            (
+              id: 'switch-branch',
+              label: 'Switch branch…',
+              icon: Icons.swap_horiz_rounded
+            ),
+            (
+              id: 'open',
+              label: 'Open Repository...',
+              icon: Icons.folder_open_outlined
+            ),
           ],
           child: Semantics(
             button: true,

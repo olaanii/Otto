@@ -3,52 +3,11 @@ package main
 import (
 	"errors"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"reflect"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 )
-
-func TestLaunchAgentHandshakeURL(t *testing.T) {
-	origStarter := startDetachedCmd
-	var mu sync.Mutex
-	var cmds []*exec.Cmd
-	done := make(chan struct{}, 2)
-	startDetachedCmd = func(cmd *exec.Cmd) error {
-		mu.Lock()
-		cmds = append(cmds, cmd)
-		mu.Unlock()
-		done <- struct{}{}
-		return nil
-	}
-	t.Cleanup(func() {
-		startDetachedCmd = origStarter
-	})
-
-	url := launchAgentHandshake("antigravity", `E:\my files\flutter\mmm\Otto`, "token123")
-	if !strings.Contains(url, "token=token123") || !strings.Contains(url, "agentId=antigravity") {
-		t.Fatalf("Unexpected auth URL: %s", url)
-	}
-
-	select {
-	case <-done:
-	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for browser command dispatch")
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-	if len(cmds) == 0 {
-		t.Fatal("expected browser launch command")
-	}
-	last := cmds[len(cmds)-1]
-	if strings.EqualFold(filepath.Base(last.Path), "cmd.exe") || strings.EqualFold(filepath.Base(last.Path), "cmd") {
-		t.Fatalf("browser launch must not use cmd.exe, got %v", last.Args)
-	}
-}
 
 func TestValidateAndBuildBrowserCommand(t *testing.T) {
 	validURLs := []string{
@@ -146,7 +105,7 @@ func TestLaunchAgentHandshake_Allowlist(t *testing.T) {
 		if !isAllowedAgentID(allowed) {
 			t.Errorf("expected %q to be allowed", allowed)
 		}
-		if u := launchAgentHandshake(allowed, "C:/test/repo", "tok"); u == "" {
+		if u := buildAuthHandshakeURLWithBase(allowed, "C:/test/repo", "tok", "http://127.0.0.1:49152"); u == "" {
 			t.Errorf("expected non-empty auth URL for %q", allowed)
 		}
 	}
@@ -155,7 +114,7 @@ func TestLaunchAgentHandshake_Allowlist(t *testing.T) {
 		if isAllowedAgentID(disallowed) {
 			t.Errorf("expected %q to be rejected", disallowed)
 		}
-		if u := launchAgentHandshake(disallowed, "C:/test/repo", "tok"); u != "" {
+		if u := buildAuthHandshakeURLWithBase(disallowed, "C:/test/repo", "tok", "http://127.0.0.1:49152"); u != "" {
 			t.Errorf("expected empty auth URL for disallowed agentID %q, got %s", disallowed, u)
 		}
 	}
@@ -163,14 +122,29 @@ func TestLaunchAgentHandshake_Allowlist(t *testing.T) {
 
 func TestProvisionOttoBridge(t *testing.T) {
 	tmpDir := t.TempDir()
-	provisionOttoBridge(tmpDir)
+	isolateBridgeHome(t)
+	provisionOttoBridge(tmpDir, "http://127.0.0.1:49152")
 
 	rulePath := filepath.Join(tmpDir, ".agents", "rules", "otto.md")
 	data, err := os.ReadFile(rulePath)
 	if err != nil {
 		t.Fatalf("Failed to read provisioned rule: %v", err)
 	}
-	if !strings.Contains(string(data), "http://localhost:3000") {
+	if !strings.Contains(string(data), "http://127.0.0.1:49152") {
 		t.Fatalf("Rule does not contain daemon address: %s", string(data))
+	}
+}
+
+func isolateBridgeHome(t *testing.T) {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("HOME", home)
+}
+
+func TestLocalApprovalURL(t *testing.T) {
+	got := buildAuthHandshakeURLWithBase("vscode", "folder with spaces", "token123", "http://127.0.0.1:49152/")
+	if got != "http://127.0.0.1:49152/agents/authorize?agentId=vscode&token=token123&workspace=folder+with+spaces" {
+		t.Fatal(got)
 	}
 }

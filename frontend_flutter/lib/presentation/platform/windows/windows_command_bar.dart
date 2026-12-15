@@ -262,7 +262,7 @@ class _WindowsCommandBarState extends State<WindowsCommandBar>
                         availableModels: widget.availableModels.isNotEmpty
                             ? widget.availableModels
                             : const [
-                                'Google Antigravity (Pro Subscription)',
+                                'Google Antigravity',
                                 'Gemini 2.5 Flash',
                                 'Claude 3.5 Sonnet',
                                 'OpenAI GPT-4o',
@@ -702,7 +702,7 @@ class _ClerkUserPill extends StatelessWidget {
                     decoration: BoxDecoration(
                         color: const Color(0xFF1B5E20),
                         borderRadius: BorderRadius.circular(4)),
-                    child: const Text('Antigravity Pro',
+                    child: const Text('Signed in',
                         style: TextStyle(
                             fontSize: 9,
                             fontWeight: FontWeight.w700,
@@ -722,7 +722,7 @@ class _ClerkUserPill extends StatelessWidget {
               ),
               const SizedBox(height: 4),
               const Text(
-                'Google AI Pro Plan • \$0 extra token fees',
+                'AI usage depends on the selected provider',
                 style: TextStyle(
                     fontSize: 10,
                     fontWeight: FontWeight.w500,

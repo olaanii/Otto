@@ -72,6 +72,7 @@ func (p *OpenAIProvider) Info(ctx context.Context) ProviderInfo {
 }
 
 type openAIChatReq struct {
+	Stream         bool           `json:"stream,omitempty"`
 	Model          string         `json:"model"`
 	Messages       []Message      `json:"messages"`
 	Temperature    float64        `json:"temperature,omitempty"`
@@ -108,6 +109,7 @@ func (p *OpenAIProvider) Generate(ctx context.Context, req CompletionRequest) (*
 	}
 
 	payload := openAIChatReq{
+		Stream:      req.OnDelta != nil,
 		Model:       model,
 		Messages:    req.Messages,
 		Temperature: req.Temperature,
@@ -137,6 +139,9 @@ func (p *OpenAIProvider) Generate(ctx context.Context, req CompletionRequest) (*
 		return nil, fmt.Errorf("openai request error: %w", err)
 	}
 	defer httpResp.Body.Close()
+	if isEventStream(httpResp, req) {
+		return readCompletionStream(httpResp.Body, p.ID(), model, req.OnDelta)
+	}
 
 	respBytes, err := io.ReadAll(httpResp.Body)
 	if err != nil {

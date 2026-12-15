@@ -223,12 +223,8 @@ func (s *DaemonServer) buildConfiguredLLMGatewayLocked() *llm.Gateway {
 		model := s.getLlmConfigValueLocked("gemini_model", "GEMINI_MODEL", "gemini-2.5-flash")
 		gw.RegisterProvider(llm.NewGeminiProvider(key, model))
 	}
-	if key := s.getLlmKeyLocked("anthropic"); key != "" {
-		model := s.getLlmConfigValueLocked("anthropic_model", "ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
-		gw.RegisterProvider(llm.NewClaudeProvider(key, model))
-	} else if key := s.getLlmKeyLocked("claude"); key != "" {
-		model := s.getLlmConfigValueLocked("claude_model", "ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
-		gw.RegisterProvider(llm.NewClaudeProvider(key, model))
+	if key, model, base := s.claudeConfigLocked(); key != "" {
+		gw.RegisterProvider(llm.NewClaudeProviderAt(key, model, base))
 	}
 	if key := s.getLlmKeyLocked("openai"); key != "" {
 		baseURL := s.getLlmConfigValueLocked("openai_url", "OPENAI_BASE_URL", "https://api.openai.com/v1")
@@ -253,6 +249,18 @@ func (s *DaemonServer) buildConfiguredLLMGatewayLocked() *llm.Gateway {
 	}
 
 	return gw
+}
+
+func (s *DaemonServer) claudeConfigLocked() (string, string, string) {
+	id := "anthropic"
+	key := s.getLlmKeyLocked(id)
+	if key == "" {
+		id = "claude"
+		key = s.getLlmKeyLocked(id)
+	}
+	model := s.getLlmConfigValueLocked(id+"_model", "ANTHROPIC_MODEL", "claude-3-5-sonnet-20241022")
+	base := s.getLlmConfigValueLocked(id+"_url", "ANTHROPIC_BASE_URL", "")
+	return key, model, base
 }
 
 func mapPreferredProviderID(raw string) string {
@@ -367,10 +375,8 @@ func (s *DaemonServer) probeProviderConnection(
 		if baseURL == "" {
 			baseURL = strings.TrimSpace(os.Getenv("ANTHROPIC_BASE_URL"))
 		}
-		if baseURL == "" {
-			baseURL = "https://api.anthropic.com"
-		}
-		endpoint := strings.TrimRight(baseURL, "/") + "/v1/models"
+		endpoint := llm.ClaudeBaseURL(baseURL) + "/v1/models"
+		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		status, body, err := probeHTTPStatus(probeCtx, client, http.MethodGet, endpoint, map[string]string{
 			"x-api-key":         apiKey,
 			"anthropic-version": "2023-06-01",
@@ -1709,10 +1715,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		w.Header().Set("Content-Type", "application/json")
 		s.mu.RLock()
 		geminiKey := s.getLlmKeyLocked("gemini")
-		anthropicKey := s.getLlmKeyLocked("anthropic")
-		if anthropicKey == "" {
-			anthropicKey = s.getLlmKeyLocked("claude")
-		}
+		anthropicKey, anthropicModel, _ := s.claudeConfigLocked()
 		openaiKey := s.getLlmKeyLocked("openai")
 		openrouterKey := s.getLlmKeyLocked("openrouter")
 		ollamaURL := s.getLlmConfigValueLocked("ollama_url", "OLLAMA_BASE_URL", "http://localhost:11434")
@@ -1736,7 +1739,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		providers := []map[string]any{
 			{
 				"id":           "antigravity",
-				"name":         "Google Antigravity (Pro Subscription)",
+				"name":         "Google Antigravity",
 				"provider":     "google_antigravity",
 				"isConfigured": agConnected || agMatched.Connected,
 				"isDefault":    agConnected && !claudeMatched.EmailMatched,
@@ -1745,13 +1748,13 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 				"userName":     agName,
 				"authMatched":  agMatched.EmailMatched,
 				"matchedEmail": agMatched.AccountEmail,
-				"plan":         "Google AI Pro Plan ($0 token fees)",
+				"plan":         agMatched.Subscription,
 			},
 			{
 				"id":           "claude",
 				"name":         "Claude Code (Account Harness)",
 				"provider":     "anthropic_cli",
-				"isConfigured": claudeMatched.Connected || anthropicKey != "",
+				"isConfigured": claudeMatched.Connected,
 				"isDefault":    claudeMatched.EmailMatched && claudeMatched.Installed,
 				"model":        "claude-code-cli",
 				"email":        claudeMatched.AccountEmail,
@@ -1768,12 +1771,12 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			},
 			{
 				"id":           "anthropic",
-				"name":         "Anthropic Claude 3.5 Sonnet",
+				"name":         "Anthropic Claude",
 				"provider":     "anthropic",
-				"isConfigured": anthropicKey != "" || claudeMatched.Connected,
+				"isConfigured": anthropicKey != "",
 				"authMatched":  claudeMatched.EmailMatched,
 				"matchedEmail": claudeMatched.AccountEmail,
-				"model":        "claude-3-5-sonnet-20241022",
+				"model":        anthropicModel,
 			},
 			{
 				"id":           "openai",
@@ -1903,7 +1906,7 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 		if modelUsed == "" {
 			modelUsed = "Gemini 3.8 Flash (High)"
 		}
-		subscription := "Google AI Pro Plan ($0 token fees)"
+		subscription := "Local fallback"
 		fallbackUsed := true
 
 		promptContext := buildCommitPromptContext(r.Context(), hunks, targetDir)
@@ -1948,7 +1951,7 @@ Respond ONLY with valid JSON:
 					}
 					providerUsed = resp.Provider
 					modelUsed = resp.Model
-					subscription = "BYOK (" + resp.Provider + ")"
+					subscription = resp.Provider
 					fallbackUsed = false
 				}
 			}
@@ -1979,8 +1982,7 @@ Respond ONLY with valid JSON:
 	mux.HandleFunc("/llm/commit-message", commitMsgHandler)
 	mux.HandleFunc("/api/llm/commit-message", commitMsgHandler)
 
-	// Conversation requests must never fall back to a different provider,
-	// a CLI with workspace access, or a commit message derived from the diff.
+	// Chat never uses the planner's fallback chain or workspace CLI runners.
 	mux.HandleFunc("/api/llm/chat", s.wrapHandler(true, true, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
@@ -2001,6 +2003,28 @@ Respond ONLY with valid JSON:
 				return
 			}
 		}
+		if body.Provider == "codex-chatgpt" {
+			ctx, cancel := context.WithTimeout(r.Context(), 90*time.Second)
+			defer cancel()
+			content, err := codexChat(ctx, body.Messages)
+			if err != nil || content == "" {
+				switch {
+				case ctx.Err() == context.Canceled:
+					return
+				case ctx.Err() == context.DeadlineExceeded:
+					writeJSONError(w, http.StatusGatewayTimeout, "Codex timed out")
+				case errors.Is(err, errCodexLogin):
+					writeJSONError(w, http.StatusFailedDependency, errCodexLogin.Error())
+				case errors.Is(err, errCodexUnavailable):
+					writeJSONError(w, http.StatusServiceUnavailable, errCodexUnavailable.Error())
+				default:
+					writeJSONError(w, http.StatusBadGateway, "No reply from Codex")
+				}
+				return
+			}
+			writeJSONResponse(w, http.StatusOK, map[string]string{"provider": body.Provider, "content": content})
+			return
+		}
 		id := mapPreferredProviderID(body.Provider)
 		s.mu.RLock()
 		provider, found := s.buildConfiguredLLMGatewayLocked().GetProvider(id)
@@ -2012,9 +2036,38 @@ Respond ONLY with valid JSON:
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 		defer cancel()
-		reply, err := provider.Generate(ctx, llm.CompletionRequest{
+		request := llm.CompletionRequest{
 			Messages: body.Messages, Temperature: 0.2, MaxTokens: 2048,
-		})
+		}
+		started := false
+		encoder := json.NewEncoder(w)
+		if flusher, ok := w.(http.Flusher); ok && r.Header.Get("Accept") == "application/x-ndjson" {
+			request.OnDelta = func(delta string) error {
+				if !started {
+					w.Header().Set("Content-Type", "application/x-ndjson")
+					w.Header().Set("Cache-Control", "no-store")
+					started = true
+				}
+				if err := encoder.Encode(map[string]string{"delta": delta}); err != nil {
+					return err
+				}
+				flusher.Flush()
+				return nil
+			}
+		}
+		reply, err := provider.Generate(ctx, request)
+		if started {
+			if err != nil || reply == nil || ctx.Err() != nil {
+				_ = encoder.Encode(map[string]string{"error": "incomplete"})
+			} else {
+				_ = encoder.Encode(map[string]any{"provider": body.Provider, "done": true})
+			}
+			return
+		}
+		if ctx.Err() == context.DeadlineExceeded {
+			writeJSONError(w, http.StatusGatewayTimeout, "Chat provider timed out")
+			return
+		}
 		if err != nil || reply == nil || strings.TrimSpace(reply.Content) == "" {
 			writeJSONError(w, http.StatusBadGateway, "No reply from the selected provider")
 			return
@@ -2733,6 +2786,10 @@ Respond ONLY with valid JSON:
 
 	// POST /api/agents/connect & /api/agents/disconnect
 	mux.HandleFunc("/api/agents/connect", s.wrapHandler(false, true, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		var body struct {
 			AgentID       string `json:"agentId"`
@@ -2769,8 +2826,8 @@ Respond ONLY with valid JSON:
 		s.saveStateLocked()
 		s.mu.Unlock()
 
-		authUrl := launchAgentHandshakeWithBase(body.AgentID, targetDir, token, s.activeBaseURL())
-		s.broadcastEvent("agent_handshake_initiated", map[string]any{"agentId": body.AgentID, "authUrl": authUrl, "token": token})
+		authUrl := buildAuthHandshakeURLWithBase(body.AgentID, targetDir, token, s.activeBaseURL())
+		s.broadcastEvent("agent_handshake_initiated", map[string]any{"agentId": body.AgentID})
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "agentId": body.AgentID, "authUrl": authUrl, "token": token, "status": "awaiting_confirmation"})
 	}))
 
@@ -2784,6 +2841,8 @@ Respond ONLY with valid JSON:
 		for i := range s.state.IdeProfiles {
 			if s.state.IdeProfiles[i].ID == body.AgentID {
 				s.state.IdeProfiles[i].Connected, s.state.IdeProfiles[i].Status = false, "idle"
+				s.state.IdeProfiles[i].HandshakeToken = ""
+				s.state.IdeProfiles[i].PendingWorkspace = ""
 			}
 		}
 		s.saveStateLocked()

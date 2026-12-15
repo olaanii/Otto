@@ -341,7 +341,9 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 }
 
 func TestIntegrationsAgentRedirectionEndpoints(t *testing.T) {
-	_, mux := setupTestServer(t)
+	isolateBridgeHome(t)
+	server, mux := setupTestServer(t)
+	server.SetPort(49152)
 
 	tmpDir := t.TempDir()
 	body, _ := json.Marshal(map[string]any{"agentId": "antigravity", "workspacePath": tmpDir})
@@ -354,6 +356,9 @@ func TestIntegrationsAgentRedirectionEndpoints(t *testing.T) {
 	var resp map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &resp)
 	token, _ := resp["token"].(string)
+	if resp["authUrl"] != buildAuthHandshakeURLWithBase("antigravity", tmpDir, token, "http://127.0.0.1:49152") {
+		t.Fatal("pairing URL did not use the active daemon port")
+	}
 	if resp["ok"] != true || resp["status"] != "awaiting_confirmation" || token == "" {
 		t.Errorf("Unexpected handshake initiation response: %v", resp)
 	}

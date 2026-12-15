@@ -1,11 +1,96 @@
+import 'dart:async';
+import 'package:flutter/services.dart';
 import '../design_capture.dart';
 import 'package:flutter/material.dart';
+import 'package:otto_frontend/core/errors/exceptions.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/core/storage/local_prompt_session_history.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_agent_chat_workspace.dart';
 
 void main() {
   registerDesignFonts();
+
+  testWidgets(
+      'first send keeps one composer and rejects repeat Enter until save',
+      (tester) async {
+    final pending = Completer<bool>();
+    var sends = 0;
+    Widget view(bool saved) => MaterialApp(
+            home: Scaffold(
+                body: WindowsAgentChatWorkspace(
+          repository: 'Otto',
+          branch: 'main',
+          prompt: '',
+          inline: true,
+          changedFileCount: 3,
+          landing: saved ? null : const Text('Open repository'),
+          transcript: saved
+              ? const [
+                  LocalPromptMessage(text: 'Café 東京'),
+                  LocalPromptMessage(text: 'Reply', role: 'assistant')
+                ]
+              : const [],
+          onSendPrompt: (prompt) {
+            sends++;
+            return pending.future;
+          },
+          conversationContent: const SizedBox.shrink(),
+        )));
+    await tester.pumpWidget(view(false));
+    final input = find.byKey(const ValueKey('otto-chat-input'));
+    final controller = tester.widget<TextField>(input).controller;
+    await tester.enterText(input, 'Café 東京');
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    expect(sends, 1);
+    expect(find.text('Open repository'), findsNothing);
+    pending.complete(true);
+    await tester.pumpWidget(view(true));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(input).controller, same(controller));
+    expect(controller!.text, isEmpty);
+    expect(find.text('Reply'), findsOneWidget);
+    expect(find.text('Café 東京'), findsOneWidget);
+    expect(tester.widget<TextField>(input).focusNode!.hasFocus, isTrue);
+  });
+  testWidgets('Codex failure keeps Unicode draft without API fallback',
+      (tester) async {
+    final calls = <String>[];
+    const draft = 'Café 東京 👩🏾‍💻';
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WindowsAgentChatWorkspace(
+          prompt: '',
+          repository: 'Otto',
+          branch: 'main',
+          changedFileCount: 0,
+          chatProviders: const {
+            'codex-chatgpt': 'ChatGPT via Codex',
+            'openai': 'OpenAI · API key',
+          },
+          onSendPrompt: (_) => fail('Unexpected workspace request'),
+          onAskProvider: (text, provider, run) async {
+            calls.add('$provider/$text');
+            throw const ServerException('Login required', statusCode: 424);
+          },
+          conversationContent: const SizedBox.shrink(),
+        ),
+      ),
+    ));
+    await tester.tap(find.byKey(const ValueKey('provider-menu')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('ChatGPT via Codex').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), draft);
+    await tester.pump();
+    await tester.tap(find.byTooltip('Send prompt'));
+    await tester.pumpAndSettle();
+    expect(calls, ['codex-chatgpt/$draft']);
+    expect(find.textContaining('Check your ChatGPT sign-in'), findsOneWidget);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        draft);
+  });
 
   testWidgets('a suggested request only fills the empty agent draft',
       (tester) async {
@@ -127,6 +212,12 @@ void main() {
     expect(submitted, isNull);
     expect(find.textContaining('will not push, publish, or merge'),
         findsOneWidget);
+    await tester.tap(find.byTooltip('Dismiss message'));
+    await tester.pumpAndSettle();
+    expect(
+        find.textContaining('will not push, publish, or merge'), findsNothing);
+    expect(tester.widget<TextField>(find.byType(TextField)).controller!.text,
+        'Push this branch');
     expect(tester.widget<TextField>(find.byType(TextField)).focusNode?.hasFocus,
         isTrue);
 

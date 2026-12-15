@@ -56,7 +56,7 @@ class LlmProviderConfig {
 
   factory LlmProviderConfig.fromJson(Map<String, dynamic> json) => LlmProviderConfig(
         id: json['id'] as String? ?? 'antigravity',
-        name: json['name'] as String? ?? 'Google Antigravity (Pro Subscription)',
+        name: json['name'] as String? ?? 'Google Antigravity',
         provider: json['provider'] as String? ?? 'google_antigravity',
         modelId: json['modelId'] as String? ?? (json['model'] as String? ?? 'Gemini 3.8 Flash (High)'),
         isConfigured: json['isConfigured'] as bool? ?? false,
@@ -68,7 +68,7 @@ class LlmProviderConfig {
   static List<LlmProviderConfig> get standardProviders => const [
         LlmProviderConfig(
           id: 'antigravity',
-          name: 'Google Antigravity (Pro Subscription)',
+          name: 'Google Antigravity',
           provider: 'google_antigravity',
           modelId: 'Gemini 3.8 Flash (High)',
           isConfigured: true,

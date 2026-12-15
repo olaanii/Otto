@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'settings_components.dart';
 
-/// Renders the Dual-engine AI architecture tab (Figma node 242:221).
+/// Renders the AI connections tab (Figma node 242:221).
 class AiModelsTab extends StatelessWidget {
   final int architectureMode; // 0 = Local CLI, 1 = BYOK
   final ValueChanged<int> onModeChanged;
@@ -58,9 +58,9 @@ class AiModelsTab extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           SettingsSectionHeader(
-            title: 'Dual-engine AI architecture',
+            title: 'AI connections',
             subtitle:
-                'Use your flat-rate coding subscriptions through local CLIs (\$0 token fees), or bring your own API key for pay-as-you-go providers.',
+                'Use your own API key or a signed-in local CLI. Your provider’s limits and charges apply.',
             palette: palette,
           ),
           const SizedBox(height: 16),
@@ -74,10 +74,10 @@ class AiModelsTab extends StatelessWidget {
             _buildCliCard(
               cliId: 'antigravity',
               icon: Icons.auto_awesome,
-              title: 'Google Antigravity (Google AI Pro plan)',
+              title: 'Google Antigravity CLI',
               notInstalledHint: 'agy CLI not found on PATH',
               description:
-                  'Direct local process wrapper (agy) with an authenticated Google AI Pro plan.',
+                  'Uses your local agy installation for planning. Sign in through Google Antigravity.',
               palette: palette,
               actions: [
                 SettingsDefaultButton(
@@ -93,10 +93,10 @@ class AiModelsTab extends StatelessWidget {
             _buildCliCard(
               cliId: 'claude',
               icon: Icons.terminal_rounded,
-              title: 'Claude Code CLI (Claude Pro / Team)',
+              title: 'Claude Code CLI',
               notInstalledHint: 'install the claude CLI to enable',
               description:
-                  'Runs Claude Code in headless, non-interactive mode using your local subscription.',
+                  'For planning with Claude Code. For chat, configure your Anthropic API key.',
               palette: palette,
               actions: [
                 SettingsDefaultButton(
@@ -104,13 +104,6 @@ class AiModelsTab extends StatelessWidget {
                   onPressed: isSaving
                       ? null
                       : () => onTestConnection(mode: 'cli', providerId: 'claude'),
-                  palette: palette,
-                ),
-                SettingsDefaultButton(
-                  label: 'Activate',
-                  onPressed: isSaving
-                      ? null
-                      : () => onConfigureProvider('claude_cli', 'subscription'),
                   palette: palette,
                 ),
               ],
@@ -121,7 +114,7 @@ class AiModelsTab extends StatelessWidget {
               icon: Icons.memory_rounded,
               title: 'OpenAI Codex CLI',
               notInstalledHint: 'optional wrapper (npm i -g @openai/codex)',
-              description: 'Runs the OpenAI Codex CLI using your local subscription.',
+              description: 'Sign in to Codex with ChatGPT, then select ChatGPT via Codex in Agent chat.',
               palette: palette,
               actions: [
                 SettingsDefaultButton(
@@ -135,7 +128,7 @@ class AiModelsTab extends StatelessWidget {
             ),
           ] else ...[
             _ByokCard(
-              title: 'Google AI Studio (Gemini Free Tier)',
+              title: 'Google AI Studio (Gemini)',
               hint: 'AIzaSy...',
               controller: geminiKeyController,
               isSaving: isSaving,
@@ -205,7 +198,7 @@ class AiModelsTab extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Local Ollama Endpoint (100% Free / Offline)',
+                    'Local Ollama endpoint',
                     style: TextStyle(
                       fontWeight: FontWeight.w500,
                       fontSize: 13,

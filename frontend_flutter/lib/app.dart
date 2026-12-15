@@ -133,6 +133,9 @@ class _OttoAppState extends ConsumerState<OttoApp> {
   Widget build(BuildContext context) {
     final authState = ref.watch(authStateProvider);
     final themeMode = ref.watch(appThemeModeProvider);
+    final reduce = ref.watch(reducedMotionProvider);
+    final larger = ref.watch(largeTextProvider);
+    final windows = defaultTargetPlatform == TargetPlatform.windows;
 
     ref.listen<AuthState>(authStateProvider, (previous, next) {
       final wasAuthed = previous?.isAuthenticated ?? false;
@@ -156,7 +159,72 @@ class _OttoAppState extends ConsumerState<OttoApp> {
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme.copyWith(platform: defaultTargetPlatform),
       darkTheme: AppTheme.darkTheme.copyWith(platform: defaultTargetPlatform),
-      themeMode: themeMode,
+      themeMode: windows ? ThemeMode.dark : themeMode,
+      builder: (context, child) {
+        final media = MediaQuery.of(context);
+        final light = themeMode == ThemeMode.light ||
+            (themeMode == ThemeMode.system &&
+                media.platformBrightness == Brightness.light);
+        // The native Windows controls have a fixed dark base. Reflect the
+        // luminance of that palette while retaining the hue of diff markers.
+        final content = windows
+            ? ColorFiltered(
+                colorFilter: ColorFilter.matrix(light
+                    ? const [
+                        .5748,
+                        -1.4304,
+                        -.1444,
+                        0,
+                        255,
+                        -.4252,
+                        -.4304,
+                        -.1444,
+                        0,
+                        255,
+                        -.4252,
+                        -1.4304,
+                        .8556,
+                        0,
+                        255,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                      ]
+                    : const [
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                        0,
+                        0,
+                        0,
+                        0,
+                        1,
+                        0,
+                      ]),
+                child: child!)
+            : child!;
+        return MediaQuery(
+            data: media.copyWith(
+              disableAnimations: media.disableAnimations || reduce,
+              textScaler: larger
+                  ? media.textScaler.clamp(minScaleFactor: 1.15)
+                  : media.textScaler,
+            ),
+            child: content);
+      },
       routes: {
         '/workspace': (_) => authState.isAuthenticated
             ? _buildNativePlatformShell()

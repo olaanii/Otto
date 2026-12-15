@@ -139,7 +139,7 @@ class AntigravityIdentityTab extends StatelessWidget {
                 const SizedBox(height: 16),
                 Divider(height: 1, thickness: 1, color: palette.border),
                 const SizedBox(height: 16),
-                _infoRow('Subscription plan', 'Google AI Pro plan (\$0 token fees)', palette),
+                _infoRow('Subscription plan', 'Check your Google account', palette),
                 const SizedBox(height: 16),
                 _infoRow('Autonomous model', model, palette),
                 const SizedBox(height: 16),

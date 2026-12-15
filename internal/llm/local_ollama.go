@@ -89,7 +89,7 @@ func (p *OllamaProvider) Generate(ctx context.Context, req CompletionRequest) (*
 	payload := map[string]any{
 		"model":    model,
 		"messages": req.Messages,
-		"stream":   false,
+		"stream":   req.OnDelta != nil,
 	}
 
 	if req.Temperature > 0 {
@@ -116,6 +116,9 @@ func (p *OllamaProvider) Generate(ctx context.Context, req CompletionRequest) (*
 		return nil, fmt.Errorf("ollama connection error: %w", err)
 	}
 	defer httpResp.Body.Close()
+	if isEventStream(httpResp, req) {
+		return readCompletionStream(httpResp.Body, p.ID(), model, req.OnDelta)
+	}
 
 	respBytes, err := io.ReadAll(httpResp.Body)
 	if err != nil {

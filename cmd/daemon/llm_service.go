@@ -13,7 +13,9 @@ import (
 	"github.com/otto-git/otto/internal/git"
 )
 
-const cliProbeTimeout = 3 * time.Second
+// A cold CLI launch on Windows can take several seconds under disk load.
+// Keep the probe within the desktop client's 30-second request timeout.
+const cliProbeTimeout = 15 * time.Second
 
 type CliToolInfo struct {
 	ID           string `json:"id"`
@@ -70,21 +72,21 @@ func buildCliToolSpecs(homeDir, localAppData string) []cliToolSpec {
 		{
 			id:            "antigravity",
 			name:          "Google Antigravity",
-			sub:           "Google AI Pro Plan ($0 token fees)",
+			sub:           "Google account",
 			lookPathNames: []string{"agy", "antigravity"},
 			fallbacks:     agyFallbacks,
 		},
 		{
 			id:            "claude",
 			name:          "Claude Code",
-			sub:           "Claude Pro / Team Subscription",
+			sub:           "Claude Code account",
 			lookPathNames: []string{"claude"},
 			fallbacks:     claudeFallbacks,
 		},
 		{
 			id:            "codex",
 			name:          "OpenAI Codex CLI",
-			sub:           "OpenAI Subscription",
+			sub:           "Codex account",
 			lookPathNames: []string{"codex"},
 		},
 	}
@@ -126,7 +128,7 @@ func detectLocalClis(homeDir, localAppData string, lookPath func(string) (string
 	return results
 }
 
-// DetectLocalClis identifies installed coding agent CLIs for $0 subscription usage.
+// DetectLocalClis checks installation only. It cannot determine plan limits.
 func DetectLocalClis() []CliToolInfo {
 	homeDir, _ := os.UserHomeDir()
 	localAppData := os.Getenv("LOCALAPPDATA")
@@ -141,11 +143,9 @@ func testCliBinary(ctx context.Context, c CliToolInfo) (bool, string) {
 	probeCtx, cancel := context.WithTimeout(ctx, cliProbeTimeout)
 	defer cancel()
 
-	start := time.Now()
 	cmd := exec.CommandContext(probeCtx, c.BinaryPath, "--version")
 	git.HideWindow(cmd)
 	out, err := cmd.Output()
-	lat := time.Since(start).Round(time.Millisecond)
 	ver := strings.TrimSpace(string(out))
 	if err == nil && ver != "" {
 		return true, strings.Split(strings.ReplaceAll(ver, "\r\n", "\n"), "\n")[0]
@@ -153,10 +153,10 @@ func testCliBinary(ctx context.Context, c CliToolInfo) (bool, string) {
 	if errors.Is(err, os.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
 		return false, "CLI tool binary not found at " + c.BinaryPath
 	}
-	if ctx.Err() != nil {
-		return false, ctx.Err().Error()
+	if probeCtx.Err() != nil {
+		return false, probeCtx.Err().Error()
 	}
-	return true, c.Name + " ready (" + c.Subscription + ") [" + lat.String() + "]"
+	return false, c.Name + " did not return a version"
 }
 
 // TestCliConnection executes a lightweight version or readiness check for a local CLI.
