@@ -149,29 +149,39 @@ func finishCommitResponse(
 	if current, err := git.NewExecutor(repo).CurrentBranch(ctx); err == nil {
 		unit.BranchName = current
 	}
+	// Keep completed commits separate from the mutable uncommitted proposal.
+	// Store the full Git object ID and metadata, not the diff contents.
+	committed := unit
+	committed.ID = fullSHA
+	committed.Sha = fullSHA
+	committed.Status = "committed"
+	committed.Hunks = nil
+	server.mu.Lock()
+	server.rememberLocalCommitLocked(repo, committed)
+	server.saveStateLocked()
+	server.mu.Unlock()
 
 	if _, _, refreshedHunks, refreshedSlices, metrics, err := server.analyzeWorkspace(ctx, repo, false, "", nil); err == nil {
-		server.mu.Lock()
-		server.state.WorkingTreeHunks = refreshedHunks
-		server.state.StagedAtomicStack = refreshedSlices
-		server.saveStateLocked()
-		server.mu.Unlock()
-		server.broadcastEvent("stack_updated", map[string]any{
-			"stagedSlices":        refreshedSlices,
-			"totalUncommittedLoc": totalUncommittedLoc(refreshedHunks),
-			"workingTreeClean":    len(refreshedHunks) == 0,
-			"engine":              metrics["engine"],
-		})
+		if server.applyCommitRefresh(repo, refreshedHunks, refreshedSlices) {
+			server.broadcastEvent("stack_updated", map[string]any{
+				"stagedSlices":        refreshedSlices,
+				"totalUncommittedLoc": totalUncommittedLoc(refreshedHunks),
+				"workingTreeClean":    len(refreshedHunks) == 0,
+				"engine":              metrics["engine"],
+			})
+		}
 	} else {
 		server.mu.Lock()
-		remaining := make([]DiffHunk, 0, len(server.state.WorkingTreeHunks))
-		for _, hunk := range server.state.WorkingTreeHunks {
-			if !selectedIDs[hunk.ID] {
-				remaining = append(remaining, hunk)
+		if workspaceStackKey(server.resolveTargetDirLocked()) == workspaceStackKey(repo) {
+			remaining := make([]DiffHunk, 0, len(server.state.WorkingTreeHunks))
+			for _, hunk := range server.state.WorkingTreeHunks {
+				if !selectedIDs[hunk.ID] {
+					remaining = append(remaining, hunk)
+				}
 			}
+			server.state.WorkingTreeHunks = remaining
+			server.saveStateLocked()
 		}
-		server.state.WorkingTreeHunks = remaining
-		server.saveStateLocked()
 		server.mu.Unlock()
 	}
 
@@ -184,6 +194,20 @@ func finishCommitResponse(
 		"output":  output,
 		"commit":  unit,
 	})
+}
+
+// A commit can finish after the user has switched repositories. Never apply its
+// background analysis to the newly selected workspace.
+func (server *DaemonServer) applyCommitRefresh(repo string, hunks []DiffHunk, slices []AtomicCommitUnit) bool {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if workspaceStackKey(server.resolveTargetDirLocked()) != workspaceStackKey(repo) {
+		return false
+	}
+	server.state.WorkingTreeHunks = hunks
+	server.state.StagedAtomicStack = slices
+	server.saveStateLocked()
+	return true
 }
 
 func totalUncommittedLoc(hunks []DiffHunk) int {

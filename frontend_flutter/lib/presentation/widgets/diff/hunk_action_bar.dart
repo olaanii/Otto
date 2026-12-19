@@ -138,7 +138,7 @@ class HunkActionBar extends StatelessWidget {
             ),
           if (onAiExplain != null)
             IconButton(
-              icon: const Icon(Icons.auto_awesome, size: 15),
+              icon: const Icon(Icons.edit_outlined, size: 15),
               tooltip: 'AI Context Summary',
               visualDensity: VisualDensity.compact,
               onPressed: onAiExplain,

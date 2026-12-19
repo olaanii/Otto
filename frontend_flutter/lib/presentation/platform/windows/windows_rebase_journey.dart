@@ -179,7 +179,12 @@ class WindowsRebaseJourney extends ConsumerWidget {
                 return ListView(padding: const EdgeInsets.all(24), children: [
                   SizedBox(height: 300, child: list),
                   const SizedBox(height: 16),
-                  inspector,
+                  // The inspector contains Columns with Spacer/Expanded. A
+                  // ListView gives children unbounded height, which caused a
+                  // Flex layout exception and left the narrow rebase canvas
+                  // visually blank. Keep it scrollable while giving the
+                  // inspector a finite viewport.
+                  SizedBox(height: 320, child: inspector),
                 ]);
               }
               return WorkspaceSplit(initialWidth: 320, children: [
@@ -256,14 +261,16 @@ class WindowsRebaseJourney extends ConsumerWidget {
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             const Icon(Icons.layers_outlined, size: 18, color: _muted),
             const SizedBox(height: 12),
-            const Text('No commits available',
+            const Text('No stack slices available',
                 style: TextStyle(
                     fontFamily: 'Inter',
                     fontSize: 16,
                     fontWeight: FontWeight.w600,
                     color: _text)),
             const SizedBox(height: 6),
-            const Text('Choose a branch with commits',
+            const Text(
+                'Organize working changes to prepare a stack, or choose another branch.',
+                textAlign: TextAlign.center,
                 style: TextStyle(
                     fontFamily: 'Inter', fontSize: 12, color: _muted)),
             const SizedBox(height: 16),
@@ -469,7 +476,7 @@ class WindowsRebaseJourney extends ConsumerWidget {
                                             fontWeight: FontWeight.w600,
                                             color: _text)),
                                     SizedBox(height: 28),
-                                    Text('No commits available',
+                                    Text('No stack slices available',
                                         style: TextStyle(
                                             fontFamily: 'Inter',
                                             fontSize: 12,

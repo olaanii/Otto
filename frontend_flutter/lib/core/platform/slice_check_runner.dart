@@ -4,10 +4,44 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'related_tests.dart';
+
+/// Stops a check command and any subprocesses it started.
+///
+/// Windows tests such as `go test` and Flutter's shell runner create child
+/// processes. Dart's [Process.kill] only terminates the process it launched,
+/// which can leave those children running after Otto reports a timeout.
+Future<void> killCheckProcessTree(Process process) async {
+  if (!Platform.isWindows) {
+    process.kill();
+    return;
+  }
+
+  final systemRoot = Platform.environment['SystemRoot'];
+  final taskkill = systemRoot == null
+      ? 'taskkill.exe'
+      : p.join(systemRoot, 'System32', 'taskkill.exe');
+  try {
+    final result = await Process.run(
+      taskkill,
+      ['/PID', '${process.pid}', '/T', '/F'],
+      runInShell: false,
+    );
+    if (result.exitCode != 0) process.kill();
+  } on ProcessException {
+    // Retain direct-process cancellation if taskkill cannot be started.
+    process.kill();
+  }
+}
+
 enum SliceCheckStatus { passed, failed, unavailable, timedOut, stopped }
 
 /// Allows the session UI to stop a currently running selected-slice check.
 class SliceCheckCancellation {
+  SliceCheckCancellation({this.onProgress, this.onOutput});
+  final void Function(int index, int total, String command)? onProgress;
+  final void Function(String detail)? onOutput;
+
   final Completer<void> _cancelled = Completer<void>();
 
   bool get isCancelled => _cancelled.isCompleted;
@@ -25,6 +59,7 @@ class SliceCheckResult {
     required this.command,
     required this.output,
     required this.checkedFiles,
+    this.fileStatuses = const {},
     this.exitCode,
     this.duration = Duration.zero,
   });
@@ -34,6 +69,8 @@ class SliceCheckResult {
   final String command;
   final String output;
   final List<String> checkedFiles;
+  // Files in the same Go package share the command outcome.
+  final Map<String, SliceCheckStatus> fileStatuses;
   final int? exitCode;
   final Duration duration;
 
@@ -49,7 +86,7 @@ class SliceCheckResult {
         .where((s) => s.isNotEmpty)
         .toList();
     final marker = RegExp(
-        r'^(--- FAIL:|panic:|Expected:|Error:|Actual:)|\.(go|dart):\d+:|\[E\]$',
+        r'^(--- FAIL:|panic:|Expected:|Error:|Actual:|E\s+|FAILED\s+)|\.(go|dart|py):\d+:|No module named pytest|\[E\]$',
         caseSensitive: false);
     final start = lines.indexWhere(marker.hasMatch);
     if (start == -1) return null;
@@ -58,9 +95,9 @@ class SliceCheckResult {
   }
 }
 
-/// Runs only selected Flutter tests and the Go packages containing selected tests.
+/// Runs selected Flutter, Python and Node tests, and selected Go packages.
 ///
-/// The runner uses fixed Flutter/Go commands, never a shell command supplied
+/// The runner uses fixed commands, never a shell command supplied
 /// by the repository or model. It does not fall back to running the whole repo.
 class SliceCheckRunner {
   const SliceCheckRunner({this.timeout = const Duration(minutes: 5)});
@@ -86,9 +123,17 @@ class SliceCheckRunner {
     }
 
     final candidates = <_TestCommand>[];
+    final flutterPackages = <String>{};
+    final seen = <String>{};
     final root = await Directory(repository).resolveSymbolicLinks();
-    for (final relative in changedFiles) {
+    // Explicit test selections are exact. Only source-only slices need lookup.
+    final explicit = changedFiles.where(isSupportedTest).toList();
+    final targets = explicit.isNotEmpty
+        ? explicit
+        : await discoverRelatedTests(repository, changedFiles);
+    for (final relative in targets) {
       final normalized = p.normalize(relative.replaceAll('\\', '/'));
+      if (!seen.add(normalized)) continue;
       if (p.isAbsolute(normalized) ||
           normalized == '..' ||
           normalized.startsWith('../') ||
@@ -100,14 +145,71 @@ class SliceCheckRunner {
         continue;
       }
       final fileName = p.basename(normalized);
-      if (!fileName.endsWith('_test.go') && !fileName.endsWith('_test.dart')) {
+      if (!isSupportedTest(normalized)) {
         continue;
       }
       if (!p.isWithin(root, await File(absolute).resolveSymbolicLinks())) {
         return _CheckPlan.error(
             'A selected test resolves outside the repository.');
       }
-      if (fileName.endsWith('_test.go')) {
+      if (isNodeTest(normalized)) {
+        final source = await File(absolute).readAsString();
+        final nodeBuiltin = RegExp(r'''["']node:test["']''').hasMatch(source);
+        if (nodeBuiltin && RegExp(r'\.(js|mjs|cjs)$').hasMatch(fileName)) {
+          candidates.add(_TestCommand(
+            executable: 'node',
+            args: ['--test', absolute],
+            workingDirectory: repository,
+            display: 'node --test ${normalized.replaceAll('\\', '/')}',
+            file: normalized,
+          ));
+        } else if (nodeBuiltin && RegExp(r'\.(ts|tsx)$').hasMatch(fileName)) {
+          final packageRoot = _findAncestorWithFile(
+              p.dirname(absolute), repository, 'package.json');
+          if (packageRoot != null && _declaresBunTest(packageRoot)) {
+            final relativeTest = p.relative(absolute, from: packageRoot);
+            candidates.add(_TestCommand(
+              executable: 'bun',
+              args: ['test', absolute],
+              workingDirectory: packageRoot,
+              display: 'bun test ${relativeTest.replaceAll('\\', '/')}',
+              file: normalized,
+            ));
+          } else {
+            return _CheckPlan.error(
+                'This TypeScript test uses node:test. Declare a Bun test script in its package.json or provide a supported Jest setup.');
+          }
+        } else {
+          final packageRoot = _findAncestorWithFile(
+              p.dirname(absolute), repository, 'package.json');
+          final manifest =
+              packageRoot == null ? null : _javascriptDependencies(packageRoot);
+          if (manifest == null || !manifest.contains('jest')) {
+            return _CheckPlan.error(
+                'This test needs node:test or a project with Jest declared and installed.');
+          }
+          if (manifest.contains('vitest')) {
+            return _CheckPlan.error(
+                'Both Jest and Vitest are declared; Otto cannot determine which runner owns this test.');
+          }
+          final jest = _findAncestorWithFile(packageRoot!, repository,
+              p.join('node_modules', 'jest', 'bin', 'jest.js'));
+          if (jest == null) {
+            return _CheckPlan.error(
+                'Jest is declared but not installed in this project.');
+          }
+          final entry = p.join(jest, 'node_modules', 'jest', 'bin', 'jest.js');
+          final relativeTest = p.relative(absolute, from: packageRoot);
+          candidates.add(_TestCommand(
+            executable: 'node',
+            args: [entry, '--runInBand', '--runTestsByPath', absolute],
+            workingDirectory: packageRoot,
+            display:
+                'jest --runInBand --runTestsByPath ${relativeTest.replaceAll('\\', '/')}',
+            file: normalized,
+          ));
+        }
+      } else if (fileName.endsWith('_test.go')) {
         final moduleRoot = _findAncestorWithFile(
           p.dirname(absolute),
           repository,
@@ -119,16 +221,33 @@ class SliceCheckRunner {
             executable: 'go',
             args: [
               'test',
+              '-v',
               packagePath == '.'
                   ? '.'
                   : './${p.posix.joinAll(p.split(packagePath))}'
             ],
             workingDirectory: moduleRoot,
             display:
-                'go test ${packagePath == '.' ? '.' : './${p.posix.joinAll(p.split(packagePath))}'}',
+                'go test -v ${packagePath == '.' ? '.' : './${p.posix.joinAll(p.split(packagePath))}'}',
             file: normalized,
           ));
         }
+      } else if (fileName.endsWith('.py')) {
+        final venv = p.join(
+            repository,
+            '.venv',
+            Platform.isWindows ? 'Scripts' : 'bin',
+            Platform.isWindows ? 'python.exe' : 'python');
+        final localPython = File(venv).existsSync();
+        candidates.add(_TestCommand(
+          executable:
+              localPython ? venv : (Platform.isWindows ? 'python' : 'python3'),
+          args: ['-m', 'pytest', normalized],
+          workingDirectory: repository,
+          display:
+              '${localPython ? (Platform.isWindows ? ".venv/Scripts/python.exe" : ".venv/bin/python") : "python"} -m pytest ${normalized.replaceAll('\\', '/')}',
+          file: normalized,
+        ));
       } else if (fileName.endsWith('_test.dart')) {
         final packageRoot = _findAncestorWithFile(
           p.dirname(absolute),
@@ -141,11 +260,15 @@ class SliceCheckRunner {
               !RegExp(r'^[\w./\\ -]+$').hasMatch(testPath)) {
             continue;
           }
+          // Commands run serially and stop on failure. Only the first test
+          // per package needs to resolve dependencies during this run.
+          final reuse = !flutterPackages.add(packageRoot);
           candidates.add(_TestCommand(
             executable: 'flutter',
-            args: ['test', testPath],
+            args: ['test', if (reuse) '--no-pub', testPath],
             workingDirectory: packageRoot,
-            display: 'flutter test ${p.posix.joinAll(p.split(testPath))}',
+            display:
+                'flutter test ${reuse ? "--no-pub " : ""}${p.posix.joinAll(p.split(testPath))}',
             file: normalized,
             useShell: Platform.isWindows,
           ));
@@ -159,16 +282,13 @@ class SliceCheckRunner {
     }
     if (commands.isEmpty) {
       return _CheckPlan.error(
-        'This slice does not include a supported Go or Flutter test file.',
+        'No matching Go, Flutter, Python or Node tests found for this slice.',
       );
     }
 
     final files = candidates.map((e) => e.file).toSet().toList(growable: false);
-    final requested = changedFiles
-        .where(
-            (path) => path.endsWith('_test.go') || path.endsWith('_test.dart'))
-        .map((path) => p.normalize(path.replaceAll('\\', '/')))
-        .toSet();
+    final requested =
+        targets.map((path) => p.normalize(path.replaceAll('\\', '/'))).toSet();
     if (!files.toSet().containsAll(requested)) {
       return _CheckPlan.error(
           'Some selected tests are missing or unsupported. Review the test selection.');
@@ -185,6 +305,7 @@ class SliceCheckRunner {
     if (plan.error != null) return _unavailable(plan.error!);
     final labels = <String>[];
     final files = <String>[];
+    final statuses = <String, SliceCheckStatus>{};
     final watch = Stopwatch()..start();
     final output = StringBuffer();
     for (final command in plan.commands) {
@@ -196,9 +317,20 @@ class SliceCheckRunner {
           command: labels.join(' · '),
           output: output.toString().trim(),
           checkedFiles: files,
+          fileStatuses: Map.unmodifiable(statuses),
           duration: watch.elapsed,
         );
       }
+      final targets = plan.candidates
+          .where((target) => target.key == command.key)
+          .map((target) => target.file.replaceAll('\\', '/'))
+          .toSet();
+      void record(SliceCheckStatus status) {
+        for (final file in targets) {
+          statuses[file] = status;
+        }
+      }
+
       output.writeln('\$ ${command.display}');
       try {
         final process = await Process.start(
@@ -209,25 +341,44 @@ class SliceCheckRunner {
           mode: ProcessStartMode.normal,
         );
         labels.add(command.display);
-        files.addAll(plan.candidates
-            .where((target) => target.key == command.key)
-            .map((target) => target.file.replaceAll('\\', '/'))
-            .toSet());
-        final stdoutFuture = process.stdout.transform(utf8.decoder).join();
+        files.addAll(targets);
+        cancellation?.onProgress
+            ?.call(labels.length, plan.commands.length, command.display);
+        var pendingStdoutLine = '';
+        final stdoutFuture =
+            process.stdout.transform(utf8.decoder).map((chunk) {
+          if (command.executable == 'go') {
+            final lines = '$pendingStdoutLine$chunk'.split('\n');
+            pendingStdoutLine = lines.removeLast();
+            for (final line in lines) {
+              final match =
+                  RegExp(r'^=== RUN\s+(.+)$').firstMatch(line.trimRight());
+              if (match != null) {
+                cancellation?.onOutput?.call('Running ${match[1]}');
+              }
+            }
+          }
+          return chunk;
+        }).join();
         final stderrFuture = process.stderr.transform(utf8.decoder).join();
         final exitCode = await _waitForProcess(
           process,
           cancellation: cancellation,
         ).timeout(
           timeout,
-          onTimeout: () {
-            process.kill();
+          onTimeout: () async {
+            await killCheckProcessTree(process);
             throw TimeoutException('The selected slice checks timed out.');
           },
         );
         output
           ..write(await stdoutFuture)
           ..write(await stderrFuture);
+        record(exitCode == null
+            ? SliceCheckStatus.stopped
+            : exitCode == 0
+                ? SliceCheckStatus.passed
+                : SliceCheckStatus.failed);
         if (exitCode == null) {
           watch.stop();
           return SliceCheckResult(
@@ -236,6 +387,7 @@ class SliceCheckRunner {
             command: labels.join(' · '),
             output: output.toString().trim(),
             checkedFiles: files,
+            fileStatuses: Map.unmodifiable(statuses),
             duration: watch.elapsed,
           );
         }
@@ -247,11 +399,13 @@ class SliceCheckRunner {
             command: labels.join(' · '),
             output: output.toString().trim(),
             checkedFiles: files,
+            fileStatuses: Map.unmodifiable(statuses),
             exitCode: exitCode,
             duration: watch.elapsed,
           );
         }
       } on TimeoutException {
+        record(SliceCheckStatus.timedOut);
         watch.stop();
         return SliceCheckResult(
           status: SliceCheckStatus.timedOut,
@@ -259,6 +413,7 @@ class SliceCheckRunner {
           command: labels.join(' · '),
           output: output.toString().trim(),
           checkedFiles: files,
+          fileStatuses: Map.unmodifiable(statuses),
           duration: watch.elapsed,
         );
       } on ProcessException catch (error) {
@@ -269,6 +424,7 @@ class SliceCheckRunner {
           command: labels.join(' · '),
           output: output.toString().trim(),
           checkedFiles: files,
+          fileStatuses: Map.unmodifiable(statuses),
           duration: watch.elapsed,
         );
       }
@@ -280,6 +436,7 @@ class SliceCheckRunner {
       command: labels.join(' · '),
       output: output.toString().trim(),
       checkedFiles: files,
+      fileStatuses: Map.unmodifiable(statuses),
       exitCode: 0,
       duration: watch.elapsed,
     );
@@ -292,8 +449,8 @@ class SliceCheckRunner {
     if (cancellation == null) return process.exitCode.then((value) => value);
     return Future.any<int?>([
       process.exitCode.then<int?>((value) => value),
-      cancellation.whenCancelled.then<int?>((_) {
-        process.kill();
+      cancellation.whenCancelled.then<int?>((_) async {
+        await killCheckProcessTree(process);
         return null;
       }),
     ]);
@@ -312,6 +469,39 @@ class SliceCheckRunner {
       current = parent;
     }
     return null;
+  }
+
+  Set<String>? _javascriptDependencies(String packageRoot) {
+    try {
+      final value = jsonDecode(
+          File(p.join(packageRoot, 'package.json')).readAsStringSync());
+      if (value is! Map<String, dynamic>) return null;
+      return [value['dependencies'], value['devDependencies']]
+          .whereType<Map<String, dynamic>>()
+          .expand((dependencies) => dependencies.keys.whereType<String>())
+          .toSet();
+    } on FormatException {
+      return null;
+    } on FileSystemException {
+      return null;
+    }
+  }
+
+  bool _declaresBunTest(String packageRoot) {
+    try {
+      final value = jsonDecode(
+          File(p.join(packageRoot, 'package.json')).readAsStringSync());
+      if (value is! Map<String, dynamic>) return false;
+      final scripts = value['scripts'];
+      if (scripts is! Map<String, dynamic>) return false;
+      final test = scripts['test'];
+      return test is String &&
+          RegExp(r'(^|[;&|])\s*bun\s+test\b').hasMatch(test);
+    } on FormatException {
+      return false;
+    } on FileSystemException {
+      return false;
+    }
   }
 
   SliceCheckResult _unavailable(String summary) => SliceCheckResult(

@@ -234,11 +234,8 @@ class _WindowsCommandBarState extends State<WindowsCommandBar>
                                 valueColor:
                                     AlwaysStoppedAnimation<Color>(Colors.black),
                               ),
-                            )
-                          else
-                            const Icon(Icons.auto_awesome_rounded,
-                                size: 14, color: Colors.black),
-                          const SizedBox(width: 6),
+                            ),
+                          if (widget.isRefining) const SizedBox(width: 6),
                           Text(
                             widget.isRefining
                                 ? 'AI Refining...'
@@ -399,8 +396,6 @@ class _ActiveModelPill extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            const Icon(Icons.auto_awesome, size: 12, color: Color(0xFF60CDFF)),
-            const SizedBox(width: 6),
             ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 85),
               child: Text(

@@ -53,8 +53,20 @@ class _Git implements IGitRepository {
       throw UnimplementedError();
 
   @override
+  Future<Map<String, dynamic>> previewRebase(List<String> orderedCommitIds,
+          {String? baseBranch}) async =>
+      {
+        'ok': true,
+        'confirmation_token': 'test-token',
+        'confirmation_expires_at':
+            DateTime.now().add(const Duration(minutes: 1)).toIso8601String(),
+      };
+
+  @override
   Future<StackDependencyGraph> rebaseAndReorderStack(
-          List<String> orderedCommitIds) async =>
+          List<String> orderedCommitIds,
+          {required String confirmationToken,
+          String? baseBranch}) async =>
       graph;
 
   @override
@@ -70,7 +82,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   _Workspace(super.initial);
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -82,7 +96,7 @@ class _Workspace extends StateNotifier<WorkspaceState>
   void selectCommit(String? id) => state = state.copyWith(selectedCommitId: id);
 
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {}
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {}
 
   @override
   Future<AtomicCommitUnit?> commitSelectedHunks(

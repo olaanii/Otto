@@ -1,7 +1,6 @@
 package git
 
 import (
-	"bufio"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -88,9 +87,62 @@ type DiffReport struct {
 }
 
 var (
-	diffGitHeaderRegex = regexp.MustCompile(`^diff --git a/(.*) b/(.*)$`)
-	hunkHeaderRegex    = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?(.*))?$`)
+	hunkHeaderRegex = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(?: ?(.*))?$`)
 )
+
+// Git quotes each side independently and represents non-ASCII bytes in octal.
+func decodeDiffPath(path string) string {
+	if strings.HasPrefix(path, "\"") {
+		if decoded, err := strconv.Unquote(path); err == nil {
+			return decoded
+		}
+	}
+	return path
+}
+
+// DiffDestination reads metadata before the first hunk. Spaces in a Git
+// header may be unquoted even when the destination contains " b/".
+func DiffDestination(line string) string {
+	if path, ok := strings.CutPrefix(line, "rename to "); ok {
+		return decodeDiffPath(path)
+	}
+	if path, ok := strings.CutPrefix(line, "+++ "); ok {
+		path = decodeDiffPath(strings.TrimSuffix(path, "\t"))
+		if strings.HasPrefix(path, "b/") {
+			return path[2:]
+		}
+	}
+	return ""
+}
+
+// DiffHeaderPaths returns both decoded paths for a standard Git file header.
+func DiffHeaderPaths(line string) (string, string) {
+	header := strings.TrimPrefix(line, "diff --git ")
+	var left, right string
+	if strings.HasPrefix(header, "\"") {
+		quoted, err := strconv.QuotedPrefix(header)
+		if err != nil || !strings.HasPrefix(header[len(quoted):], " ") {
+			return "", ""
+		}
+		left, right = quoted, header[len(quoted)+1:]
+	} else if i := strings.Index(header, " \"b/"); i >= 0 {
+		left, right = header[:i], header[i+1:]
+	} else {
+		// A directory can itself contain " b/". Prefer identical paths.
+		middle := len(header) / 2
+		if len(header) >= 5 && header[middle] == ' ' && header[2:middle] == header[middle+3:] {
+			left, right = header[:middle], header[middle+1:]
+		} else if i := strings.LastIndex(header, " b/"); i >= 0 {
+			left, right = header[:i], header[i+1:]
+		}
+	}
+	oldPath, okOld := strings.CutPrefix(decodeDiffPath(left), "a/")
+	newPath, okNew := strings.CutPrefix(decodeDiffPath(right), "b/")
+	if !okOld || !okNew {
+		return "", ""
+	}
+	return oldPath, newPath
+}
 
 // ParseDiff parses standard unified git diff text into structured DiffReport.
 func ParseDiff(diffText string) *DiffReport {
@@ -101,11 +153,6 @@ func ParseDiff(diffText string) *DiffReport {
 	if strings.TrimSpace(diffText) == "" {
 		return report
 	}
-
-	scanner := bufio.NewScanner(strings.NewReader(diffText))
-	// Buffer up to 1MB lines for huge diffs
-	buf := make([]byte, 1024*1024)
-	scanner.Buffer(buf, 10*1024*1024)
 
 	var currentFile *FileDiff
 	var currentHunk *Hunk
@@ -133,20 +180,17 @@ func ParseDiff(diffText string) *DiffReport {
 		}
 	}
 
-	for scanner.Scan() {
-		line := scanner.Text()
+	// A scanner token limit would hide files after a long generated line.
+	for rest := diffText; rest != ""; {
+		var line string
+		line, rest, _ = strings.Cut(rest, "\n")
+		line = strings.TrimSuffix(line, "\r")
 
 		// New file diff header
 		if strings.HasPrefix(line, "diff --git ") {
 			finalizeFile()
 
-			matches := diffGitHeaderRegex.FindStringSubmatch(line)
-			oldPath := ""
-			newPath := ""
-			if len(matches) == 3 {
-				oldPath = matches[1]
-				newPath = matches[2]
-			}
+			oldPath, newPath := DiffHeaderPaths(line)
 
 			currentFile = &FileDiff{
 				OldPath: oldPath,
@@ -161,44 +205,44 @@ func ParseDiff(diffText string) *DiffReport {
 			continue
 		}
 
-		// File metadata
-		if strings.HasPrefix(line, "new file mode ") {
-			currentFile.Status = FileStatusAdded
-			continue
-		} else if strings.HasPrefix(line, "deleted file mode ") {
-			currentFile.Status = FileStatusDeleted
-			continue
-		} else if strings.HasPrefix(line, "similarity index ") {
-			currentFile.Status = FileStatusRenamed
-			continue
-		} else if strings.HasPrefix(line, "rename from ") {
-			currentFile.OldPath = strings.TrimPrefix(line, "rename from ")
-			currentFile.Status = FileStatusRenamed
-			continue
-		} else if strings.HasPrefix(line, "rename to ") {
-			currentFile.NewPath = strings.TrimPrefix(line, "rename to ")
-			currentFile.Status = FileStatusRenamed
-			continue
-		} else if strings.HasPrefix(line, "Binary files ") || strings.Contains(line, "GIT binary patch") {
-			currentFile.IsBinary = true
-			currentFile.Status = FileStatusBinary
-			continue
-		} else if strings.HasPrefix(line, "--- ") {
-			p := strings.TrimPrefix(line, "--- ")
-			p = strings.TrimPrefix(p, "a/")
-			if p != "/dev/null" && currentFile.OldPath == "" {
-				currentFile.OldPath = p
+		// Once a hunk starts, +++ and --- can be source text.
+		if currentHunk == nil {
+			if strings.HasPrefix(line, "new file mode ") {
+				currentFile.Status = FileStatusAdded
+				continue
+			} else if strings.HasPrefix(line, "deleted file mode ") {
+				currentFile.Status = FileStatusDeleted
+				continue
+			} else if strings.HasPrefix(line, "similarity index ") {
+				currentFile.Status = FileStatusRenamed
+				continue
+			} else if strings.HasPrefix(line, "rename from ") {
+				currentFile.OldPath = decodeDiffPath(strings.TrimPrefix(line, "rename from "))
+				currentFile.Status = FileStatusRenamed
+				continue
+			} else if strings.HasPrefix(line, "rename to ") {
+				currentFile.NewPath = DiffDestination(line)
+				currentFile.Status = FileStatusRenamed
+				continue
+			} else if strings.HasPrefix(line, "Binary files ") || strings.Contains(line, "GIT binary patch") {
+				currentFile.IsBinary = true
+				currentFile.Status = FileStatusBinary
+				continue
+			} else if strings.HasPrefix(line, "--- ") {
+				p := decodeDiffPath(strings.TrimSuffix(strings.TrimPrefix(line, "--- "), "\t"))
+				p = strings.TrimPrefix(p, "a/")
+				if p != "/dev/null" && currentFile.OldPath == "" {
+					currentFile.OldPath = p
+				}
+				continue
+			} else if strings.HasPrefix(line, "+++ ") {
+				if p := DiffDestination(line); p != "" {
+					currentFile.NewPath = p
+				}
+				continue
 			}
-			continue
-		} else if strings.HasPrefix(line, "+++ ") {
-			p := strings.TrimPrefix(line, "+++ ")
-			p = strings.TrimPrefix(p, "b/")
-			if p != "/dev/null" && currentFile.NewPath == "" {
-				currentFile.NewPath = p
-			}
-			continue
-		}
 
+		}
 		// Hunk header @@ -X,Y +A,B @@
 		if strings.HasPrefix(line, "@@ ") {
 			finalizeHunk()
@@ -268,10 +312,6 @@ func ParseDiff(diffText string) *DiffReport {
 				newLinePtr++
 			}
 		}
-	}
-
-	if err := scanner.Err(); err != nil {
-		report.Summary = "diff scan error: " + err.Error()
 	}
 
 	finalizeFile()

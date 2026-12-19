@@ -88,7 +88,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
         const SingleActivator(LogicalKeyboardKey.keyS, meta: true): () {
           setState(() => _isSidebarVisible = !_isSidebarVisible);
         },
-        const SingleActivator(LogicalKeyboardKey.comma, meta: true): _openSettings,
+        const SingleActivator(LogicalKeyboardKey.comma, meta: true):
+            _openSettings,
         const SingleActivator(LogicalKeyboardKey.keyK, meta: true): () {
           ref.read(hotkeyHudProvider.notifier).toggleHud();
         },
@@ -106,7 +107,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                   // 1. Unified AppKit Window Toolbar
                   MacOSUnifiedToolbar(
                     currentView: _currentView,
-                    onViewChanged: (view) => setState(() => _currentView = view),
+                    onViewChanged: (view) =>
+                        setState(() => _currentView = view),
                     isSidebarVisible: _isSidebarVisible,
                     onToggleSidebar: () {
                       setState(() => _isSidebarVisible = !_isSidebarVisible);
@@ -129,7 +131,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                             child: _isSidebarVisible
                                 ? MacOSTranslucentSidebar(
                                     width: 280.0,
-                                    onOpenCommitSplit: () => _openCommitSplit(stagedHunks),
+                                    onOpenCommitSplit: () =>
+                                        _openCommitSplit(stagedHunks),
                                     onOpenRebasePlayground: () {
                                       setState(() => _currentView =
                                           MacOSWorkspaceView.rebasePlayground);
@@ -189,7 +192,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                     type: MaterialType.transparency,
                     child: MacOSVisualEffectBox(
                       blur: 32.0,
-                      backgroundColor: MacOSTheme.cardBackground(isDark).withOpacity(0.92),
+                      backgroundColor:
+                          MacOSTheme.cardBackground(isDark).withOpacity(0.92),
                       borderRadius: BorderRadius.circular(12),
                       shadows: MacOSTheme.sheetShadow,
                       child: const FloatingHudCard(),
@@ -286,11 +290,16 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                 child: MouseRegion(
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
-                    onTap: stagedHunks.isEmpty ? null : () => _openCommitSplit(stagedHunks),
+                    onTap: stagedHunks.isEmpty
+                        ? null
+                        : () => _openCommitSplit(stagedHunks),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7.5),
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 7.5),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0x33FFFFFF) : const Color(0x14000000),
+                        color: isDark
+                            ? const Color(0x33FFFFFF)
+                            : const Color(0x14000000),
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(
                           color: MacOSTheme.subtleBorder(isDark),
@@ -307,7 +316,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                           const SizedBox(width: 5),
                           Text(
                             'Inspect Slice',
-                            style: MacOSTheme.subheadline(isDark: isDark).copyWith(
+                            style:
+                                MacOSTheme.subheadline(isDark: isDark).copyWith(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
                             ),
@@ -384,13 +394,22 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                 const SizedBox(width: 8),
               ],
               FilledButton.icon(
-                onPressed: (rebaseState.isDirty && rebaseState.isValid && !rebaseState.isRebasing)
+                onPressed: (rebaseState.isDirty &&
+                        rebaseState.isValid &&
+                        !rebaseState.isRebasing)
                     ? () async {
+                        if (rebaseState.confirmationToken == null) {
+                          await rebaseNotifier.prepareTodoPlan();
+                        }
+                        if (!context.mounted ||
+                            rebaseNotifier.state.confirmationToken == null)
+                          return;
                         final success = await rebaseNotifier.executeRebase();
                         if (context.mounted && success) {
                           ScaffoldMessenger.of(context).showSnackBar(
                             SnackBar(
-                              content: const Text('Stack successfully reordered and rebased!'),
+                              content: const Text(
+                                  'Stack successfully reordered and rebased!'),
                               backgroundColor: MacOSTheme.systemGreen(isDark),
                             ),
                           );
@@ -401,13 +420,16 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                     ? const SizedBox(
                         width: 12,
                         height: 12,
-                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                        child: CircularProgressIndicator(
+                            strokeWidth: 2, color: Colors.white),
                       )
                     : const Icon(Icons.check, size: 14),
-                label: const Text('Apply Rebase', style: TextStyle(fontSize: 12)),
+                label:
+                    const Text('Apply Rebase', style: TextStyle(fontSize: 12)),
                 style: FilledButton.styleFrom(
                   backgroundColor: MacOSTheme.systemBlue(isDark),
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
                   visualDensity: VisualDensity.compact,
                 ),
               ),
@@ -422,7 +444,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
             color: MacOSTheme.systemRed(isDark).withOpacity(0.14),
             child: Row(
               children: [
-                Icon(Icons.warning_rounded, size: 15, color: MacOSTheme.systemRed(isDark)),
+                Icon(Icons.warning_rounded,
+                    size: 15, color: MacOSTheme.systemRed(isDark)),
                 const SizedBox(width: 8),
                 Expanded(
                   child: Text(
@@ -456,7 +479,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                   itemBuilder: (context, index) {
                     final commitId = rebaseState.orderedCommitIds[index];
                     final commit = commitMap[commitId];
-                    if (commit == null) return SizedBox.shrink(key: ValueKey(commitId));
+                    if (commit == null)
+                      return SizedBox.shrink(key: ValueKey(commitId));
 
                     return Container(
                       key: ValueKey(commit.id),
@@ -468,7 +492,9 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
                             width: 26,
                             height: 26,
                             decoration: BoxDecoration(
-                              color: isDark ? const Color(0x33FFFFFF) : const Color(0x14000000),
+                              color: isDark
+                                  ? const Color(0x33FFFFFF)
+                                  : const Color(0x14000000),
                               shape: BoxShape.circle,
                               border: Border.all(
                                 color: MacOSTheme.subtleBorder(isDark),
@@ -543,7 +569,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
             selectedCommitId: workspace.selectedCommitId,
             onCommitSelected: (c) => notifier.selectCommit(c.id),
             onOpenRebaseCanvas: () {
-              setState(() => _currentView = MacOSWorkspaceView.rebasePlayground);
+              setState(
+                  () => _currentView = MacOSWorkspaceView.rebasePlayground);
             },
           ),
         ),
@@ -587,7 +614,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
           // Inspector Header
           Row(
             children: [
-              Icon(Icons.info_outline_rounded, size: 15, color: MacOSTheme.systemBlue(isDark)),
+              Icon(Icons.info_outline_rounded,
+                  size: 15, color: MacOSTheme.systemBlue(isDark)),
               const SizedBox(width: 6),
               Text(
                 'COMMIT INSPECTOR',
@@ -645,7 +673,8 @@ class _MacOSShellScreenState extends ConsumerState<MacOSShellScreen> {
           // Guardrail LOC Statistics
           _buildInspectorProperty(
             title: 'Changed Lines (LOC)',
-            value: '+${commit.additions} / -${commit.deletions} (${commit.totalLoc} total)',
+            value:
+                '+${commit.additions} / -${commit.deletions} (${commit.totalLoc} total)',
             isDark: isDark,
           ),
           _buildInspectorProperty(

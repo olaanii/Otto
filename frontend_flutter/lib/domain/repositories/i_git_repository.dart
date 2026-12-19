@@ -37,8 +37,16 @@ abstract class IGitRepository {
   });
 
   /// Reorders and rebases the stack according to the dependency graph.
+  Future<Map<String, dynamic>> previewRebase(
+    List<String> orderedCommitIds, {
+    String? baseBranch,
+  });
+
   Future<StackDependencyGraph> rebaseAndReorderStack(
-      List<String> orderedCommitIds);
+    List<String> orderedCommitIds, {
+    required String confirmationToken,
+    String? baseBranch,
+  });
 
   /// Pushes the atomic stack to upstream GitHub and opens or updates PR chain.
   Future<void> pushAtomicStack({

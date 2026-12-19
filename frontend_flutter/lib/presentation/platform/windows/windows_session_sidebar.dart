@@ -1,5 +1,5 @@
-import 'desktop_controls.dart' as desk;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import '../../../core/storage/local_prompt_session_history.dart';
 import 'windows_fluent_theme.dart';
@@ -46,7 +46,6 @@ class WindowsSessionSidebar extends StatefulWidget {
   final ValueChanged<LauncherSessionItem>? onSelectSession;
   final Future<void> Function()? onSearch;
   final VoidCallback onNewSession;
-  final VoidCallback onOpenRules;
   final VoidCallback onOpenSettings;
   final ValueChanged<String>? onMoreAction;
   final VoidCallback? onAccountTap;
@@ -62,7 +61,6 @@ class WindowsSessionSidebar extends StatefulWidget {
     this.onSelectSession,
     this.onSearch,
     required this.onNewSession,
-    required this.onOpenRules,
     required this.onOpenSettings,
     this.onMoreAction,
     this.onAccountTap,
@@ -76,7 +74,7 @@ Future<LauncherSessionItem?> showSessionSearch(BuildContext context,
     List<LauncherSessionItem> sessions, String? path, String? branch) {
   return showDialog<LauncherSessionItem>(
     context: context,
-    barrierColor: Colors.black.withOpacity(0.59),
+    barrierColor: Colors.black.withValues(alpha: 0.59),
     builder: (_) => WindowsSessionSearch(
       sessions: sessions,
       currentRepositoryPath: path,
@@ -87,6 +85,10 @@ Future<LauncherSessionItem?> showSessionSearch(BuildContext context,
 
 class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
   bool _searching = false;
+  bool? _historyExpandedOverride;
+
+  bool _historyExpandedForHeight(double height) =>
+      _historyExpandedOverride ?? height >= 660;
 
   Future<void> _openSearch() async {
     if (_searching) return;
@@ -110,120 +112,147 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
     final initial =
         widget.userName.isNotEmpty ? widget.userName[0].toUpperCase() : 'O';
     final filtered = widget.sessions;
-    final groups = filtered.map((s) => s.group).toSet().toList();
+    final groups = <String>[];
+    for (final session in filtered) {
+      if (!groups.contains(session.group)) groups.add(session.group);
+    }
 
     return Container(
-      width: 285,
+      width: 272,
       decoration: const BoxDecoration(
         color: OttoColors.windowBg,
         border: Border(right: BorderSide(color: OttoColors.border, width: 1)),
       ),
       child: LayoutBuilder(builder: (context, constraints) {
-        final shortcutsHeight =
-            (constraints.maxHeight - 360).clamp(68.0, 288.0).toDouble();
+        final compactHeight = constraints.maxHeight < 620;
+        final historyExpanded =
+            _historyExpandedForHeight(constraints.maxHeight);
+        final footerHeight = compactHeight ? 50.0 : 54.0;
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            const SizedBox(height: 15),
-            _NavItemButton(
-              svgAsset: 'assets/icons/icon_plus.svg',
-              label: 'New',
-              active: widget.activeNav == 'new',
-              boldWhenActive: true,
-              onTap: widget.onNewSession,
-            ),
-            const SizedBox(height: 10),
-            _NavItemButton(
-              svgAsset: 'assets/icons/icon_search.svg',
-              label: 'Search',
-              active: _searching,
-              onTap: _openSearch,
-            ),
-            const SizedBox(height: 2),
-            _NavItemButton(
-              svgAsset: 'assets/icons/icon_layers_nav.svg',
-              label: 'Slicing rules',
-              active: widget.activeNav == 'rules',
-              onTap: widget.onOpenRules,
-            ),
-            const SizedBox(height: 2),
-            _moreNavMenu(),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(15, 18, 15, 10),
-              child: Text(
-                'Sessions',
-                style: OttoTypography.inter(
-                  size: 12,
-                  weight: FontWeight.w500,
-                  color: OttoColors.textMuted,
-                ),
-              ),
-            ),
             Expanded(
-              child: filtered.isEmpty
-                  ? Padding(
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 15, vertical: 8),
-                      child: Text(
-                        'No previous sessions yet',
-                        style: OttoTypography.inter(
-                            size: 11, color: OttoColors.textMuted),
+              child: ListView(
+                padding: EdgeInsets.zero,
+                children: [
+                  // Keep product identity in the window bar. Core workspace
+                  // destinations stay together at the top of the sidebar.
+                  SizedBox(height: compactHeight ? 7 : 11),
+                  _NavItemButton(
+                    svgAsset: 'assets/icons/icon_plus.svg',
+                    label: 'New',
+                    active: widget.activeNav == 'new',
+                    boldWhenActive: true,
+                    onTap: widget.onNewSession,
+                  ),
+                  SizedBox(height: compactHeight ? 0 : 4),
+                  _NavItemButton(
+                    svgAsset: 'assets/icons/icon_search.svg',
+                    label: 'Search',
+                    active: _searching,
+                    onTap: _openSearch,
+                  ),
+                  const SizedBox(height: 5),
+                  for (final entry in const {
+                    'diffs': 'Working changes',
+                    'stacks': 'Commit stack',
+                    'checks': 'Checks',
+                    'publish': 'Review & publish',
+                    'sync': 'Sync & recovery',
+                    'agents': 'Connected editors',
+                  }.entries)
+                    _workspaceShortcut(entry.key, entry.value),
+                  if (widget.onMoreAction != null) _moreNavMenu(),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 8, 14, 3),
+                    child: Container(height: 1, color: OttoColors.border),
+                  ),
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(
+                        10, compactHeight ? 3 : 6, 10, compactHeight ? 2 : 4),
+                    child: _SidebarAction(
+                      label: 'Session history, ${filtered.length} sessions',
+                      selected: historyExpanded,
+                      onTap: () => setState(
+                          () => _historyExpandedOverride = !historyExpanded),
+                      child: SizedBox(
+                        height: 30,
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
+                          child: Row(children: [
+                            SvgPicture.asset('assets/icons/icon_term.svg',
+                                width: 14,
+                                height: 14,
+                                colorFilter: const ColorFilter.mode(
+                                    OttoColors.textMuted, BlendMode.srcIn)),
+                            const SizedBox(width: 8),
+                            Expanded(
+                                child: Text('Recent sessions',
+                                    style: OttoTypography.inter(
+                                        size: 11,
+                                        weight: FontWeight.w600,
+                                        color: OttoColors.textMuted))),
+                            Text('${filtered.length}',
+                                style: OttoTypography.inter(
+                                    size: 10,
+                                    weight: FontWeight.w500,
+                                    color: OttoColors.textMuted)),
+                            const SizedBox(width: 5),
+                            SvgPicture.asset(
+                                historyExpanded
+                                    ? 'assets/icons/icon_back.svg'
+                                    : 'assets/icons/icon_fwd.svg',
+                                width: 12,
+                                height: 12,
+                                colorFilter: const ColorFilter.mode(
+                                    OttoColors.textMuted, BlendMode.srcIn)),
+                          ]),
+                        ),
                       ),
-                    )
-                  : ListView(
-                      padding: EdgeInsets.zero,
-                      children: [
-                        for (var gi = 0; gi < groups.length; gi++) ...[
-                          Padding(
-                            padding: EdgeInsets.fromLTRB(
-                              15,
-                              gi == 0 ? 0 : 12,
-                              15,
-                              6,
-                            ),
-                            child: Text(
-                              groups[gi],
-                              style: OttoTypography.inter(
-                                size: 11,
-                                weight: FontWeight.w400,
-                                color: OttoColors.textMuted,
-                              ),
+                    ),
+                  ),
+                  if (historyExpanded)
+                    if (filtered.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 15, vertical: 8),
+                        child: Text(
+                          'No previous sessions yet',
+                          style: OttoTypography.inter(
+                              size: 11, color: OttoColors.textMuted),
+                        ),
+                      )
+                    else
+                      for (var gi = 0; gi < groups.length; gi++) ...[
+                        Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            15,
+                            gi == 0 ? 0 : (compactHeight ? 6 : 12),
+                            15,
+                            compactHeight ? 3 : 6,
+                          ),
+                          child: Text(
+                            groups[gi],
+                            style: OttoTypography.inter(
+                              size: 11,
+                              weight: FontWeight.w400,
+                              color: OttoColors.textMuted,
                             ),
                           ),
-                          for (final s
-                              in filtered.where((i) => i.group == groups[gi]))
-                            _SessionTile(
-                              session: s,
-                              selected: widget.selectedSessionId == s.id,
-                              onTap: () => widget.onSelectSession?.call(s),
-                            ),
-                        ],
+                        ),
+                        for (final s
+                            in filtered.where((i) => i.group == groups[gi]))
+                          _SessionTile(
+                            session: s,
+                            selected: widget.selectedSessionId == s.id,
+                            onTap: () => widget.onSelectSession?.call(s),
+                          ),
                       ],
-                    ),
-            ),
-            if (widget.onMoreAction != null)
-              SizedBox(
-                height: shortcutsHeight,
-                child: ListView(
-                  primary: false,
-                  padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
-                  children: [
-                    for (final entry in const {
-                      'diffs': 'Working changes',
-                      'stacks': 'Commit stack',
-                      'checks': 'Checks',
-                      'publish': 'Review & publish',
-                      'sync': 'Sync & recovery',
-                      'sessions': 'Agent sessions',
-                      'agents': 'Connected editors',
-                      'settings': 'Settings',
-                    }.entries)
-                      _workspaceShortcut(entry.key, entry.value),
-                  ],
-                ),
+                ],
               ),
+            ),
             Container(
-              height: 49,
+              height: footerHeight,
               padding: const EdgeInsets.symmetric(horizontal: 13),
               decoration: const BoxDecoration(
                 border:
@@ -250,44 +279,73 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
                   ),
                   const SizedBox(width: 8),
                   Expanded(
-                    child: InkWell(
-                      onTap: widget.onAccountTap,
-                      borderRadius: BorderRadius.circular(4),
-                      child: Row(
-                        children: [
-                          Flexible(
-                            child: Text.rich(
-                              TextSpan(
-                                children: [
+                    child: Semantics(
+                      button: widget.onAccountTap != null,
+                      label: '${widget.userName}, Local daemon, account menu',
+                      child: _SidebarAction(
+                        onTap: widget.onAccountTap,
+                        label: '${widget.userName}, Local daemon account menu',
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                              vertical: 5, horizontal: 4),
+                          child: Row(
+                            children: [
+                              Flexible(
+                                child: Text.rich(
                                   TextSpan(
-                                    text: widget.userName,
-                                    style: OttoTypography.inter(
-                                      size: 13,
-                                      weight: FontWeight.w500,
-                                      color: OttoColors.textPrimary,
-                                    ),
+                                    children: [
+                                      TextSpan(
+                                        text: widget.userName,
+                                        style: OttoTypography.inter(
+                                          size: 13,
+                                          weight: FontWeight.w500,
+                                          color: OttoColors.textPrimary,
+                                        ),
+                                      ),
+                                      TextSpan(
+                                        text: ' · Local daemon',
+                                        style: OttoTypography.inter(
+                                          size: 12,
+                                          weight: FontWeight.w400,
+                                          color: OttoColors.textMuted,
+                                        ),
+                                      ),
+                                    ],
                                   ),
-                                  TextSpan(
-                                    text: ' · Local daemon',
-                                    style: OttoTypography.inter(
-                                      size: 12,
-                                      weight: FontWeight.w400,
-                                      color: OttoColors.textMuted,
-                                    ),
-                                  ),
-                                ],
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
                               ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
+                              const SizedBox(width: 4),
+                              SvgPicture.asset(
+                                'assets/icons/icon_chevd.svg',
+                                width: 14,
+                                height: 14,
+                              ),
+                            ],
                           ),
-                          const SizedBox(width: 4),
-                          SvgPicture.asset(
-                            'assets/icons/icon_chevd.svg',
-                            width: 14,
-                            height: 14,
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  Tooltip(
+                    message: 'Settings',
+                    child: _SidebarAction(
+                      label: 'Settings',
+                      onTap: widget.onOpenSettings,
+                      child: SizedBox(
+                        width: 30,
+                        height: 30,
+                        child: Center(
+                          child: SvgPicture.asset(
+                            'assets/icons/icon_gear.svg',
+                            width: 15,
+                            height: 15,
+                            colorFilter: const ColorFilter.mode(
+                                OttoColors.textMuted, BlendMode.srcIn),
                           ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -305,51 +363,70 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
     return Semantics(
       selected: selected,
       button: true,
-      child: Material(
-        color: selected ? const Color(0xff303d43) : Colors.transparent,
-        borderRadius: BorderRadius.circular(6),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(6),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 7),
+        child: _SidebarAction(
           onTap: () => widget.onMoreAction?.call(route),
+          selected: selected,
+          label: label,
           child: Container(
-            height: 34,
+            height: 32,
             padding: const EdgeInsets.symmetric(horizontal: 12),
             alignment: Alignment.centerLeft,
-            child: Text(label,
-                style: OttoTypography.inter(
-                  size: 13,
-                  weight: selected ? FontWeight.w600 : FontWeight.w400,
-                  color:
+            decoration: BoxDecoration(
+              color: selected ? const Color(0xff26343a) : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+              border: selected
+                  ? const Border(
+                      left: BorderSide(color: OttoColors.accentCyan, width: 2))
+                  : null,
+            ),
+            child: Row(children: [
+              SvgPicture.asset(_workspaceIcon(route),
+                  width: 16,
+                  height: 16,
+                  colorFilter: ColorFilter.mode(
                       selected ? OttoColors.accentCyan : OttoColors.textMuted,
-                )),
+                      BlendMode.srcIn)),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: OttoTypography.inter(
+                    size: 12,
+                    weight: selected ? FontWeight.w600 : FontWeight.w400,
+                    color: selected
+                        ? OttoColors.textPrimary
+                        : OttoColors.textSecondary,
+                  ),
+                ),
+              ),
+            ]),
           ),
         ),
       ),
     );
   }
 
+  String _workspaceIcon(String route) => switch (route) {
+        'diffs' => 'assets/icons/icon_inspect_diff.svg',
+        'stacks' => 'assets/icons/icon_layers_nav.svg',
+        'checks' => 'assets/icons/icon_check.svg',
+        'publish' => 'assets/icons/icon_fwd.svg',
+        'sync' => 'assets/icons/icon_back.svg',
+        'sessions' => 'assets/icons/icon_term.svg',
+        'agents' => 'assets/icons/icon_laptop.svg',
+        'settings' => 'assets/icons/icon_gear.svg',
+        _ => 'assets/icons/icon_info.svg',
+      };
+
   Widget _moreNavMenu() => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7),
-        child: desk.ChoiceMenu(
-          width: 225,
+        child: _SidebarMoreMenu(
+          active: widget.activeNav == 'more',
           onSelected: widget.onMoreAction,
-          entries: const [
-            (
-              id: 'rebase',
-              label: 'Rebase Playground',
-              icon: Icons.reorder_rounded
-            ),
-            (
-              id: 'switch-branch',
-              label: 'Switch branch…',
-              icon: Icons.swap_horiz_rounded
-            ),
-            (
-              id: 'open',
-              label: 'Open Repository...',
-              icon: Icons.folder_open_outlined
-            ),
-          ],
           child: Semantics(
             button: true,
             label: 'More workspace views',
@@ -384,6 +461,172 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
       );
 }
 
+class _SidebarMoreMenu extends StatefulWidget {
+  const _SidebarMoreMenu(
+      {required this.child, required this.active, required this.onSelected});
+  final Widget child;
+  final bool active;
+  final ValueChanged<String>? onSelected;
+
+  @override
+  State<_SidebarMoreMenu> createState() => _SidebarMoreMenuState();
+}
+
+class _SidebarMoreMenuState extends State<_SidebarMoreMenu> {
+  final _anchor = GlobalKey();
+  bool _open = false;
+  bool _focused = false;
+
+  Future<void> _toggle() async {
+    if (_open || widget.onSelected == null) return;
+    final box = _anchor.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null) return;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    const panelWidth = 212.0;
+    const panelHeight = 170.0;
+    setState(() => _open = true);
+    final route = await showGeneralDialog<String>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Dismiss more workspace views',
+      barrierColor: Colors.transparent,
+      transitionDuration: const Duration(milliseconds: 90),
+      transitionBuilder: (context, animation, _, child) => FadeTransition(
+        opacity: animation,
+        child: ScaleTransition(
+          alignment: Alignment.topLeft,
+          scale: Tween<double>(begin: .97, end: 1).animate(
+              CurvedAnimation(parent: animation, curve: Curves.easeOutCubic)),
+          child: child,
+        ),
+      ),
+      pageBuilder: (context, _, __) {
+        final size = MediaQuery.sizeOf(context);
+        final opensToRight = size.width - rect.right >= panelWidth + 18;
+        final left = opensToRight
+            ? rect.right + 8
+            : rect.left.clamp(10.0, size.width - panelWidth - 10);
+        final top = opensToRight
+            ? (rect.top - 4).clamp(8.0, size.height - panelHeight - 8)
+            : (rect.bottom + 5).clamp(8.0, size.height - panelHeight - 8);
+        return Stack(children: [
+          Positioned(
+            left: left,
+            top: top,
+            width: panelWidth,
+            child: _SidebarMenuPanel(
+              entries: const [
+                ('sessions', 'Agent sessions', 'assets/icons/icon_term.svg'),
+                ('rebase', 'Rebase Playground', 'assets/icons/icon_layers.svg'),
+                ('', '', ''),
+                (
+                  'switch-branch',
+                  'Switch branch…',
+                  'assets/icons/launcher_branch_figma.svg'
+                ),
+                ('open', 'Open Repository…', 'assets/icons/icon_folder.svg'),
+              ],
+            ),
+          ),
+        ]);
+      },
+    );
+    if (mounted) setState(() => _open = false);
+    if (route != null) widget.onSelected?.call(route);
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        button: true,
+        expanded: _open,
+        label: 'More workspace views',
+        child: FocusableActionDetector(
+          onShowFocusHighlight: (value) => setState(() => _focused = value),
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+            SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+          },
+          actions: {
+            ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
+              _toggle();
+              return null;
+            }),
+          },
+          child: MouseRegion(
+            onEnter: (_) => setState(() {}),
+            child: GestureDetector(
+              key: _anchor,
+              behavior: HitTestBehavior.opaque,
+              onTap: _toggle,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(OttoRadii.navItem),
+                  color: _focused || _open
+                      ? OttoColors.mainBg
+                      : widget.active
+                          ? OttoColors.surface
+                          : Colors.transparent,
+                  border: _focused
+                      ? Border.all(color: OttoColors.accentCyan)
+                      : null,
+                ),
+                child: widget.child,
+              ),
+            ),
+          ),
+        ),
+      );
+}
+
+class _SidebarMenuPanel extends StatelessWidget {
+  const _SidebarMenuPanel({required this.entries});
+  final List<(String, String, String)> entries;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        padding: const EdgeInsets.all(5),
+        decoration: BoxDecoration(
+          color: const Color(0xff232427),
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: const Color(0xff414348)),
+          boxShadow: const [
+            BoxShadow(
+                color: Color(0x65000000), blurRadius: 24, offset: Offset(0, 8))
+          ],
+        ),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          for (final entry in entries)
+            if (entry.$1.isEmpty)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 4),
+                child: Divider(height: 1, color: OttoColors.border),
+              )
+            else
+              _SidebarAction(
+                label: entry.$2,
+                onTap: () => Navigator.pop(context, entry.$1),
+                child: SizedBox(
+                  height: 36,
+                  child: Row(children: [
+                    SvgPicture.asset(entry.$3,
+                        width: 16,
+                        height: 16,
+                        colorFilter: const ColorFilter.mode(
+                            OttoColors.textMuted, BlendMode.srcIn)),
+                    const SizedBox(width: 9),
+                    Expanded(
+                      child: Text(entry.$2,
+                          overflow: TextOverflow.ellipsis,
+                          style: OttoTypography.inter(
+                              size: 12, color: OttoColors.textPrimary)),
+                    ),
+                  ]),
+                ),
+              ),
+        ]),
+      );
+}
+
 class _NavItemButton extends StatefulWidget {
   final String svgAsset;
   final String label;
@@ -405,55 +648,137 @@ class _NavItemButton extends StatefulWidget {
 
 class _NavItemButtonState extends State<_NavItemButton> {
   bool _hovered = false;
+  bool _focused = false;
 
   @override
   Widget build(BuildContext context) {
-    final bg = widget.active
-        ? OttoColors.surface
-        : (_hovered ? OttoColors.mainBg : Colors.transparent);
     final fg =
         widget.active ? OttoColors.textPrimary : OttoColors.textSecondary;
 
     return Semantics(
       button: true,
       selected: widget.active,
+      label: widget.label,
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 7),
-        child: MouseRegion(
-          onEnter: (_) => setState(() => _hovered = true),
-          onExit: (_) => setState(() => _hovered = false),
-          child: InkWell(
-            onTap: widget.onTap,
-            borderRadius: BorderRadius.circular(OttoRadii.navItem),
-            child: Container(
-              height: 32,
-              padding: const EdgeInsets.symmetric(horizontal: 12),
-              decoration: BoxDecoration(
-                color: bg,
-                borderRadius: BorderRadius.circular(OttoRadii.navItem),
-              ),
-              child: Row(
-                children: [
-                  SvgPicture.asset(
-                    widget.svgAsset,
-                    width: 16,
-                    height: 16,
-                    colorFilter: ColorFilter.mode(fg, BlendMode.srcIn),
-                  ),
-                  const SizedBox(width: 12),
-                  Text(
-                    widget.label,
-                    style: OttoTypography.inter(
-                      size: 13,
-                      weight: widget.active && widget.boldWhenActive
-                          ? FontWeight.w500
-                          : FontWeight.w400,
-                      color: fg,
-                    ),
-                  ),
-                ],
+        child: FocusableActionDetector(
+          onShowFocusHighlight: (value) => setState(() => _focused = value),
+          actions: <Type, Action<Intent>>{
+            ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
+              widget.onTap();
+              return null;
+            }),
+          },
+          child: MouseRegion(
+            onEnter: (_) => setState(() => _hovered = true),
+            onExit: (_) => setState(() => _hovered = false),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: widget.onTap,
+              child: Container(
+                height: widget.boldWhenActive ? 36 : 34,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                decoration: BoxDecoration(
+                  color: widget.active
+                      ? const Color(0xff292d34)
+                      : (_hovered ? OttoColors.mainBg : Colors.transparent),
+                  borderRadius: BorderRadius.circular(OttoRadii.navItem),
+                  border: Border.all(
+                      color: _focused
+                          ? OttoColors.accentCyan
+                          : widget.active
+                              ? const Color(0xff424752)
+                              : Colors.transparent),
+                ),
+                child: Row(
+                  children: [
+                    SvgPicture.asset(widget.svgAsset,
+                        width: 16,
+                        height: 16,
+                        colorFilter: ColorFilter.mode(
+                            widget.active ? OttoColors.accentCyan : fg,
+                            BlendMode.srcIn)),
+                    const SizedBox(width: 12),
+                    Text(widget.label,
+                        style: OttoTypography.inter(
+                            size: 13,
+                            weight: widget.active && widget.boldWhenActive
+                                ? FontWeight.w500
+                                : FontWeight.w400,
+                            color: fg)),
+                  ],
+                ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A low chrome, keyboard reachable interaction surface for Otto navigation.
+class _SidebarAction extends StatefulWidget {
+  const _SidebarAction({
+    required this.child,
+    required this.label,
+    this.onTap,
+    this.selected = false,
+  });
+
+  final Widget child;
+  final String label;
+  final VoidCallback? onTap;
+  final bool selected;
+
+  @override
+  State<_SidebarAction> createState() => _SidebarActionState();
+}
+
+class _SidebarActionState extends State<_SidebarAction> {
+  bool _hovered = false;
+  bool _focused = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final enabled = widget.onTap != null;
+    return Semantics(
+      button: enabled,
+      enabled: enabled,
+      selected: widget.selected,
+      label: widget.label,
+      child: FocusableActionDetector(
+        enabled: enabled,
+        mouseCursor:
+            enabled ? SystemMouseCursors.click : SystemMouseCursors.basic,
+        onShowHoverHighlight: (value) => setState(() => _hovered = value),
+        onShowFocusHighlight: (value) => setState(() => _focused = value),
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.enter): ActivateIntent(),
+          SingleActivator(LogicalKeyboardKey.space): ActivateIntent(),
+        },
+        actions: {
+          ActivateIntent: CallbackAction<ActivateIntent>(onInvoke: (_) {
+            widget.onTap?.call();
+            return null;
+          }),
+        },
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 90),
+            decoration: BoxDecoration(
+              color: widget.selected
+                  ? const Color(0xff26343a)
+                  : (_hovered || _focused
+                      ? OttoColors.mainBg
+                      : Colors.transparent),
+              borderRadius: BorderRadius.circular(OttoRadii.navItem),
+              border:
+                  _focused ? Border.all(color: OttoColors.accentCyan) : null,
+            ),
+            child: widget.child,
           ),
         ),
       ),
@@ -477,83 +802,73 @@ class _SessionTile extends StatefulWidget {
 }
 
 class _SessionTileState extends State<_SessionTile> {
-  bool _hovered = false;
-
   @override
   Widget build(BuildContext context) {
     final s = widget.session;
-    final bg = widget.selected
-        ? OttoColors.surface
-        : (_hovered ? OttoColors.mainBg : Colors.transparent);
-
     return Padding(
       padding: const EdgeInsets.fromLTRB(7, 0, 7, 4),
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: InkWell(
-          onTap: widget.onTap,
-          borderRadius: BorderRadius.circular(OttoRadii.navItem),
-          child: Container(
-            height: 46,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(OttoRadii.navItem),
-            ),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        s.title,
-                        style: OttoTypography.inter(
-                          size: 13,
-                          weight: widget.selected
-                              ? FontWeight.w500
-                              : FontWeight.w400,
-                          color: widget.selected
-                              ? OttoColors.textPrimary
-                              : OttoColors.textSecondary,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+      child: _SidebarAction(
+        onTap: widget.onTap,
+        selected: widget.selected,
+        label: '${s.title}, ${s.subtitle}',
+        child: Container(
+          height: 46,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          decoration: BoxDecoration(
+            color: widget.selected ? OttoColors.surface : Colors.transparent,
+            borderRadius: BorderRadius.circular(OttoRadii.navItem),
+          ),
+          child: Row(
+            children: [
+              Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      s.title,
+                      style: OttoTypography.inter(
+                        size: 13,
+                        weight:
+                            widget.selected ? FontWeight.w500 : FontWeight.w400,
+                        color: widget.selected
+                            ? OttoColors.textPrimary
+                            : OttoColors.textSecondary,
                       ),
-                      const SizedBox(height: 2),
-                      Text(
-                        s.subtitle,
-                        style: OttoTypography.inter(
-                          size: 11,
-                          weight: FontWeight.w400,
-                          color: OttoColors.textMuted,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      s.subtitle,
+                      style: OttoTypography.inter(
+                        size: 11,
+                        weight: FontWeight.w400,
+                        color: OttoColors.textMuted,
                       ),
-                    ],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (s.isRunning)
+                SvgPicture.asset(
+                  'assets/icons/icon_spin.svg',
+                  width: 14,
+                  height: 14,
+                )
+              else if (s.timeLabel.isNotEmpty)
+                Text(
+                  s.timeLabel,
+                  style: OttoTypography.inter(
+                    size: 11,
+                    weight: FontWeight.w400,
+                    color: OttoColors.textMuted,
                   ),
                 ),
-                const SizedBox(width: 8),
-                if (s.isRunning)
-                  SvgPicture.asset(
-                    'assets/icons/icon_spin.svg',
-                    width: 14,
-                    height: 14,
-                  )
-                else if (s.timeLabel.isNotEmpty)
-                  Text(
-                    s.timeLabel,
-                    style: OttoTypography.inter(
-                      size: 11,
-                      weight: FontWeight.w400,
-                      color: OttoColors.textMuted,
-                    ),
-                  ),
-              ],
-            ),
+            ],
           ),
         ),
       ),

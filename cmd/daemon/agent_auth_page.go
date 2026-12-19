@@ -20,6 +20,14 @@ func renderAgentAuthPage(agentID, agentName, workspace, token string) string {
 	}
 	jsAgentID := strings.ReplaceAll(string(jsonAgentID), "</", `<\x2F`)
 	jsToken := strings.ReplaceAll(string(jsonToken), "</", `<\x2F`)
+	scope := `<div>&#10003; Continuous local Git working-tree monitoring</div>
+        <div>&#10003; Live grouping proposes slices; commits still require your approval</div>
+        <div>&#10003; Local daemon activity notifications</div>`
+	if agentID == "claude_code" {
+		scope = `<div>&#10003; Adds hooks to this workspace's .claude/settings.local.json</div>
+        <div>&#10003; Reports session status and edited file paths only</div>
+        <div>&#10003; Prompt text and source contents are not sent to Otto</div>`
+	}
 
 	return fmt.Sprintf(`<!DOCTYPE html>
 <html>
@@ -48,9 +56,7 @@ func renderAgentAuthPage(agentID, agentName, workspace, token string) string {
       <p>Otto is requesting authorization to connect with your active coding agent session.</p>
       <div class="scope">
         <div><strong>Workspace:</strong> %s</div>
-        <div>&#10003; Continuous git working-tree diff monitoring</div>
-        <div>&#10003; Autonomous commit slicing (&le; 80 LOC per unit)</div>
-        <div>&#10003; Real-time event notifications via daemon</div>
+        %s
       </div>
       <button id="btnAuth" class="btn" onclick="confirmAuth()">Authorize &amp; Confirm in Otto</button>
       <button class="btn-secondary" onclick="closeTab()">Cancel</button>
@@ -58,7 +64,7 @@ func renderAgentAuthPage(agentID, agentName, workspace, token string) string {
     <div id="success">
       <div class="check">&#10003;</div>
       <h2>Connection Confirmed!</h2>
-      <p>Otto is actively slicing atomic commits for your workspace.<br>Closing tab and returning to Otto (<span id="t">2</span>s)...</p>
+      <p>Otto can now coordinate local agent activity and working-tree changes. No commits are created automatically.<br>Closing tab and returning to Otto (<span id="t">2</span>s)...</p>
       <button class="btn" onclick="closeTab()">Return to Otto Desktop</button>
       <p style="font-size: 11px; color: #71717A; margin-top: 10px;">If tab remains open by browser policy, you may close it safely.</p>
     </div>
@@ -89,5 +95,5 @@ func renderAgentAuthPage(agentID, agentName, workspace, token string) string {
     }
   </script>
 </body>
-</html>`, safeName, safeName, safePath, jsAgentID, jsToken)
+</html>`, safeName, safeName, safePath, scope, jsAgentID, jsToken)
 }

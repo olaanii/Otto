@@ -141,6 +141,7 @@ func TestPushStackForceWithLeaseRequiresReviewedRemoteSHA(t *testing.T) {
 		t.Helper()
 		body, _ := json.Marshal(map[string]any{
 			"commit_ids":           []string{"lease-review"},
+			"expected_commits":     map[string]any{"lease-review": map[string]string{"branch": branch, "sha": localSHA}},
 			"force_with_lease":     true,
 			"expected_remote_shas": map[string]string{branch: expected},
 		})
@@ -230,6 +231,64 @@ func TestGitHubVerifyEndpoint(t *testing.T) {
 }
 
 func TestPushStackRealGitAndGitHubSync(t *testing.T) {
+	t.Run("stale reviewed branch cannot publish a different commit", func(t *testing.T) {
+		workDir, bareDir := initRepoWithBareOrigin(t)
+		branch := "otto/stale-review"
+		reviewed := createStackCommit(t, workDir, branch, "main", "reviewed.go", "package reviewed\n", "feat: reviewed")
+		runGitTestCmd(t, workDir, "checkout", "main")
+		server, router := setupTestServer(t)
+		server.mu.Lock()
+		server.antigravity.WorktreePath = workDir
+		server.state.StagedAtomicStack = []AtomicCommitUnit{{ID: "stale", Sha: reviewed[:7], BranchName: branch, ParentBranch: "main"}}
+		server.mu.Unlock()
+		preview := httptest.NewRecorder()
+		router.ServeHTTP(preview, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader([]byte(`{"dry_run":true}`))))
+		var plan struct {
+			Planned []map[string]any `json:"planned"`
+		}
+		if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &plan) != nil || len(plan.Planned) != 1 {
+			t.Fatalf("publish preview failed: %d %s", preview.Code, preview.Body.String())
+		}
+		if plan.Planned[0]["blockedReason"] != nil || plan.Planned[0]["sha"] != reviewed || plan.Planned[0]["remoteStatus"] != "not_pushed" || plan.Planned[0]["remoteSha"] != "" {
+			t.Fatalf("preview did not return the reviewed local commit: %+v", plan.Planned[0])
+		}
+		missingReview := httptest.NewRecorder()
+		router.ServeHTTP(missingReview, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader([]byte(`{"commit_ids":["stale"]}`))))
+		if missingReview.Code != http.StatusConflict || !strings.Contains(missingReview.Body.String(), "exact branch and commit SHA") {
+			t.Fatalf("publish without reviewed commit identity should fail: %d %s", missingReview.Code, missingReview.Body.String())
+		}
+		wrongReviewBody, _ := json.Marshal(map[string]any{
+			"commit_ids":       []string{"stale"},
+			"expected_commits": map[string]any{"stale": map[string]string{"branch": branch, "sha": strings.Repeat("0", 40)}},
+		})
+		wrongReview := httptest.NewRecorder()
+		router.ServeHTTP(wrongReview, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(wrongReviewBody)))
+		if wrongReview.Code != http.StatusConflict || !strings.Contains(wrongReview.Body.String(), "changed after confirmation") {
+			t.Fatalf("publish with a changed reviewed SHA should fail: %d %s", wrongReview.Code, wrongReview.Body.String())
+		}
+		runGitTestCmd(t, workDir, "checkout", branch)
+		if err := os.WriteFile(filepath.Join(workDir, "later.go"), []byte("package later\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGitTestCmd(t, workDir, "add", "later.go")
+		runGitTestCmd(t, workDir, "commit", "-m", "feat: later change")
+		runGitTestCmd(t, workDir, "checkout", "main")
+		result := httptest.NewRecorder()
+		body, _ := json.Marshal(map[string]any{
+			"commit_ids":       []string{"stale"},
+			"expected_commits": map[string]any{"stale": map[string]string{"branch": branch, "sha": reviewed}},
+		})
+		router.ServeHTTP(result, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(body)))
+		if result.Code != http.StatusConflict || !strings.Contains(result.Body.String(), "no longer points to the reviewed commit") {
+			t.Fatalf("stale publish should fail: %d %s", result.Code, result.Body.String())
+		}
+		if got := runGitTestCmd(t, workDir, "branch", "--show-current"); got != "main" {
+			t.Fatalf("checkout changed: %s", got)
+		}
+		if out, err := exec.Command("git", "-C", bareDir, "show-ref", "--verify", "refs/heads/"+branch).CombinedOutput(); err == nil {
+			t.Fatalf("unexpected remote branch: %s", out)
+		}
+	})
 	t.Run("Uncommitted stack publish is rejected before any branch mutation", func(t *testing.T) {
 		workDir, _ := initRepoWithBareOrigin(t)
 		server, router := setupTestServer(t)
@@ -247,8 +306,24 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 		beforeBranch := runGitTestCmd(t, workDir, "branch", "--show-current")
 		beforeStatus := runGitTestCmd(t, workDir, "status", "--porcelain")
 		beforeIndex := runGitTestCmd(t, workDir, "diff", "--cached", "--binary")
+		preview := httptest.NewRecorder()
+		router.ServeHTTP(preview, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader([]byte(`{"dry_run":true}`))))
+		var plan struct {
+			Planned []map[string]any `json:"planned"`
+		}
+		if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &plan) != nil || len(plan.Planned) == 0 || plan.Planned[0]["blockedReason"] == nil {
+			t.Fatalf("dry run must identify uncommitted proposals: %d %s", preview.Code, preview.Body.String())
+		}
+		unitID := plan.Planned[0]["id"].(string)
+		branch := plan.Planned[0]["branch"].(string)
+		publishBody, _ := json.Marshal(map[string]any{
+			"commit_ids": []string{unitID},
+			"expected_commits": map[string]any{
+				unitID: map[string]string{"branch": branch, "sha": ""},
+			},
+		})
 		response := httptest.NewRecorder()
-		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
+		router.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(publishBody)))
 		if response.Code != http.StatusConflict || !strings.Contains(response.Body.String(), "No branch, index, or working-tree changes were made") {
 			t.Fatalf("expected a safe stack publish rejection, got %d: %s", response.Code, response.Body.String())
 		}
@@ -262,12 +337,58 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 			t.Fatalf("index changed after rejected publish: %q", got)
 		}
 	})
+	t.Run("uncommitted dry-run proposal skips remote branch lookup", func(t *testing.T) {
+		workDir, _ := initRepoWithBareOrigin(t)
+		server, router := setupTestServer(t)
+		if err := os.WriteFile(filepath.Join(workDir, "pending.go"), []byte("package main\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		server.mu.Lock()
+		server.antigravity.WorktreePath = workDir
+		server.mu.Unlock()
+		analyze := httptest.NewRecorder()
+		router.ServeHTTP(analyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+		if analyze.Code != http.StatusOK {
+			t.Fatalf("analyze failed: %d %s", analyze.Code, analyze.Body.String())
+		}
+		// Replace the remote URL with a nonexistent local path after analysis;
+		// an uncommitted proposal should be blocked without contacting it.
+		badRemote := filepath.Join(t.TempDir(), "missing.git")
+		runGitTestCmd(t, workDir, "remote", "set-url", "origin", badRemote)
+		preview := httptest.NewRecorder()
+		router.ServeHTTP(preview, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader([]byte(`{"dry_run":true}`))))
+		var plan struct {
+			Planned []map[string]any `json:"planned"`
+		}
+		if preview.Code != http.StatusOK || json.Unmarshal(preview.Body.Bytes(), &plan) != nil || len(plan.Planned) == 0 {
+			t.Fatalf("dry-run failed: %d %s", preview.Code, preview.Body.String())
+		}
+		row := plan.Planned[0]
+		if row["blockedReason"] == nil || row["remoteCheckError"] != nil || row["remoteStatus"] != nil || row["remoteSha"] != nil {
+			t.Fatalf("uncommitted proposal performed remote lookup: %+v", row)
+		}
+		// Valid reviewed commits still get current remote status in previews.
+	})
 
 	t.Run("Local bare-remote push succeeds without faking PR numbers", func(t *testing.T) {
 		workDir, bareDir := initRepoWithBareOrigin(t)
 		server, router := setupTestServer(t)
 		sha := createStackCommit(t, workDir, "otto/auth-01", "main", "internal/auth/jwt.go", "package auth\nfunc Verify() bool { return true }\n", "feat(auth): add verifier")
 		runGitTestCmd(t, workDir, "checkout", "main")
+		// This untracked path would be overwritten by checking out the reviewed
+		// branch. Publishing must leave it and the existing index untouched.
+		if err := os.MkdirAll(filepath.Join(workDir, "internal", "auth"), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "internal", "auth", "jwt.go"), []byte("unsaved local work\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(workDir, "staged.txt"), []byte("staged work\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		runGitTestCmd(t, workDir, "add", "staged.txt")
+		beforeStatus := runGitTestCmd(t, workDir, "status", "--porcelain")
+		beforeIndex := runGitTestCmd(t, workDir, "diff", "--cached", "--binary")
 
 		server.mu.Lock()
 		server.antigravity.WorktreePath = workDir
@@ -287,9 +408,25 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 
 		// Real local-only push to bare origin
 		recPush := httptest.NewRecorder()
-		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
+		body, _ := json.Marshal(map[string]any{
+			"commit_ids":       []string{"auth-01"},
+			"expected_commits": map[string]any{"auth-01": map[string]string{"branch": "otto/auth-01", "sha": sha}},
+		})
+		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(body)))
 		if recPush.Code != http.StatusOK {
 			t.Fatalf("expected 200 OK on local bare push, got %d: %s", recPush.Code, recPush.Body.String())
+		}
+		if got := runGitTestCmd(t, workDir, "branch", "--show-current"); got != "main" {
+			t.Fatalf("publishing changed the active checkout: %q", got)
+		}
+		if got := runGitTestCmd(t, workDir, "status", "--porcelain"); got != beforeStatus {
+			t.Fatalf("publishing changed working tree status: %q", got)
+		}
+		if got := runGitTestCmd(t, workDir, "diff", "--cached", "--binary"); got != beforeIndex {
+			t.Fatal("publishing changed the Git index")
+		}
+		if got, err := os.ReadFile(filepath.Join(workDir, "internal", "auth", "jwt.go")); err != nil || string(got) != "unsaved local work\n" {
+			t.Fatalf("publishing changed local work: %q (%v)", got, err)
 		}
 
 		var resp map[string]any
@@ -369,7 +506,14 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 		server.mu.Unlock()
 
 		recPush := httptest.NewRecorder()
-		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
+		body, _ := json.Marshal(map[string]any{
+			"commit_ids": []string{"stack-01", "stack-02"},
+			"expected_commits": map[string]any{
+				"stack-01": map[string]string{"branch": "otto/stack-01", "sha": firstSHA},
+				"stack-02": map[string]string{"branch": "otto/stack-02", "sha": secondSHA},
+			},
+		})
+		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(body)))
 		if recPush.Code != http.StatusOK {
 			t.Fatalf("push-stack with GitHub failed: %d: %s", recPush.Code, recPush.Body.String())
 		}
@@ -438,7 +582,14 @@ func TestPushStackRealGitAndGitHubSync(t *testing.T) {
 		server.mu.Unlock()
 
 		recPush := httptest.NewRecorder()
-		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", nil))
+		body, _ := json.Marshal(map[string]any{
+			"commit_ids": []string{"fail-01", "fail-02"},
+			"expected_commits": map[string]any{
+				"fail-01": map[string]string{"branch": "otto/fail-01", "sha": firstSHA},
+				"fail-02": map[string]string{"branch": "otto/fail-02", "sha": secondSHA},
+			},
+		})
+		router.ServeHTTP(recPush, httptest.NewRequest(http.MethodPost, "/api/git/push-stack", bytes.NewReader(body)))
 		if recPush.Code != http.StatusBadGateway {
 			t.Fatalf("expected 502 Bad Gateway when GitHub PR API fails, got %d: %s", recPush.Code, recPush.Body.String())
 		}

@@ -50,13 +50,15 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
   _FakeWorkspaceNotifier() : super(WorkspaceState());
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
 
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {
     savedPolicy = policy;
     state = state.copyWith(guardrailPolicy: policy);
   }
@@ -150,7 +152,8 @@ void main() {
     expect(find.text('Max files per commit'), findsOneWidget);
   });
 
-  testWidgets('switches to AI providers & BYOK tab and toggles CLI / BYOK modes',
+  testWidgets(
+      'switches to AI providers & BYOK tab and toggles CLI / BYOK modes',
       (tester) async {
     setDesktopViewport(tester);
     final ws = _FakeWorkspaceNotifier();
@@ -161,8 +164,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('AI connections'), findsOneWidget);
-    expect(
-        find.text('Google Antigravity CLI'), findsOneWidget);
+    expect(find.text('Google Antigravity CLI'), findsOneWidget);
     expect(find.text('Claude Code CLI'), findsOneWidget);
     expect(find.text('OpenAI Codex CLI'), findsOneWidget);
 
@@ -171,8 +173,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Google AI Studio (Gemini)'), findsOneWidget);
-    expect(find.text('Local Ollama endpoint'),
-        findsOneWidget);
+    expect(find.text('Local Ollama endpoint'), findsOneWidget);
   });
 
   testWidgets(
@@ -369,6 +370,21 @@ void main() {
     expect(restartCalls, 1);
     expect(find.text('Running on this computer'), findsOneWidget);
     expect(find.text('Otto daemon is running.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('daemon settings fit a narrow dialog without overflow',
+      (tester) async {
+    setDesktopViewport(tester, const Size(640, 600));
+    await tester.pumpWidget(buildHarness(
+      workspaceNotifier: _FakeWorkspaceNotifier(),
+      initialSection: 2,
+      daemonHealthCheck: () async => true,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Running on this computer'), findsOneWidget);
+    expect(find.text('View daemon status'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

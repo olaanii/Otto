@@ -5,11 +5,81 @@ import 'package:otto_frontend/core/platform/slice_check_runner.dart';
 import 'package:otto_frontend/core/platform/related_tests.dart';
 
 void main() {
+  test('stops child processes with a Windows check process', () async {
+    if (!Platform.isWindows) return;
+
+    final systemRoot = Platform.environment['SystemRoot'];
+    final powershell = systemRoot == null
+        ? 'powershell.exe'
+        : [
+            systemRoot,
+            'System32',
+            'WindowsPowerShell',
+            'v1.0',
+            'powershell.exe'
+          ].join(Platform.pathSeparator);
+    final temp = await Directory.systemTemp.createTemp('otto-check-tree-');
+    final pidFile = File('${temp.path}${Platform.pathSeparator}child.pid');
+    final quotedPidPath = pidFile.path.replaceAll("'", "''");
+    final script = '''
+\$child = Start-Process -FilePath (Join-Path \$PSHOME 'powershell.exe') -WindowStyle Hidden -ArgumentList @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep -Seconds 60') -PassThru
+[IO.File]::WriteAllText('$quotedPidPath', \$child.Id.ToString())
+Start-Sleep -Seconds 60
+''';
+    final parent = await Process.start(
+      powershell,
+      ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script],
+    );
+
+    try {
+      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      while (!await pidFile.exists() && DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 25));
+      }
+      expect(await pidFile.exists(), isTrue,
+          reason: 'The test child must be running before termination.');
+      final childPid = int.parse(await pidFile.readAsString());
+
+      await killCheckProcessTree(parent);
+
+      final check = await Process.run(
+        powershell,
+        [
+          '-NoLogo',
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          'if (Get-Process -Id $childPid -ErrorAction SilentlyContinue) { exit 1 }',
+        ],
+      );
+      expect(check.exitCode, 0,
+          reason: 'The test child should not survive process-tree cleanup.');
+    } finally {
+      await killCheckProcessTree(parent);
+      if (await temp.exists()) await temp.delete(recursive: true);
+    }
+  }, skip: !Platform.isWindows);
+
+  test('shows pytest assertion and missing dependency details', () {
+    SliceCheckResult failure(String output) => SliceCheckResult(
+        status: SliceCheckStatus.failed,
+        summary: 'exit 1',
+        command: 'python -m pytest',
+        checkedFiles: const ['test_math.py'],
+        output: output);
+    expect(
+        failure('collected 1 item\ntest_math.py F\nE   assert 1 == 2\ntest_math.py:3: AssertionError')
+            .failureExcerpt,
+        'E   assert 1 == 2\ntest_math.py:3: AssertionError');
+    expect(failure('python: No module named pytest').failureExcerpt,
+        'python: No module named pytest');
+  });
+
   test('failure excerpt strips terminal colors and skips progress output', () {
     const result = SliceCheckResult(
       status: SliceCheckStatus.failed,
       summary: 'exit 1',
-      command: 'go test .',
+      command: 'go test -v .',
       checkedFiles: ['parser_test.go'],
       output:
           'loading\n\x1B[31m--- FAIL: TestParser\x1B[0m\nparser_test.go:14: expected true\nFAIL\nmore output',
@@ -69,6 +139,179 @@ void main() {
       expect(testCandidates(r'C:\outside\user.go'), isEmpty);
     });
 
+    test(
+        'source-only slices resolve related checks without extending explicit selections',
+        () async {
+      for (final path in [
+        'ui/pubspec.yaml',
+        'ui/test/widget/editor_test.dart',
+        'ui/test/other_test.dart',
+        'api/go.mod',
+        'api/pkg/user_test.go',
+      ]) {
+        await File('${repository.path}/$path').create(recursive: true);
+      }
+      const runner = SliceCheckRunner();
+      const sources = ['ui/lib/presentation/editor.dart', 'api/pkg/user.go'];
+      expect(await runner.preview(repository.path, sources), [
+        'api  ·  go test -v ./pkg  (whole package)',
+        'ui  ·  flutter test test/widget/editor_test.dart',
+      ]);
+      expect(
+          await runner.preview(
+              repository.path, [...sources, 'ui/test/other_test.dart']),
+          ['ui  ·  flutter test test/other_test.dart']);
+    });
+
+    test('Go source finds a suite in its package without a matching basename',
+        () async {
+      for (final path in [
+        'go.mod',
+        'root_test.go',
+        'api/contracts_test.go',
+        'api/z_test.go',
+        'api/_ignored_test.go',
+        'api/nested/other_test.go'
+      ]) {
+        await File('${repository.path}/$path').create(recursive: true);
+      }
+      const sources = ['api/user.go', 'api/parser.go', 'main.go'];
+      expect(relatedTests(repository.path, sources),
+          ['api/contracts_test.go', 'root_test.go']);
+      expect(
+          matchingTargets([
+            'api/user.go'
+          ], [
+            'api/contracts_test.go',
+            'api/nested/other_test.go',
+            'root_test.go'
+          ]),
+          {'api/contracts_test.go'});
+      expect(relatedTests(repository.path, ['../api/user.go']), isEmpty);
+      expect(await const SliceCheckRunner().preview(repository.path, sources), [
+        '.  ·  go test -v ./api  (whole package)',
+        '.  ·  go test -v .  (whole package)'
+      ]);
+    });
+
+    test('finds Python tests and previews pytest for selected files', () async {
+      await File('${repository.path}/tests/test_parser.py')
+          .create(recursive: true);
+      expect(relatedTests(repository.path, ['src/parser.py']),
+          ['tests/test_parser.py']);
+      expect(
+          await const SliceCheckRunner()
+              .preview(repository.path, ['src/parser.py']),
+          ['.  ·  python -m pytest tests/test_parser.py']);
+    });
+
+    test('matches nested Python tests without selecting unrelated basenames',
+        () async {
+      for (final path in [
+        'tests/search/test_parser.py',
+        'tests/payments/parser_test.py',
+        'tests/test_parser.py',
+      ]) {
+        await File('${repository.path}/$path').create(recursive: true);
+      }
+      const sources = ['src/search/parser.py', 'payments/parser.py'];
+      const expected = [
+        'tests/payments/parser_test.py',
+        'tests/search/test_parser.py',
+      ];
+      expect(relatedTests(repository.path, sources), expected);
+      expect(matchingTargets(sources, [...expected, 'tests/test_parser.py']),
+          expected.toSet());
+      expect(await const SliceCheckRunner().preview(repository.path, sources), [
+        '.  ·  python -m pytest tests/payments/parser_test.py',
+        '.  ·  python -m pytest tests/search/test_parser.py',
+      ]);
+    });
+
+    test('prefers the repository virtual environment for Python checks',
+        () async {
+      await File('${repository.path}/tests/test_parser.py')
+          .create(recursive: true);
+      final interpreter =
+          Platform.isWindows ? '.venv/Scripts/python.exe' : '.venv/bin/python';
+      await File('${repository.path}/$interpreter').create(recursive: true);
+      expect(
+          await const SliceCheckRunner()
+              .preview(repository.path, ['tests/test_parser.py']),
+          ['.  ·  $interpreter -m pytest tests/test_parser.py']);
+    });
+
+    test('finds and runs a related Node built-in test', () async {
+      final testFile = File('${repository.path}/tests/search/parser.test.js');
+      await testFile.create(recursive: true);
+      await testFile.writeAsString("import test from 'node:test';\n"
+          "import assert from 'node:assert/strict';\n"
+          "test('works', () => assert.equal(2 + 2, 4));\n");
+      await File('${repository.path}/package.json')
+          .writeAsString('{"type":"module"}');
+      const source = ['src/search/parser.js'];
+      expect(relatedTests(repository.path, source),
+          ['tests/search/parser.test.js']);
+      const runner = SliceCheckRunner();
+      expect(await runner.preview(repository.path, source),
+          ['.  ·  node --test tests/search/parser.test.js']);
+      final result = await runner.run(
+          repositoryPath: repository.path, changedFiles: source);
+      expect(result.status, SliceCheckStatus.passed, reason: result.output);
+      expect(result.checkedFiles, ['tests/search/parser.test.js']);
+    });
+
+    test('uses a declared Bun test script for TypeScript node:test files',
+        () async {
+      final testFile = File('${repository.path}/tests/search/parser.test.ts');
+      await testFile.create(recursive: true);
+      await testFile.writeAsString("import test from 'node:test';\n"
+          "test('works', () => {});\n");
+      await File('${repository.path}/package.json').writeAsString(
+          '{"scripts":{"test":"bun test tests/search/parser.test.ts"}}');
+
+      expect(
+          await const SliceCheckRunner()
+              .preview(repository.path, ['src/search/parser.ts']),
+          ['.  ·  bun test tests/search/parser.test.ts']);
+    });
+
+    test('does not guess how to run other JavaScript frameworks', () async {
+      final file = File('${repository.path}/parser.test.js');
+      await file.writeAsString("test('jest', () => expect(true).toBe(true));");
+      final result = await const SliceCheckRunner().run(
+          repositoryPath: repository.path, changedFiles: ['parser.test.js']);
+      expect(result.status, SliceCheckStatus.unavailable);
+      expect(result.summary, contains('node:test'));
+    });
+
+    test('resolves a selected TypeScript Jest test to its exact path',
+        () async {
+      final testFile = File('${repository.path}/tests/search/parser.test.ts');
+      await testFile.create(recursive: true);
+      await testFile.writeAsString("test('parser', () => {});");
+      await File('${repository.path}/package.json')
+          .writeAsString('{"devDependencies":{"jest":"29"}}');
+      await File('${repository.path}/node_modules/jest/bin/jest.js')
+          .create(recursive: true);
+      const source = ['src/search/parser.ts'];
+      expect(relatedTests(repository.path, source),
+          ['tests/search/parser.test.ts']);
+      expect(await const SliceCheckRunner().preview(repository.path, source), [
+        '.  ·  jest --runInBand --runTestsByPath tests/search/parser.test.ts'
+      ]);
+    });
+
+    test('does not guess between Jest and Vitest', () async {
+      await File('${repository.path}/parser.test.js').writeAsString('test();');
+      await File('${repository.path}/package.json')
+          .writeAsString('{"devDependencies":{"jest":"29","vitest":"3"}}');
+      final result = await const SliceCheckRunner().run(
+          repositoryPath: repository.path, changedFiles: ['parser.test.js']);
+      expect(result.status, SliceCheckStatus.unavailable);
+      expect(result.summary, contains('Both Jest and Vitest'));
+    });
+
     test('preview deduplicates packages and identifies each working directory',
         () async {
       const files = [
@@ -82,9 +325,29 @@ void main() {
       final preview =
           await const SliceCheckRunner().preview(repository.path, files);
       expect(preview, [
-        'api  ·  go test ./pkg  (whole package)',
+        'api  ·  go test -v ./pkg  (whole package)',
         'ui  ·  flutter test test/start_test.dart'
       ]);
+    });
+
+    test('resolves Flutter dependencies once per package per run', () async {
+      const files = [
+        'ui/test/a_test.dart',
+        'other/test/a_test.dart',
+        'ui/test/a_test.dart',
+        'ui/test/b_test.dart'
+      ];
+      for (final path in ['ui/pubspec.yaml', 'other/pubspec.yaml', ...files]) {
+        await File('${repository.path}/$path').create(recursive: true);
+      }
+      const runner = SliceCheckRunner();
+      expect(await runner.preview(repository.path, files), [
+        'ui  ·  flutter test test/a_test.dart',
+        'other  ·  flutter test test/a_test.dart',
+        'ui  ·  flutter test --no-pub test/b_test.dart',
+      ]);
+      expect(await runner.preview(repository.path, [files.last]),
+          ['ui  ·  flutter test test/b_test.dart']);
     });
 
     test('missing targets cannot give a partial selection a passing status',

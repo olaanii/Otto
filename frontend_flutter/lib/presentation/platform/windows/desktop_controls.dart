@@ -25,6 +25,8 @@ class SurfaceAction extends StatefulWidget {
       {super.key,
       required this.onPressed,
       required this.child,
+      this.radius = 8,
+      this.fill,
       this.primary = false,
       this.bare = false,
       this.icon,
@@ -33,6 +35,8 @@ class SurfaceAction extends StatefulWidget {
       this.padding});
   final VoidCallback? onPressed;
   final Widget child;
+  final double radius;
+  final Color? fill;
   final bool primary, bare, autofocus, selected;
   final Widget? icon;
   final EdgeInsets? padding;
@@ -94,7 +98,7 @@ class _ActionState extends State<SurfaceAction> {
                                     ? quiet
                                     : hot
                                         ? Colors.white
-                                        : ink)
+                                        : widget.fill ?? ink)
                                 : down
                                     ? rule
                                     : hot || focus
@@ -104,7 +108,7 @@ class _ActionState extends State<SurfaceAction> {
                                             : widget.bare
                                                 ? Colors.transparent
                                                 : const Color(0xff282a2e),
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: BorderRadius.circular(widget.radius),
                             border: Border.all(
                                 color: focus
                                     ? accent
@@ -371,11 +375,12 @@ class ToggleRow extends StatelessWidget {
 
 /// Give keyboard users an immediate way out, including before the first Tab.
 class DialogKeys extends StatelessWidget {
-  const DialogKeys({super.key, required this.child});
+  const DialogKeys({super.key, required this.child, this.autofocus = true});
+  final bool autofocus;
   final Widget child;
   @override
   Widget build(BuildContext context) => Focus(
-        autofocus: true,
+        autofocus: autofocus,
         onKeyEvent: (node, event) {
           if (event is! KeyDownEvent ||
               event.logicalKey != LogicalKeyboardKey.escape ||

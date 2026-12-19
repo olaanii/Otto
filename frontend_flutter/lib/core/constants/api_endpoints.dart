@@ -88,6 +88,8 @@ class ApiEndpoints {
   static const String state = '/api/state';
   static const String analyzeDiff = '/api/git/analyze';
   static const String pushStack = '/api/git/push-stack';
+  static const String publishLocalCommit = '/api/git/publish-local-commit';
+  static const String reviewLocalPr = '/api/git/review-local-pr';
   static const String deleteBranch = '/api/git/delete-branch';
   static const String discardWorktree = '/api/git/discard-worktree';
   static const String workspaceSwitchBranch = '/api/workspace/switch-branch';

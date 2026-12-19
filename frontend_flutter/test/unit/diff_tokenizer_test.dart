@@ -3,6 +3,32 @@ import 'package:otto_frontend/core/isolates/diff_tokenizer_isolate.dart';
 import 'package:otto_frontend/domain/models/diff_hunk.dart';
 
 void main() {
+  test('binds Git quoted Unicode paths to the daemon hunk selection', () {
+    const name = r'\346\235\261\344\272\254 caf\303\251.txt';
+    const patch = '@@ -1 +1 @@\n-before\n+after\n';
+    final file = DiffTokenizerIsolate.parseDiffSync(const DiffTokenizeRequest(
+      rawUnifiedDiff: 'diff --git "a/$name" "b/$name"\n'
+          '--- "a/$name"\t\n+++ "b/$name"\t\n$patch',
+      workingTreeHunks: [
+        {'filePath': '東京 café.txt', 'id': 'selected', 'diffSnippet': patch}
+      ],
+    )).single;
+    expect(file.filePath, '東京 café.txt');
+    expect(file.oldPath, file.filePath);
+    expect(file.hunks.single.id, 'selected');
+  });
+
+  test('keeps spaces in binary and renamed paths without hunks', () {
+    final files = DiffTokenizerIsolate.parseDiffSync(const DiffTokenizeRequest(
+      rawUnifiedDiff: 'diff --git a/my b/image file b/my b/image file\n'
+          'Binary files a/my b/image file and b/my b/image file differ\n'
+          'diff --git a/old name b/new name\nsimilarity index 100%\n'
+          'rename from old name\nrename to new name\n',
+    ));
+    expect(files.first.filePath, 'my b/image file');
+    expect(files.last.oldPath, 'old name');
+    expect(files.last.filePath, 'new name');
+  });
   group('DiffTokenizerIsolate Tests', () {
     const rawDiffSample = '''
 diff --git a/lib/core/constants.dart b/lib/core/constants.dart
@@ -33,14 +59,19 @@ index 83a21bc..47f89d1 100644
       expect(hunk.additionsCount, 2);
       expect(hunk.deletionsCount, 1);
 
-      final additionLines = hunk.lines.where((l) => l.type == DiffLineType.addition).toList();
+      final additionLines =
+          hunk.lines.where((l) => l.type == DiffLineType.addition).toList();
       expect(additionLines.length, 2);
-      expect(additionLines.first.content.trim(), 'static const bool debug = true;');
-      expect(additionLines.last.content.trim(), "static const String appName = 'Otto';");
+      expect(additionLines.first.content.trim(),
+          'static const bool debug = true;');
+      expect(additionLines.last.content.trim(),
+          "static const String appName = 'Otto';");
 
-      final deletionLines = hunk.lines.where((l) => l.type == DiffLineType.deletion).toList();
+      final deletionLines =
+          hunk.lines.where((l) => l.type == DiffLineType.deletion).toList();
       expect(deletionLines.length, 1);
-      expect(deletionLines.first.content.trim(), 'static const bool debug = false;');
+      expect(deletionLines.first.content.trim(),
+          'static const bool debug = false;');
     });
 
     test('parseDiffSync handles multiple files and new file creation', () {

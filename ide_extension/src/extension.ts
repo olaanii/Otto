@@ -1,4 +1,5 @@
 import * as vscode from 'vscode';
+import * as path from 'path';
 import { OttoDaemonClient } from './daemonClient';
 import { OttoStatusBar } from './statusBar';
 import { OttoHudPanel } from './hudPanel';
@@ -8,6 +9,76 @@ let daemonClient: OttoDaemonClient;
 let statusBar: OttoStatusBar;
 let sseUnsubscribe: (() => void) | null = null;
 let pollTimer: NodeJS.Timeout | null = null;
+let activityTimer: NodeJS.Timeout | null = null;
+let lastActivityWorkspacePath: string | null = null;
+
+function scheduleAgentActivity(document?: vscode.TextDocument, status: 'active' | 'working' | 'saved' = 'active') {
+  if (activityTimer) clearTimeout(activityTimer);
+  const activeDocument = document ?? vscode.window.activeTextEditor?.document;
+  const workspace = activeDocument?.uri.scheme === 'file'
+    ? vscode.workspace.getWorkspaceFolder(activeDocument.uri)
+    : undefined;
+  const workspacePath = workspace?.uri.fsPath
+    ?? lastActivityWorkspacePath
+    ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (!workspacePath) return;
+
+  let activeFiles: string[] = [];
+  if (activeDocument?.uri.scheme === 'file' && workspace) {
+    const relativeFile = path.relative(workspace.uri.fsPath, activeDocument.uri.fsPath);
+    const segments = relativeFile.split(/[\\/]/);
+    const isWorkspaceRelative = relativeFile.length > 0
+      && !path.isAbsolute(relativeFile)
+      && relativeFile !== '..'
+      && !relativeFile.startsWith(`..${path.sep}`)
+      && !segments.some((part) => ['.git', 'node_modules', '.data'].includes(part.toLowerCase()));
+    if (isWorkspaceRelative) {
+      activeFiles = [relativeFile.split(path.sep).join('/')];
+    }
+  }
+
+  activityTimer = setTimeout(() => {
+    activityTimer = null;
+    const previousWorkspace = lastActivityWorkspacePath;
+    lastActivityWorkspacePath = workspacePath;
+    if (previousWorkspace && previousWorkspace.toLowerCase() !== workspacePath.toLowerCase()) {
+      void daemonClient.reportAgentActivity({
+        agentId: 'vscode',
+        workspacePath: previousWorkspace,
+        activeFiles: [],
+        status: 'active',
+      }).catch(() => {
+        // A workspace that is no longer authorized has no activity feed.
+      });
+    }
+    void daemonClient.reportAgentActivity({
+      agentId: 'vscode',
+      workspacePath,
+      activeFiles,
+      status: activeFiles.length > 0 ? status : 'active',
+    }).catch(() => {
+      // A workspace that is not currently authorized has no activity feed.
+    });
+  }, 350);
+}
+
+function clearReportedAgentActivity() {
+  if (activityTimer) clearTimeout(activityTimer);
+  const workspacePath = lastActivityWorkspacePath;
+  if (!workspacePath) return;
+
+  activityTimer = setTimeout(() => {
+    activityTimer = null;
+    void daemonClient.reportAgentActivity({
+      agentId: 'vscode',
+      workspacePath,
+      activeFiles: [],
+      status: 'idle',
+    }).catch(() => {
+      // A workspace that is no longer authorized has no activity feed.
+    });
+  }, 100);
+}
 
 export function activate(context: vscode.ExtensionContext) {
   daemonClient = new OttoDaemonClient();
@@ -50,8 +121,8 @@ export function activate(context: vscode.ExtensionContext) {
   const toggleDaemonCmd = vscode.commands.registerCommand('otto.toggleDaemon', async () => {
     try {
       const res = await daemonClient.toggleDaemon();
-      const statusText = res.daemonActive ? 'ACTIVE (zero-click auto-slicing)' : 'PAUSED';
-      vscode.window.showInformationMessage(`Otto Auto-Pilot Daemon is now ${statusText}.`);
+      const statusText = res.daemonActive ? 'ACTIVE' : 'PAUSED';
+      vscode.window.showInformationMessage(`Otto background daemon is now ${statusText}.`);
       await refreshState();
     } catch (err: any) {
       vscode.window.showErrorMessage(`Otto toggle daemon failed: ${err.message}`);
@@ -69,8 +140,9 @@ export function activate(context: vscode.ExtensionContext) {
   // Auto-Pilot on file save
   context.subscriptions.push(
     vscode.workspace.onDidSaveTextDocument(async (document) => {
+      scheduleAgentActivity(document, 'saved');
       const config = vscode.workspace.getConfiguration('otto');
-      const isAutoPilot = config.get<boolean>('autoPilot', true);
+      const isAutoPilot = config.get<boolean>('autoPilot', false);
       if (!isAutoPilot) return;
 
       // Avoid triggering on git internals or output files
@@ -90,6 +162,26 @@ export function activate(context: vscode.ExtensionContext) {
     })
   );
 
+  context.subscriptions.push(
+    vscode.workspace.onDidChangeTextDocument((event) => {
+      if (event.contentChanges.length === 0) return;
+      scheduleAgentActivity(event.document, 'working');
+    })
+  );
+
+  context.subscriptions.push(
+    vscode.window.onDidChangeActiveTextEditor((editor) => {
+      scheduleAgentActivity(editor?.document, 'active');
+    }),
+    vscode.window.onDidChangeWindowState((state) => {
+      if (state.focused) {
+        scheduleAgentActivity(undefined, 'active');
+      } else {
+        clearReportedAgentActivity();
+      }
+    }),
+  );
+
   // Configuration changes listener
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((e) => {
@@ -107,6 +199,7 @@ export function activate(context: vscode.ExtensionContext) {
   setupEventSubscription();
 
   // Initial fetch and regular poll interval (every 10 seconds fallback)
+  scheduleAgentActivity();
   refreshState();
   pollTimer = setInterval(refreshState, 10000);
 }
@@ -175,6 +268,10 @@ export function deactivate() {
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
+  }
+  if (activityTimer) {
+    clearTimeout(activityTimer);
+    activityTimer = null;
   }
   if (statusBar) {
     statusBar.dispose();

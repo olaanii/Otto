@@ -96,6 +96,8 @@ type AtomicCommitUnit struct {
 	PrURL              string     `json:"prUrl,omitempty"`
 	PushOutcome        string     `json:"pushOutcome,omitempty"`
 	PushError          string     `json:"pushError,omitempty"`
+	PublishRemoteURL   string     `json:"publishRemoteUrl,omitempty"`
+	PublishBaseSHA     string     `json:"publishBaseSha,omitempty"`
 	CreatedAt          string     `json:"createdAt"`
 	PromptOrigin       string     `json:"promptOrigin,omitempty"`
 	SourceAgent        string     `json:"sourceAgent,omitempty"`
@@ -148,29 +150,34 @@ type AntigravitySession struct {
 }
 
 type IdeAgentProfile struct {
-	ID               string `json:"id"`
-	Name             string `json:"name"`
-	Status           string `json:"status"`
-	Connected        bool   `json:"connected"`
-	Model            string `json:"model,omitempty"`
-	HandshakeToken   string `json:"handshakeToken,omitempty"`
-	PendingWorkspace string `json:"pendingWorkspace,omitempty"`
+	ID               string     `json:"id"`
+	Name             string     `json:"name"`
+	Status           string     `json:"status"`
+	Connected        bool       `json:"connected"`
+	Model            string     `json:"model,omitempty"`
+	HandshakeToken   string     `json:"handshakeToken,omitempty"`
+	PendingWorkspace string     `json:"pendingWorkspace,omitempty"`
+	CurrentPrompt    string     `json:"currentPrompt,omitempty"`
+	ActiveFiles      []string   `json:"activeFiles,omitempty"`
+	LastActiveAt     *time.Time `json:"lastActiveAt,omitempty"`
 }
 
 type AppState struct {
-	Policy                 GuardrailPolicy               `json:"policy"`
-	GitHubConfig           GitHubConfig                  `json:"githubConfig"`
-	IdeProfiles            []IdeAgentProfile             `json:"ideProfiles"`
-	WorkingTreeHunks       []DiffHunk                    `json:"workingTreeHunks"`
-	StagedAtomicStack      []AtomicCommitUnit            `json:"stagedAtomicStack"`
-	AnalysisKey            string                        `json:"analysisKey,omitempty"`
-	SplitKey               string                        `json:"splitKey,omitempty"`
-	PushedStack            []AtomicCommitUnit            `json:"pushedStack"`
-	PushedStackByWorkspace map[string][]AtomicCommitUnit `json:"pushedStackByWorkspace,omitempty"`
-	DaemonActive           bool                          `json:"daemonActive"`
-	Antigravity            *AntigravitySession           `json:"antigravity,omitempty"`
-	RecentWorkspaces       []string                      `json:"recentWorkspaces,omitempty"`
-	LlmKeys                map[string]string             `json:"llmKeys,omitempty"`
+	Policy                  GuardrailPolicy               `json:"policy"`
+	GitHubConfig            GitHubConfig                  `json:"githubConfig"`
+	IdeProfiles             []IdeAgentProfile             `json:"ideProfiles"`
+	WorkingTreeHunks        []DiffHunk                    `json:"workingTreeHunks"`
+	StagedAtomicStack       []AtomicCommitUnit            `json:"stagedAtomicStack"`
+	AnalysisKey             string                        `json:"analysisKey,omitempty"`
+	SplitKey                string                        `json:"splitKey,omitempty"`
+	PushedStack             []AtomicCommitUnit            `json:"pushedStack"`
+	PushedStackByWorkspace  map[string][]AtomicCommitUnit `json:"pushedStackByWorkspace,omitempty"`
+	LocalCommitsByWorkspace map[string][]AtomicCommitUnit `json:"localCommitsByWorkspace,omitempty"`
+	LocalCommits            []AtomicCommitUnit            `json:"localCommits,omitempty"`
+	DaemonActive            bool                          `json:"daemonActive"`
+	Antigravity             *AntigravitySession           `json:"antigravity,omitempty"`
+	RecentWorkspaces        []string                      `json:"recentWorkspaces,omitempty"`
+	LlmKeys                 map[string]string             `json:"llmKeys,omitempty"`
 }
 
 type oauthChallenge struct {
@@ -193,25 +200,26 @@ type localSession struct {
 }
 
 type DaemonServer struct {
-	mu              sync.RWMutex
-	state           AppState
-	stateFile       string
-	vault           *SecretVault
-	rawLlmKeys      map[string]string
-	antigravity     AntigravitySession
-	clientsMu       sync.Mutex
-	sseClients      map[chan string]struct{}
-	nonce           string
-	uiSessionToken  string
-	sessions        map[string]localSession
-	activeSession   string
-	oauthPending    map[string]oauthChallenge
-	rateLimiter     *RateLimiter
-	httpClient      *http.Client
-	clerkMiddleware *auth.ClerkMiddleware
-	listenPort      int
-	linkedAgents    []AgentAccountBinding
-	updater         *UpdateManager
+	mu                  sync.RWMutex
+	state               AppState
+	stateFile           string
+	vault               *SecretVault
+	rawLlmKeys          map[string]string
+	antigravity         AntigravitySession
+	clientsMu           sync.Mutex
+	sseClients          map[chan string]struct{}
+	nonce               string
+	uiSessionToken      string
+	sessions            map[string]localSession
+	activeSession       string
+	oauthPending        map[string]oauthChallenge
+	rateLimiter         *RateLimiter
+	httpClient          *http.Client
+	clerkMiddleware     *auth.ClerkMiddleware
+	listenPort          int
+	linkedAgents        []AgentAccountBinding
+	updater             *UpdateManager
+	rebaseApprovalStore rebaseApprovals
 }
 
 func hiddenCmd(name string, args ...string) *exec.Cmd {
@@ -822,6 +830,12 @@ func (s *DaemonServer) loadOrInitState() {
 					Status:    "idle",
 					Connected: false,
 				},
+				{
+					ID:        "claude_code",
+					Name:      "Claude Code",
+					Status:    "idle",
+					Connected: false,
+				},
 			},
 			WorkingTreeHunks:  []DiffHunk{},
 			StagedAtomicStack: []AtomicCommitUnit{},
@@ -831,6 +845,7 @@ func (s *DaemonServer) loadOrInitState() {
 			LlmKeys:           make(map[string]string),
 		}
 	}
+	profilesChanged := ensureDefaultIdeProfiles(&s.state)
 
 	if s.state.LlmKeys == nil {
 		s.state.LlmKeys = make(map[string]string)
@@ -855,9 +870,36 @@ func (s *DaemonServer) loadOrInitState() {
 		s.state.GitHubConfig.HasToken = s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected
 	}
 
-	if !loaded || migratedSecrets || workspacePathChanged {
+	if !loaded || migratedSecrets || workspacePathChanged || profilesChanged {
 		s.saveStateLocked()
 	}
+}
+
+func ensureDefaultIdeProfiles(state *AppState) bool {
+	if state == nil {
+		return false
+	}
+	defaults := []IdeAgentProfile{
+		{ID: "antigravity", Name: "Google Antigravity", Status: "idle"},
+		{ID: "cursor", Name: "Cursor IDE", Status: "idle"},
+		{ID: "vscode", Name: "VS Code Copilot", Status: "idle"},
+		{ID: "claude_code", Name: "Claude Code", Status: "idle"},
+	}
+	known := make(map[string]struct{}, len(state.IdeProfiles))
+	for _, profile := range state.IdeProfiles {
+		known[strings.ToLower(strings.TrimSpace(profile.ID))] = struct{}{}
+	}
+	changed := false
+	for _, profile := range defaults {
+		id := strings.ToLower(profile.ID)
+		if _, exists := known[id]; exists {
+			continue
+		}
+		state.IdeProfiles = append(state.IdeProfiles, profile)
+		known[id] = struct{}{}
+		changed = true
+	}
+	return changed
 }
 
 func isNonSecretLlmConfigKey(key string) bool {
@@ -1010,6 +1052,7 @@ func (s *DaemonServer) maskedStateLocked() AppState {
 	agCopy := s.antigravity
 	safe.Antigravity = &agCopy
 	safe.PushedStackByWorkspace = nil
+	safe.LocalCommitsByWorkspace = nil
 	safe.GitHubConfig.Token = ""
 	if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.HasToken || s.state.GitHubConfig.Connected {
 		safe.GitHubConfig.HasToken = true
@@ -1030,6 +1073,7 @@ func maskAppState(st AppState) AppState {
 	st.GitHubConfig.Token = ""
 	st.LlmKeys = maskLlmKeys(st.LlmKeys)
 	st.PushedStackByWorkspace = nil
+	st.LocalCommitsByWorkspace = nil
 	return st
 }
 
@@ -1037,6 +1081,7 @@ func (s *DaemonServer) sanitizedStateLocked() AppState {
 	safeState := s.state
 	safeState.GitHubConfig.Token = ""
 	safeState.PushedStackByWorkspace = nil
+	safeState.LocalCommitsByWorkspace = nil
 	if s.state.GitHubConfig.Token != "" || s.state.GitHubConfig.Connected {
 		safeState.GitHubConfig.HasToken = true
 	}
@@ -1852,8 +1897,10 @@ func extractRawHunkPatches(diffText string) map[string][]string {
 	inHunk := false
 
 	flushHunk := func() {
-		if inHunk && currentPath != "" {
-			result[currentPath] = append(result[currentPath], fileHeader.String()+currentHunk.String())
+		if inHunk {
+			if currentPath != "" {
+				result[currentPath] = append(result[currentPath], fileHeader.String()+currentHunk.String())
+			}
 			currentHunk.Reset()
 			inHunk = false
 		}
@@ -1864,11 +1911,8 @@ func extractRawHunkPatches(diffText string) map[string][]string {
 		if strings.HasPrefix(trimmed, "diff --git ") {
 			flushHunk()
 			fileHeader.Reset()
-			currentPath = ""
-			parts := strings.SplitN(trimmed, " b/", 2)
-			if len(parts) == 2 {
-				currentPath = filepath.ToSlash(strings.TrimSpace(parts[1]))
-			}
+			_, path := git.DiffHeaderPaths(trimmed)
+			currentPath = filepath.ToSlash(path)
 			fileHeader.WriteString(line)
 			continue
 		}
@@ -1882,8 +1926,8 @@ func extractRawHunkPatches(diffText string) map[string][]string {
 			currentHunk.WriteString(line)
 		} else {
 			fileHeader.WriteString(line)
-			if currentPath == "" && strings.HasPrefix(trimmed, "+++ b/") {
-				currentPath = filepath.ToSlash(strings.TrimPrefix(trimmed, "+++ b/"))
+			if path := git.DiffDestination(trimmed); path != "" {
+				currentPath = filepath.ToSlash(path)
 			}
 		}
 	}
@@ -2668,23 +2712,26 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 		w.Header().Set("Content-Type", "application/json")
 
 		var evt struct {
-			ID           string   `json:"id"`
-			Timestamp    string   `json:"timestamp"`
-			PromptText   string   `json:"promptText"`
-			SourceAgent  string   `json:"sourceAgent"`
-			Category     string   `json:"category"`
-			FilesTouched []string `json:"filesTouched"`
-			LocDelta     string   `json:"locDelta"`
-			AgentAction  string   `json:"agentAction"`
+			ID            string   `json:"id"`
+			Timestamp     string   `json:"timestamp"`
+			PromptText    string   `json:"promptText"`
+			SourceAgent   string   `json:"sourceAgent"`
+			WorkspacePath string   `json:"workspacePath"`
+			Category      string   `json:"category"`
+			FilesTouched  []string `json:"filesTouched"`
+			LocDelta      string   `json:"locDelta"`
+			AgentAction   string   `json:"agentAction"`
 		}
 		if r.Body != nil {
-			_ = json.NewDecoder(r.Body).Decode(&evt)
+			if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAgentActiveFiles*maxAgentPathBytes+4096)).Decode(&evt); err != nil {
+				writeJSONError(w, http.StatusBadRequest, "invalid or oversized agent event")
+				return
+			}
 		}
-
-		s.mu.Lock()
-		s.antigravity.Connected = true
-		s.saveStateLocked()
-		s.mu.Unlock()
+		if strings.TrimSpace(evt.WorkspacePath) != "" {
+			writeJSONError(w, http.StatusBadRequest, "Use the authenticated /api/agents/activity endpoint for live editor activity")
+			return
+		}
 
 		s.broadcastEvent("agent_turn_completed", evt)
 
@@ -2985,6 +3032,8 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 
 	// POST /api/git/push-stack
 	mux.HandleFunc("/api/git/push-stack", s.wrapHandler(true, true, s.handleGitPushStack))
+	mux.HandleFunc("/api/git/publish-local-commit", s.wrapHandler(true, true, s.handlePublishLocalCommit))
+	mux.HandleFunc("/api/git/review-local-pr", s.wrapHandler(true, true, s.handleReviewLocalPR))
 
 	// POST /api/ai/refine-stack
 	mux.HandleFunc("/api/ai/refine-stack", s.wrapHandler(true, true, s.handleAIRefineStack))

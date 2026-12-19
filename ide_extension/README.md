@@ -34,7 +34,7 @@ npm run dev
 |---|---|---|
 | `otto.daemonUrl` | `http://localhost:3000` | Base URL of the Otto Go backend daemon |
 | `otto.clerkToken` | `""` | Clerk JWT session token for authenticated remote stack sync |
-| `otto.autoPilot` | `true` | Auto-slice and stage atomic commits whenever files are saved |
+| `otto.autoPilot` | `false` | Automatically analyze and refresh change proposals after each save. Live editor activity reporting remains enabled when this is off. |
 | `otto.maxLocPerCommit` | `80` | Maximum LOC threshold per atomic commit unit |
 
 ---

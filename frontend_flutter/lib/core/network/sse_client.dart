@@ -29,6 +29,37 @@ class SseEvent {
     }
   }
 
+  Map<String, dynamic> get payloadJson {
+    final decoded = parseJson();
+    final payload = decoded['payload'];
+    return payload is Map<String, dynamic> ? payload : decoded;
+  }
+
+  bool get isAgentActivity {
+    if (event == 'agent_activity') return true;
+    final json = parseJson();
+    return json['type'] == 'agent_activity' ||
+        json['event'] == 'agent_activity';
+  }
+
+  /// A save or agent write should refresh the working tree; typing and focus
+  /// events only update the connected editor activity snapshot.
+  bool get isAgentFileChange {
+    if (!isAgentActivity) return false;
+    final payload = payloadJson;
+    return (payload['status'] ?? payload['agentAction'])
+            ?.toString()
+            .toLowerCase() ==
+        'saved';
+  }
+
+  String? get agentWorkspacePath {
+    if (!isAgentActivity) return null;
+    final value = payloadJson['workspacePath'];
+    final path = value?.toString().trim() ?? '';
+    return path.isEmpty ? null : path;
+  }
+
   /// Returns true if this event indicates workspace or file changes that require refreshing state.
   /// Handles named events ('workspace_changed', 'file_changed', 'git_diff')
   /// as well as generic messages with JSON payloads containing 'stagedAtomicStack' or 'type: state_updated'.
@@ -38,6 +69,7 @@ class SseEvent {
         event == 'git_diff' ||
         event == 'agent_connected' ||
         event == 'agent_disconnected' ||
+        event == 'agent_activity' ||
         event == 'workspace_opened' ||
         event == 'github_connected' ||
         event == 'github_disconnected' ||
@@ -52,6 +84,7 @@ class SseEvent {
         evType == 'file_changed' ||
         evType == 'agent_connected' ||
         evType == 'agent_disconnected' ||
+        evType == 'agent_activity' ||
         evType == 'workspace_opened' ||
         evType == 'github_connected' ||
         evType == 'github_disconnected' ||
@@ -182,7 +215,8 @@ class SseClient {
           final line = rawLine.trimRight();
           if (line.isEmpty) {
             // Dispatch event on empty line delimiter
-            if (currentDataLines.isNotEmpty && !(_controller?.isClosed ?? true)) {
+            if (currentDataLines.isNotEmpty &&
+                !(_controller?.isClosed ?? true)) {
               final payload = currentDataLines.join('\n');
               _controller!.add(
                 SseEvent(

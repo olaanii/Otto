@@ -17,6 +17,24 @@ constexpr wchar_t kFlutterWindowClass[] = L"FLUTTER_RUNNER_WIN32_WINDOW";
 constexpr wchar_t kWindowTitle[] = L"Otto";
 constexpr ULONG_PTR kDeepLinkCopyDataTag = 0x4F54544F;  // 'OTTO'
 
+// Some Windows input sources deliver virtual keys without a hardware scan
+// code. Flutter tracks pressed keys by scan code, so Ctrl and the letter
+// can otherwise appear to be the same physical key. Preserve real scan
+// codes, extended-key flags, repeats and all text/IME messages.
+void RestoreMissingShortcutScanCode(MSG& message) {
+  if ((message.message != WM_KEYDOWN && message.message != WM_KEYUP) ||
+      (message.lParam & 0x00ff0000) != 0) {
+    return;
+  }
+  const auto key = static_cast<UINT>(message.wParam);
+  if (key != VK_CONTROL && key != VK_LCONTROL && key != VK_RCONTROL &&
+      (key < 'A' || key > 'Z')) {
+    return;
+  }
+  const auto scan = ::MapVirtualKeyW(key, MAPVK_VK_TO_VSC);
+  message.lParam |= static_cast<LPARAM>(scan & 0xff) << 16;
+}
+
 std::string FindDeepLinkArgument(const std::vector<std::string>& args) {
   constexpr const char kSchemePrefix[] = "otto://";
   constexpr size_t kSchemeLen = sizeof(kSchemePrefix) - 1;
@@ -128,6 +146,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
 
   ::MSG msg;
   while (::GetMessage(&msg, nullptr, 0, 0)) {
+    RestoreMissingShortcutScanCode(msg);
     ::TranslateMessage(&msg);
     ::DispatchMessage(&msg);
   }

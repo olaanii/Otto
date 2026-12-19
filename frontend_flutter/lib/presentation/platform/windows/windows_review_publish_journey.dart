@@ -52,6 +52,210 @@ class _WindowsReviewPublishJourneyState
   Map<String, dynamic>? _pushProgress;
   String? _stateLoadError;
   int? _selectedPrNumber;
+  bool _publishingLocal = false;
+
+  Map<String, dynamic>? _publishedLocalRecord(String id) {
+    final raw = _daemonState?['pushedStack'];
+    if (raw is! List) return null;
+    for (final item in raw.whereType<Map>()) {
+      if (item['id'] == id) return Map<String, dynamic>.from(item);
+    }
+    return null;
+  }
+
+  Future<void> _reviewLocalPr(AtomicCommitUnit unit) async {
+    if (_publishingLocal || _publishing || _preflighting) return;
+    setState(() {
+      _publishingLocal = true;
+      _error = null;
+      _publishResult = null;
+    });
+    try {
+      final preview = await ref
+          .read(apiClientProvider)
+          .post<Map<String, dynamic>>(ApiEndpoints.reviewLocalPr,
+              data: {'sha': unit.id, 'dryRun': true});
+      final raw = preview.data?['plan'];
+      if (raw is! Map)
+        throw StateError('The daemon did not return a draft PR plan.');
+      final plan = Map<String, dynamic>.from(raw);
+      if (!mounted) return;
+      final existing = (plan['existingNumber'] as num? ?? 0) > 0;
+      final confirmed = await showDialog<bool>(
+          context: context,
+          builder: (dialogContext) => Dialog(
+                backgroundColor: Colors.transparent,
+                child: Container(
+                  width: 520,
+                  padding: const EdgeInsets.all(24),
+                  decoration: BoxDecoration(
+                      color: _panel,
+                      borderRadius: BorderRadius.circular(16),
+                      border: Border.all(color: _divider)),
+                  child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                            existing
+                                ? 'Link existing draft PR?'
+                                : 'Create draft pull request?',
+                            style: const TextStyle(
+                                color: _text,
+                                fontSize: 20,
+                                fontWeight: FontWeight.w600)),
+                        const SizedBox(height: 16),
+                        Flexible(
+                            child: SingleChildScrollView(
+                                child: SelectableText(
+                                    '${unit.conventionalTitle}\n\nCommit: ${_string(plan['sha'])}\nBranch: ${_string(plan['branch'])}\nBase: ${_string(plan['base'])}\nBase commit: ${_string(plan['baseSha'])}\nRemote: ${_string(plan['remoteUrl'])}\n\n'
+                                    '${existing ? 'GitHub already has draft PR #${plan['existingNumber']} for this branch. Otto will link it.' : 'Otto will create a draft pull request for the branch already pushed. No files or branches will be pushed.'}',
+                                    style: const TextStyle(
+                                        color: _muted, height: 1.5)))),
+                        const SizedBox(height: 20),
+                        Row(
+                            mainAxisAlignment: MainAxisAlignment.end,
+                            children: [
+                              TextButton(
+                                  onPressed: () =>
+                                      Navigator.pop(dialogContext, false),
+                                  child: const Text('Cancel')),
+                              FilledButton(
+                                  onPressed: () =>
+                                      Navigator.pop(dialogContext, true),
+                                  child: Text(existing
+                                      ? 'Link draft PR'
+                                      : 'Create draft PR')),
+                            ]),
+                      ]),
+                ),
+              ));
+      if (confirmed != true || !mounted) return;
+      await ref.read(apiClientProvider).post<Map<String, dynamic>>(
+          ApiEndpoints.reviewLocalPr,
+          data: {'sha': unit.id, 'expected': plan});
+      await _loadState();
+      if (mounted)
+        setState(() {
+          _publishResult = existing
+              ? 'Existing draft pull request linked.'
+              : 'Draft pull request created.';
+        });
+    } catch (error) {
+      if (!mounted) return;
+      await _loadState();
+      if (mounted)
+        setState(() {
+          _error = _errorText(error);
+        });
+    } finally {
+      if (mounted)
+        setState(() {
+          _publishingLocal = false;
+        });
+    }
+  }
+
+  Future<void> _reviewLocalCommit(AtomicCommitUnit unit) async {
+    if (_publishingLocal || _publishing || _preflighting) return;
+    setState(() {
+      _publishingLocal = true;
+      _error = null;
+      _publishResult = null;
+    });
+    try {
+      final response =
+          await ref.read(apiClientProvider).post<Map<String, dynamic>>(
+        ApiEndpoints.publishLocalCommit,
+        data: {'sha': unit.id, 'dryRun': true},
+      );
+      final raw = response.data?['plan'];
+      if (raw is! Map) {
+        throw StateError(
+            'The daemon did not return a local commit publish plan.');
+      }
+      final plan = Map<String, dynamic>.from(raw);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => Dialog(
+          backgroundColor: Colors.transparent,
+          child: Container(
+            width: 520,
+            padding: const EdgeInsets.all(24),
+            decoration: BoxDecoration(
+              color: _panel,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: _divider),
+            ),
+            child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text('Publish this commit?',
+                      style: TextStyle(
+                          color: _text,
+                          fontSize: 20,
+                          fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 16),
+                  Flexible(
+                      child: SingleChildScrollView(
+                          child: SelectableText(
+                              '${unit.conventionalTitle}\n\n'
+                              'Commit: ${_string(plan['sha'])}\n'
+                              'Branch: ${_string(plan['branch'])}\n'
+                              'Base: ${_string(plan['base'])}\n'
+                              'Base commit: ${_string(plan['baseSha'])}\n'
+                              'Workspace: ${_string(plan['workspace'])}\n'
+                              'Remote: ${_string(plan['remoteUrl'])}\n\n'
+                              '${plan['canCreateDraft'] == true ? 'Otto will push this commit and request a draft pull request.' : 'Otto will push this commit. Connect the matching GitHub repository to request a draft pull request.'}\n\n'
+                              'Your checkout and working changes stay in place.',
+                              style: const TextStyle(
+                                  color: _muted, height: 1.5)))),
+                  const SizedBox(height: 20),
+                  Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                    TextButton(
+                        onPressed: () => Navigator.pop(dialogContext, false),
+                        child: const Text('Cancel')),
+                    FilledButton(
+                        onPressed: () => Navigator.pop(dialogContext, true),
+                        child: const Text('Publish commit')),
+                  ]),
+                ]),
+          ),
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+      final result =
+          await ref.read(apiClientProvider).post<Map<String, dynamic>>(
+        ApiEndpoints.publishLocalCommit,
+        data: {'sha': unit.id, 'expected': plan},
+      );
+      final warning = result.data?['warning']?.toString();
+      await _loadState();
+      if (!mounted) return;
+      setState(() {
+        _publishResult = warning ??
+            (plan['canCreateDraft'] == true
+                ? 'Commit pushed and draft pull request created.'
+                : 'Commit pushed. No pull request was requested.');
+      });
+    } catch (error) {
+      if (!mounted) return;
+      await _loadState();
+      if (mounted) {
+        setState(() {
+          _error = _errorText(error);
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _publishingLocal = false;
+        });
+      }
+    }
+  }
 
   @override
   void initState() {
@@ -224,7 +428,10 @@ class _WindowsReviewPublishJourneyState
 
   Future<void> _confirmPublish() async {
     final preview = _preview;
-    if (preview == null || _publishing || _staged.isEmpty) return;
+    if (preview == null ||
+        _publishing ||
+        _staged.isEmpty ||
+        _planRows(preview).any((row) => row['blockedReason'] != null)) return;
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => _PublishConfirmationDialog(
@@ -328,6 +535,13 @@ class _WindowsReviewPublishJourneyState
         ApiEndpoints.pushStack,
         data: {
           'commit_ids': reviewedIds,
+          'expected_commits': {
+            for (final row in _planRows(reviewed))
+              _string(row['id']): {
+                'branch': _string(row['branch']),
+                'sha': _string(row['sha']),
+              },
+          },
           'open_draft_prs': true,
           'draft': true,
           'create_prs': true,
@@ -535,7 +749,7 @@ class _WindowsReviewPublishJourneyState
                       Text(
                         _loading
                             ? 'Loading staged and published commits from the daemon.'
-                            : 'Review the staged commit stack and the exact remote target before publishing.',
+                            : 'Review the proposed stack and the exact remote target before publishing.',
                         style: const TextStyle(
                             fontFamily: 'Inter', fontSize: 13, color: _muted),
                       ),
@@ -564,6 +778,88 @@ class _WindowsReviewPublishJourneyState
                         const SizedBox(height: 16),
                         _notice(_publishResult!),
                       ],
+                      if (_parseUnits(_daemonState?['localCommits'])
+                          .isNotEmpty) ...[
+                        const SizedBox(height: 16),
+                        _card([
+                          const Text('Created locally',
+                              style: TextStyle(
+                                  fontFamily: 'Inter',
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w600,
+                                  color: _text)),
+                          const SizedBox(height: 6),
+                          const Text(
+                              'Review a local commit and its exact destination before publishing.',
+                              style: TextStyle(
+                                  fontFamily: 'Inter',
+                                  fontSize: 12,
+                                  color: _muted)),
+                          const SizedBox(height: 10),
+                          for (final unit
+                              in _parseUnits(_daemonState?['localCommits'])
+                                  .reversed)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 8),
+                              child: Row(children: [
+                                Expanded(
+                                    child: Text(unit.conventionalTitle,
+                                        style: const TextStyle(
+                                            fontFamily: 'Inter',
+                                            fontSize: 12,
+                                            color: _text))),
+                                Text(_reviewedSha(unit.id),
+                                    style: const TextStyle(
+                                        fontFamily: 'JetBrains Mono',
+                                        fontSize: 11,
+                                        color: _muted)),
+                                const SizedBox(width: 12),
+                                if (_pushed.any((item) => item.id == unit.id))
+                                  Text(
+                                      _pushed.any((item) =>
+                                              item.id == unit.id &&
+                                              item.pushError != null &&
+                                              item.pushError!.isNotEmpty)
+                                          ? 'PR needs attention'
+                                          : 'Pushed',
+                                      style: const TextStyle(
+                                          color: _muted, fontSize: 11))
+                                else
+                                  _actionButton(
+                                    label: _publishingLocal
+                                        ? 'Checking…'
+                                        : 'Review publish',
+                                    enabled: !_publishingLocal &&
+                                        !_publishing &&
+                                        !_preflighting,
+                                    onPressed: () => _reviewLocalCommit(unit),
+                                    primary: false,
+                                  ),
+                                if ((_publishedLocalRecord(
+                                                unit.id)?['publishRemoteUrl']
+                                            ?.toString()
+                                            .contains('github.com') ??
+                                        false) &&
+                                    ((_publishedLocalRecord(unit.id)?[
+                                                'prNumber'] as num?) ??
+                                            0) ==
+                                        0) ...[
+                                  const SizedBox(width: 12),
+                                  _actionButton(
+                                    label: _publishingLocal
+                                        ? 'Checking…'
+                                        : 'Review draft PR',
+                                    enabled: !_publishingLocal &&
+                                        !_publishing &&
+                                        !_preflighting,
+                                    onPressed: () => _reviewLocalPr(unit),
+                                    primary: false,
+                                  ),
+                                ],
+                              ]),
+                            ),
+                        ]),
+                      ],
                       if (_staged.any((unit) => unit.pushError != null)) ...[
                         const SizedBox(height: 14),
                         _card([
@@ -590,7 +886,7 @@ class _WindowsReviewPublishJourneyState
                       _card([
                         Row(children: [
                           const Expanded(
-                              child: Text('Staged commits',
+                              child: Text('Stack proposals',
                                   style: TextStyle(
                                       fontFamily: 'Inter',
                                       fontSize: 16,
@@ -695,6 +991,14 @@ class _WindowsReviewPublishJourneyState
                                   color: _muted)),
                           const SizedBox(height: 12),
                           for (final row in _planRows(_preview!)) _planRow(row),
+                          if (_planRows(_preview!)
+                              .any((row) => row['blockedReason'] != null)) ...[
+                            const SizedBox(height: 14),
+                            _notice(
+                              'Some branches cannot be published. Review the reasons above and refresh the plan before publishing.',
+                              error: true,
+                            ),
+                          ],
                           if (_planRows(_preview!).any((row) =>
                               row['remoteStatus'] == 'remote_diverged')) ...[
                             const SizedBox(height: 14),
@@ -735,6 +1039,8 @@ class _WindowsReviewPublishJourneyState
                             busy: _publishing,
                             enabled: !_publishing &&
                                 !_preflighting &&
+                                !_planRows(_preview!).any(
+                                    (row) => row['blockedReason'] != null) &&
                                 (_forceLeaseArmed ||
                                     !_planRows(_preview!).any((row) =>
                                         row['remoteStatus'] ==
@@ -1074,6 +1380,11 @@ class _WindowsReviewPublishJourneyState
                       fontFamily: 'JetBrains Mono',
                       fontSize: 10,
                       color: _yellow)),
+            if (row['blockedReason'] != null)
+              Text(_string(row['blockedReason']),
+                  textAlign: TextAlign.right,
+                  style: const TextStyle(
+                      fontFamily: 'Inter', fontSize: 10, color: _yellow)),
           ])),
         ]),
       );
@@ -1240,7 +1551,7 @@ class _EmptyPublishStack extends StatelessWidget {
                     fontWeight: FontWeight.w600,
                     color: Color(0xfff3f3f3))),
             SizedBox(height: 4),
-            Text('Stage at least one commit to review a publish plan.',
+            Text('Create and review a commit plan to see a publish preview.',
                 style: TextStyle(
                     fontFamily: 'Inter',
                     fontSize: 12,
@@ -1308,7 +1619,7 @@ class _PublishConfirmationDialog extends StatelessWidget {
                     Padding(
                         padding: const EdgeInsets.only(bottom: 6),
                         child: Text(
-                          '${row['branch']} → ${row['parentBranch']}',
+                          '${row['branch']} → ${row['parentBranch']}  ·  ${_reviewedSha(row['sha'])}',
                           style: TextStyle(
                               fontFamily: 'JetBrains Mono',
                               fontSize: 11,
@@ -1353,6 +1664,11 @@ class _PublishConfirmationDialog extends StatelessWidget {
           ),
         ],
       );
+}
+
+String _reviewedSha(Object? value) {
+  final sha = value?.toString().trim() ?? '';
+  return sha.length > 12 ? sha.substring(0, 12) : sha;
 }
 
 class _ForceLeaseReviewDialog extends StatelessWidget {

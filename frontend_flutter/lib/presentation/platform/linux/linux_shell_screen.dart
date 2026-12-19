@@ -260,7 +260,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                         diffState,
                         stagedHunks,
                       ),
-                    OttoLinuxView.rebasePlayground => _buildRebasePlaygroundView(
+                    OttoLinuxView.rebasePlayground =>
+                      _buildRebasePlaygroundView(
                         context,
                         workspace,
                         rebaseState,
@@ -292,6 +293,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
     final llmState = ref.watch(llmSelectorProvider);
     final llmNotifier = ref.read(llmSelectorProvider.notifier);
     final diffNotifier = ref.read(diffViewerProvider.notifier);
+    final availableWidth = MediaQuery.sizeOf(context).width;
+    final leftSidebarWidth = (availableWidth * 0.25).clamp(220.0, 330.0);
 
     // Calculate staged additions and deletions
     final stagedAdditions = stagedHunks.fold<int>(
@@ -328,9 +331,10 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // Left Sidebar: Agents, Files & Guardrail Policy (~330px)
+        // Keep the side panes proportional so the diff remains usable in
+        // narrower desktop windows.
         Container(
-          width: 330,
+          width: leftSidebarWidth,
           decoration: BoxDecoration(
             color: tokens.viewBg,
             border: Border(
@@ -342,7 +346,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
             children: [
               // Agents Swimlane Header
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
                   color: tokens.headerBarBg.withOpacity(0.5),
                   border: Border(
@@ -351,7 +356,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                 ),
                 child: Row(
                   children: [
-                    Icon(Icons.smart_toy_rounded, size: 15, color: tokens.accent),
+                    Icon(Icons.smart_toy_rounded,
+                        size: 15, color: tokens.accent),
                     const SizedBox(width: 8),
                     Text(
                       'Active IDE AI Agents',
@@ -363,7 +369,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                     ),
                     const Spacer(),
                     AdwBadge(
-                      label: '${workspace.activeAgents.where((a) => a.isActive).length} active',
+                      label:
+                          '${workspace.activeAgents.where((a) => a.isActive).length} active',
                       variant: AdwBadgeVariant.success,
                     ),
                   ],
@@ -384,7 +391,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
 
               // AI Slice Button
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
                 child: FilledButton.icon(
                   onPressed: llmState.isRefining
                       ? null
@@ -398,7 +406,7 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                             color: Colors.white,
                           ),
                         )
-                      : const Icon(Icons.auto_awesome_rounded, size: 14),
+                      : const Icon(Icons.edit_outlined, size: 14),
                   label: Text(
                     llmState.isRefining
                         ? 'AI Analyzing Slices...'
@@ -422,7 +430,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
 
               // Changed Files Header
               Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 child: Row(
                   children: [
                     Text(
@@ -550,9 +559,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                               ? Icons.warning_rounded
                               : Icons.verified_rounded,
                           size: 14,
-                          color: isExceeding
-                              ? tokens.destructive
-                              : tokens.success,
+                          color:
+                              isExceeding ? tokens.destructive : tokens.success,
                         ),
                         const SizedBox(width: 6),
                         Text(
@@ -621,7 +629,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
 
               // Libadwaita Commit Action Strip
               Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                 decoration: BoxDecoration(
                   color: tokens.cardBg,
                   border: Border(
@@ -643,13 +652,17 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                         child: DropdownButton<String>(
                           value: _selectedCommitType,
                           items: const [
-                            DropdownMenuItem(value: 'feat', child: Text('feat')),
+                            DropdownMenuItem(
+                                value: 'feat', child: Text('feat')),
                             DropdownMenuItem(value: 'fix', child: Text('fix')),
                             DropdownMenuItem(
                                 value: 'refactor', child: Text('refactor')),
-                            DropdownMenuItem(value: 'perf', child: Text('perf')),
-                            DropdownMenuItem(value: 'chore', child: Text('chore')),
-                            DropdownMenuItem(value: 'docs', child: Text('docs')),
+                            DropdownMenuItem(
+                                value: 'perf', child: Text('perf')),
+                            DropdownMenuItem(
+                                value: 'chore', child: Text('chore')),
+                            DropdownMenuItem(
+                                value: 'docs', child: Text('docs')),
                           ],
                           onChanged: (val) {
                             if (val != null) {
@@ -849,6 +862,12 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                         rebaseState.isValid &&
                         !rebaseState.isRebasing)
                     ? () async {
+                        if (rebaseState.confirmationToken == null) {
+                          await rebaseNotifier.prepareTodoPlan();
+                        }
+                        if (!context.mounted ||
+                            rebaseNotifier.state.confirmationToken == null)
+                          return;
                         final success = await rebaseNotifier.executeRebase();
                         if (context.mounted && success) {
                           ScaffoldMessenger.of(context).showSnackBar(
@@ -920,7 +939,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
             itemBuilder: (context, index) {
               final commitId = rebaseState.orderedCommitIds[index];
               final commit = commitMap[commitId];
-              if (commit == null) return SizedBox.shrink(key: ValueKey(commitId));
+              if (commit == null)
+                return SizedBox.shrink(key: ValueKey(commitId));
 
               return Container(
                 key: ValueKey(commit.id),
@@ -996,7 +1016,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                                     children: [
                                       Text(
                                         commit.branchName,
-                                        style: AdwaitaTypography.monospace.copyWith(
+                                        style: AdwaitaTypography.monospace
+                                            .copyWith(
                                           fontSize: 10.5,
                                           color: tokens.textMuted,
                                         ),
@@ -1044,6 +1065,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
     final tokens = context.adwaita;
     final workspaceNotifier = ref.read(workspaceProvider.notifier);
     final commits = workspace.stackGraph.commits;
+    final availableWidth = MediaQuery.sizeOf(context).width;
+    final inspectorWidth = (availableWidth * 0.29).clamp(260.0, 380.0);
 
     final selectedCommit = commits.firstWhere(
       (c) => c.id == workspace.selectedCommitId,
@@ -1111,7 +1134,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                               width: 10,
                               height: 10,
                               decoration: BoxDecoration(
-                                color: isSelected ? tokens.accent : tokens.cardBg,
+                                color:
+                                    isSelected ? tokens.accent : tokens.cardBg,
                                 shape: BoxShape.circle,
                                 border: Border.all(
                                   color: isSelected
@@ -1131,7 +1155,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                                   ? tokens.accent.withOpacity(0.08)
                                   : tokens.cardBg,
                               customBorder: Border.all(
-                                color: isSelected ? tokens.accent : tokens.border,
+                                color:
+                                    isSelected ? tokens.accent : tokens.border,
                                 width: isSelected ? 1.5 : 0.5,
                               ),
                               onTap: () {
@@ -1141,7 +1166,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                                 children: [
                                   AdwBadge(
                                     label: commit.type,
-                                    variant: switch (commit.type.toLowerCase()) {
+                                    variant: switch (
+                                        commit.type.toLowerCase()) {
                                       'feat' => AdwBadgeVariant.accent,
                                       'fix' => AdwBadgeVariant.success,
                                       'refactor' => AdwBadgeVariant.warning,
@@ -1192,9 +1218,9 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
           ),
         ),
 
-        // Right Pane: Libadwaita Policy & Commit Inspector (~380px)
+        // Right Pane: Libadwaita Policy & Commit Inspector
         Container(
-          width: 380,
+          width: inspectorWidth,
           decoration: BoxDecoration(
             color: tokens.viewBg,
             border: Border(
@@ -1257,7 +1283,8 @@ class _LinuxShellScreenState extends ConsumerState<LinuxShellScreen> {
                 // Group 1: Atomic PR Guardrail Compliance
                 AdwPreferencesGroup(
                   title: 'GUARDRAIL COMPLIANCE',
-                  description: 'Policy validation against current repository rules.',
+                  description:
+                      'Policy validation against current repository rules.',
                   children: [
                     AdwActionRow(
                       icon: Icon(
@@ -1363,8 +1390,7 @@ class _AdwPreferencesDialog extends ConsumerStatefulWidget {
       _AdwPreferencesDialogState();
 }
 
-class _AdwPreferencesDialogState
-    extends ConsumerState<_AdwPreferencesDialog> {
+class _AdwPreferencesDialogState extends ConsumerState<_AdwPreferencesDialog> {
   late double _maxLoc;
   late int _maxFiles;
   late bool _enforceConventional;
@@ -1378,15 +1404,25 @@ class _AdwPreferencesDialogState
     _enforceConventional = policy.enforceConventionalCommits;
   }
 
-  void _saveSettings() {
+  Future<void> _saveSettings() async {
     final updatedPolicy = GuardrailPolicy(
       maxLocPerCommit: _maxLoc.toInt(),
       maxFilesPerCommit: _maxFiles,
       enforceConventionalCommits: _enforceConventional,
     );
 
-    ref.read(workspaceProvider.notifier).updateGuardrailPolicy(updatedPolicy);
-    Navigator.of(context).pop();
+    try {
+      await ref
+          .read(workspaceProvider.notifier)
+          .updateGuardrailPolicy(updatedPolicy);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save slicing rules: $error')),
+        );
+      }
+    }
   }
 
   @override
@@ -1480,8 +1516,8 @@ class _AdwPreferencesDialogState
                     trailing: DropdownButton<int>(
                       value: _maxFiles,
                       items: [1, 2, 3, 5, 8]
-                          .map((n) =>
-                              DropdownMenuItem(value: n, child: Text('$n files')))
+                          .map((n) => DropdownMenuItem(
+                              value: n, child: Text('$n files')))
                           .toList(),
                       onChanged: (val) {
                         if (val != null) setState(() => _maxFiles = val);

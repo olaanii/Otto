@@ -4,6 +4,28 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/presentation/platform/windows/workspace_split.dart';
 
 void main() {
+  testWidgets('narrow inspector minimum preserves the main workspace',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(620, 500);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const inspector = Key('narrow-inspector');
+
+    await tester.pumpWidget(const MaterialApp(
+        home: WorkspaceSplit(
+      initialWidth: 390,
+      minimumWidth: 280,
+      children: [
+        Expanded(child: SizedBox()),
+        SizedBox(key: inspector),
+      ],
+    )));
+
+    expect(tester.getSize(find.byKey(inspector)).width, 280);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'nested panels resize independently and restore after window changes',
       (tester) async {

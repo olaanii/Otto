@@ -275,6 +275,23 @@ export class OttoDaemonClient {
     return this.request<WorkspaceState>('/api/state');
   }
 
+  public async reportAgentActivity(params: {
+    agentId: string;
+    workspacePath: string;
+    activeFiles: string[];
+    status: 'active' | 'working' | 'saved' | 'idle';
+  }): Promise<{ ok: boolean }> {
+    return this.request<{ ok: boolean }>('/api/agents/activity', {
+      method: 'POST',
+      body: {
+        sourceAgent: params.agentId,
+        workspacePath: params.workspacePath,
+        filesTouched: params.activeFiles,
+        agentAction: params.status,
+      },
+    });
+  }
+
   public async analyzeDiff(params: DaemonAnalyzeRequest = {}): Promise<DaemonAnalyzeResponse> {
     try {
       return await this.request<DaemonAnalyzeResponse>('/api/git/analyze', {

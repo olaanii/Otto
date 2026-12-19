@@ -1,9 +1,16 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 
 typedef SessionDirectoryProvider = Future<Directory> Function();
+
+/// Legacy fingerprints were JSON arrays containing complete diff lines.
+/// Compact those on read and write without hashing a saved digest twice.
+String scopeFingerprint(String value) => value.startsWith('[')
+    ? 'sha256:${sha256.convert(utf8.encode(value))}'
+    : value;
 
 class LocalPromptMessage {
   const LocalPromptMessage({
@@ -78,9 +85,10 @@ class LocalPromptSelectedScopeSnapshot {
   Map<String, Object?> toJson() => {
         'repositoryPath': repositoryPath,
         'branch': branch,
-        'workingSnapshotFingerprint': workingSnapshotFingerprint,
+        'workingSnapshotFingerprint':
+            scopeFingerprint(workingSnapshotFingerprint),
         'sliceId': sliceId,
-        'hunkFingerprints': hunkFingerprints,
+        'hunkFingerprints': hunkFingerprints.map(scopeFingerprint).toList(),
       };
 
   static LocalPromptSelectedScopeSnapshot? fromJson(Object? value) {
@@ -107,9 +115,9 @@ class LocalPromptSelectedScopeSnapshot {
     return LocalPromptSelectedScopeSnapshot(
       repositoryPath: repositoryPath,
       branch: branch,
-      workingSnapshotFingerprint: snapshot,
+      workingSnapshotFingerprint: scopeFingerprint(snapshot),
       sliceId: sliceId,
-      hunkFingerprints: fingerprints,
+      hunkFingerprints: fingerprints.map(scopeFingerprint).toList(),
     );
   }
 }
@@ -189,7 +197,20 @@ class LocalPromptSession {
       );
 
   String get title {
-    final firstLine = prompt
+    var source = prompt;
+    if (prompt.trim().toLowerCase() == '/watch') {
+      final followUp = messages.where((message) =>
+          message.role == 'user' &&
+          message.text.trim().isNotEmpty &&
+          !message.text.trimLeft().startsWith('/')).firstOrNull;
+      if (followUp == null) {
+        final time = createdAt.toLocal();
+        String two(int value) => value.toString().padLeft(2, '0');
+        return 'Live grouping · ${two(time.hour)}:${two(time.minute)}';
+      }
+      source = followUp.text;
+    }
+    final firstLine = source
         .split(RegExp(r'\r?\n'))
         .map((line) => line.trim())
         .firstWhere((line) => line.isNotEmpty, orElse: () => 'New session');

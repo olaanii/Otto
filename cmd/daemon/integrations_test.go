@@ -548,10 +548,52 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	if dryResp["status"] != "planned" {
 		t.Errorf("expected planned status on dry_run rebase, got %v", dryResp)
 	}
+	confirmationToken, _ := dryResp["confirmation_token"].(string)
+	if confirmationToken == "" {
+		t.Fatal("dry_run rebase did not issue an approval token")
+	}
+	missingApproval := httptest.NewRecorder()
+	missingBody, _ := json.Marshal(map[string]any{"ordered_commit_ids": []string{p2ID, p1ID}})
+	mux.ServeHTTP(missingApproval, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(missingBody)))
+	if missingApproval.Code != http.StatusConflict {
+		t.Fatalf("rebase without approval should be rejected, got %d: %s", missingApproval.Code, missingApproval.Body.String())
+	}
+
+	// A preview is bound to the exact staged plan; changing it invalidates the token.
+	server.mu.Lock()
+	originalStack := append([]AtomicCommitUnit(nil), server.state.StagedAtomicStack...)
+	server.state.StagedAtomicStack[0].ConventionalHeader += " (changed)"
+	server.mu.Unlock()
+	staleApproval := httptest.NewRecorder()
+	staleBody, _ := json.Marshal(map[string]any{
+		"ordered_commit_ids": []string{p2ID, p1ID},
+		"confirmation_token": confirmationToken,
+	})
+	mux.ServeHTTP(staleApproval, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(staleBody)))
+	if staleApproval.Code != http.StatusConflict {
+		t.Fatalf("rebase with a stale plan token should be rejected, got %d: %s", staleApproval.Code, staleApproval.Body.String())
+	}
+	server.mu.Lock()
+	server.state.StagedAtomicStack = originalStack
+	server.mu.Unlock()
+
+	// Re-preview the restored plan and use its one-time confirmation token.
+	rebaseDryAgain := httptest.NewRecorder()
+	mux.ServeHTTP(rebaseDryAgain, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(rebaseDry)))
+	if rebaseDryAgain.Code != http.StatusOK {
+		t.Fatalf("refreshed dry_run rebase failed (%d): %s", rebaseDryAgain.Code, rebaseDryAgain.Body.String())
+	}
+	var refreshedDryResp map[string]any
+	_ = json.Unmarshal(rebaseDryAgain.Body.Bytes(), &refreshedDryResp)
+	confirmationToken, _ = refreshedDryResp["confirmation_token"].(string)
+	if confirmationToken == "" {
+		t.Fatal("refreshed dry_run did not issue an approval token")
+	}
 
 	// Execute clean reorder rebase
 	rebaseExec, _ := json.Marshal(map[string]any{
 		"ordered_commit_ids": []string{p2ID, p1ID},
+		"confirmation_token": confirmationToken,
 	})
 	recRebase := httptest.NewRecorder()
 	mux.ServeHTTP(recRebase, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(rebaseExec)))
@@ -590,8 +632,18 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	}
 	server.mu.Unlock()
 
+	conflictPreview := httptest.NewRecorder()
+	conflictPreviewBody := []byte(`{"dry_run":true}`)
+	mux.ServeHTTP(conflictPreview, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(conflictPreviewBody)))
+	if conflictPreview.Code != http.StatusOK {
+		t.Fatalf("conflict rebase preview failed (%d): %s", conflictPreview.Code, conflictPreview.Body.String())
+	}
+	var conflictPlan map[string]any
+	_ = json.Unmarshal(conflictPreview.Body.Bytes(), &conflictPlan)
+	conflictToken, _ := conflictPlan["confirmation_token"].(string)
+	conflictExecBody, _ := json.Marshal(map[string]any{"confirmation_token": conflictToken})
 	recConflict := httptest.NewRecorder()
-	mux.ServeHTTP(recConflict, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader([]byte(`{}`))))
+	mux.ServeHTTP(recConflict, httptest.NewRequest(http.MethodPost, "/api/git/rebase", bytes.NewReader(conflictExecBody)))
 	if recConflict.Code != http.StatusConflict {
 		t.Fatalf("expected 409 Conflict on real rebase conflict, got %d: %s", recConflict.Code, recConflict.Body.String())
 	}

@@ -10,12 +10,14 @@ class WorkspaceSplit extends StatefulWidget {
     required this.initialWidth,
     this.leading = false,
     this.enabled = true,
+    this.minimumWidth,
   });
 
   final List<Widget> children;
   final double initialWidth;
   final bool leading;
   final bool enabled;
+  final double? minimumWidth;
 
   @override
   State<WorkspaceSplit> createState() => _WorkspaceSplitState();
@@ -39,7 +41,8 @@ class _WorkspaceSplitState extends State<WorkspaceSplit> {
   Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, constraints) {
       final reserve = widget.leading ? 620.0 : 360.0;
-      final minimum = widget.leading ? 230.0 : widget.initialWidth - 40;
+      final minimum = widget.minimumWidth ??
+          (widget.leading ? 230.0 : widget.initialWidth - 40);
       final maximum = (constraints.maxWidth - reserve)
           .clamp(minimum, widget.leading ? 460.0 : 600.0)
           .toDouble();

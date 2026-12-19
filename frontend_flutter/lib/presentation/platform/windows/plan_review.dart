@@ -1,3 +1,7 @@
+import 'dart:async';
+
+import 'review_question.dart';
+import '../../../domain/usecases/group_local_changes.dart';
 import 'desktop_controls.dart' as desk;
 import 'package:flutter/material.dart';
 import 'plan_checks.dart';
@@ -10,6 +14,48 @@ import '../../../domain/models/diff_hunk.dart';
 import '../../../domain/models/guardrail_policy.dart';
 import '../../../domain/usecases/review_changes.dart';
 
+typedef DraftView = ({String? scope, bool markdown, bool detailed});
+
+typedef _DraftChange = ({String title, Set<String> paths});
+final _partSuffix = RegExp(r' \(part ([0-9]+) of ([0-9]+)\)$');
+
+// Collapse only consecutive, equally titled parts of the same file. Preserve
+// the exact order and boundaries of edits, reorders and multi-file commits.
+List<_DraftChange> _compactChanges(List<_DraftChange> changes) {
+  final rows = <_DraftChange>[];
+  for (var i = 0; i < changes.length; i++) {
+    final row = changes[i];
+    final match = _partSuffix.firstMatch(row.title);
+    if (match == null || row.paths.length != 1) {
+      rows.add(row);
+      continue;
+    }
+    final first = int.tryParse(match[1]!);
+    final total = int.tryParse(match[2]!);
+    if (first == null || total == null || first < 1 || first >= total) {
+      rows.add(row);
+      continue;
+    }
+    final title = row.title.substring(0, match.start);
+    var last = first;
+    while (last < total && i + 1 < changes.length) {
+      final next = changes[i + 1];
+      if (next.paths.length != 1 ||
+          next.paths.single != row.paths.single ||
+          next.title != '$title (part ${last + 1} of $total)') break;
+      last++;
+      i++;
+    }
+    rows.add(last == first
+        ? row
+        : (title: '$title (parts $first–$last of $total)', paths: row.paths));
+  }
+  return rows;
+}
+
+String _clock(Duration elapsed) =>
+    '${elapsed.inMinutes}:${elapsed.inSeconds.remainder(60).toString().padLeft(2, '0')}';
+
 class PlanReview extends StatefulWidget {
   const PlanReview({
     super.key,
@@ -18,8 +64,14 @@ class PlanReview extends StatefulWidget {
     required this.repository,
     required this.verify,
     required this.checks,
+    required this.retryTargets,
+    required this.unfinishedTargets,
     required this.policy,
     required this.omittedFiles,
+    this.canAsk = false,
+    this.onReviewSlicingRules,
+    this.refreshLive,
+    this.previousView,
   });
 
   final List<AtomicCommitUnit> commits;
@@ -27,8 +79,14 @@ class PlanReview extends StatefulWidget {
   final String repository;
   final Future<bool> Function() verify;
   final PlanChecks checks;
+  final Set<String> retryTargets;
+  final Set<String> unfinishedTargets;
   final GuardrailPolicy policy;
   final List<String> omittedFiles;
+  final bool canAsk;
+  final Future<void> Function()? onReviewSlicingRules;
+  final ValueChanged<DraftView>? refreshLive;
+  final DraftView? previousView;
 
   @override
   State<PlanReview> createState() => _PlanReviewState();
@@ -36,14 +94,19 @@ class PlanReview extends StatefulWidget {
 
 class _PlanReviewState extends State<PlanReview> {
   String? selected;
+  bool chooseScope = false;
   bool raw = false;
+  bool detailed = false;
   late final folders = _folderDrafts();
 
   Map<String, List<AtomicCommitUnit>> _folderDrafts() {
     final groups = <String, List<AtomicCommitUnit>>{};
+    final sources =
+        matchingTestSources(changed.map((f) => f.replaceAll('\\', '/')));
     for (final commit in widget.commits) {
       final paths = widget.membership[commit.id]!.map((h) {
-        final path = h.filePath.replaceAll('\\', '/');
+        final original = h.filePath.replaceAll('\\', '/');
+        final path = sources[original] ?? original;
         final end = path.lastIndexOf('/');
         return end < 0 ? '.' : path.substring(0, end);
       }).toSet();
@@ -76,6 +139,14 @@ class _PlanReviewState extends State<PlanReview> {
     for (final commit in widget.commits) commit.id: validate(commit),
   }..removeWhere((_, reasons) => reasons.isEmpty);
 
+  int get unavoidablyLargeHunks => widget.commits
+      .where((commit) => blockers.containsKey(commit.id))
+      .expand((commit) => widget.membership[commit.id] ?? const <DiffHunk>[])
+      .where((hunk) =>
+          hunk.additionsCount + hunk.deletionsCount >
+          widget.policy.maxLocPerCommit)
+      .length;
+
   List<String> validate(AtomicCommitUnit commit) {
     final hunks = widget.membership[commit.id]!;
     return widget.policy.validateCommit(commit.copyWith(
@@ -87,28 +158,53 @@ class _PlanReviewState extends State<PlanReview> {
 
   late final changed =
       widget.membership.values.expand((h) => h).map((h) => h.filePath).toSet();
-  late final targets = changed
-      .where((f) => f.endsWith('_test.dart') || f.endsWith('_test.go'))
-      .toSet()
-      .toList()
-    ..sort();
-  late final enabled = widget.checks.selection?.toSet() ?? targets.toSet();
+  late final targets = changed.where(isSupportedTest).toSet().toList()..sort();
+  late final Set<String> enabled;
 
   @override
   void initState() {
     super.initState();
+    final view = widget.previousView;
+    raw = view?.markdown ?? false;
+    detailed = view?.detailed ?? false;
+    final scope = view?.scope;
+    if (scope != null) {
+      if (scope.startsWith('folder:') &&
+          folders.containsKey(scope.substring(7))) {
+        selected = scope;
+      } else {
+        // A regroup can assign the same ordinal to a different commit.
+        chooseScope = true;
+      }
+    }
     widget.checks.addListener(_update);
-    targets.addAll(enabled.difference(targets.toSet()));
+    final saved = widget.checks.selection;
+    // A saved path is eligible only if this snapshot still offers it.
+    enabled = saved?.intersection(targets.toSet()) ?? targets.toSet();
     final root = widget.repository;
-    final sources = changed.difference(targets.toSet()).toList();
+    final coveredPackages = targets.map(goPackage).whereType<String>().toSet();
+    final sources = changed
+        .difference(targets.toSet())
+        .where((path) => !coveredPackages.contains(goPackage(path)))
+        .toList();
     if (sources.isEmpty) return;
     discoverRelatedTests(root, sources).then((matches) {
       if (!mounted || matches.isEmpty) return;
       setState(() {
         // Never expand an existing selection after the user has reviewed it.
-        final selected = enabled;
+        final firstTargets = targets.isEmpty && widget.checks.selection == null;
         targets.addAll(matches.where((path) => !targets.contains(path)));
-        if (selected.isEmpty && targets.isNotEmpty) expandedTargets = true;
+        if (saved != null &&
+            identical(saved, widget.checks.selection) &&
+            !running &&
+            !stale &&
+            preview == null) {
+          enabled.addAll(matches.where(saved.contains));
+        }
+        if (firstTargets) {
+          enabled.addAll(targets);
+          expandedTargets = true;
+        }
       });
     });
   }
@@ -128,7 +224,7 @@ class _PlanReviewState extends State<PlanReview> {
     }
     if (!mounted) return false;
     if (!valid) widget.checks.invalidate();
-    return valid;
+    return valid && !stale;
   }
 
   void _update() {
@@ -140,23 +236,54 @@ class _PlanReviewState extends State<PlanReview> {
     widget.checks.run(enabled);
   }
 
-  String draft() {
-    final folder =
-        selected?.startsWith('folder:') == true ? selected!.substring(7) : null;
-    final commits = folder != null
-        ? folders[folder]!
-        : widget.commits
-            .where((c) => selected == null || selected == 'commit:${c.id}')
-            .toList();
+  String? get draftFolder =>
+      selected?.startsWith('folder:') == true ? selected!.substring(7) : null;
+
+  List<AtomicCommitUnit> get draftCommits {
+    final folder = draftFolder;
+    if (folder != null) return folders[folder]!;
+    if (selected == null) return widget.commits;
+    return widget.commits.where((c) => selected == 'commit:${c.id}').toList();
+  }
+
+  Set<String> get draftTargets {
+    final files = draftCommits
+        .expand((c) => widget.membership[c.id]!)
+        .map((h) => h.filePath)
+        .toSet();
+    return matchingTargets(files, targets);
+  }
+
+  List<_DraftChange> get changes => [
+        for (final commit in draftCommits)
+          (
+            title: commit.conventionalTitle,
+            paths: widget.membership[commit.id]!.map((h) => h.filePath).toSet()
+          ),
+      ];
+
+  String draft([List<_DraftChange>? rows]) {
+    final folder = draftFolder;
+    final commits = draftCommits;
     final hunks = commits.expand((c) => widget.membership[c.id]!);
     final files = hunks.map((h) => h.filePath).toSet();
     final issues = selected == null ? findings : reviewAdditions(hunks);
     final checks = result;
-    final relevant = selected == null ||
-        checks == null ||
-        checks.checkedFiles
+    final outcomes = widget.checks.outcomes;
+    final attempted = checks?.checkedFiles
             .map((path) => path.replaceAll('\\', '/'))
-            .any(files.expand(testCandidates).toSet().contains);
+            .toSet() ??
+        <String>{};
+    attempted.addAll(outcomes.keys);
+    final scopeTargets = matchingTargets(files,
+        {...attempted, ...targets.map((path) => path.replaceAll('\\', '/'))});
+    final matching = attempted.intersection(scopeTargets).toList()..sort();
+    final requested = widget.checks.requested;
+    final skipped = targets
+        .map((path) => path.replaceAll('\\', '/'))
+        .where((path) => selected == null || scopeTargets.contains(path))
+        .toSet()
+        .difference(attempted);
     return [
       if (folder != null)
         '# Changes in `$folder`'
@@ -164,11 +291,10 @@ class _PlanReviewState extends State<PlanReview> {
         '# ${commits.length == 1 ? commits.first.conventionalTitle : 'Changes across ${files.length} files'}',
       '',
       '## Proposed changes',
-      for (final commit in commits) ...[
-        '- ${commit.conventionalTitle}',
-        for (final path
-            in widget.membership[commit.id]!.map((h) => h.filePath).toSet())
-          '  - `$path`',
+      for (final row
+          in rows ?? (detailed ? changes : _compactChanges(changes))) ...[
+        '- ${row.title}',
+        for (final path in row.paths) '  - `$path`',
       ],
       '',
       '## Review notes',
@@ -181,16 +307,62 @@ class _PlanReviewState extends State<PlanReview> {
       for (final issue in issues) '- ${issue.label}',
       '',
       '## Working tree checks',
-      if (!relevant)
-        'No matching test target was run for this proposal.'
-      else if (checks == null)
+      if (running)
+        'Checks in progress.'
+      else if (outcomes.isNotEmpty &&
+          (selected == null || matching.isNotEmpty)) ...[
+        'Latest result per test file for this working tree.',
+        for (final entry in outcomes.entries)
+          if (selected == null || scopeTargets.contains(entry.key))
+            '  - ${entry.value.name} · `${entry.key}`',
+      ] else if (checks == null)
         'Not run in this review.'
-      else ...[
+      else if (selected != null && matching.isEmpty)
+        'No matching test target was run for this proposal.'
+      else if (checks.fileStatuses.isNotEmpty) ...[
+        if (selected == null) '${checks.status.name} · ${checks.summary}',
+        for (final entry in checks.fileStatuses.entries)
+          if (selected == null ||
+              matching.contains(entry.key.replaceAll('\\', '/')))
+            '  - ${entry.value.name} · `${entry.key}`',
+      ] else if (selected != null) ...[
+        'Plan run ${checks.status.name} · ${matching.length} matching test ${matching.length == 1 ? "file" : "files"} started.',
+        for (final path in matching) '  - `$path`',
+      ] else ...[
         '${checks.status.name} · ${checks.summary}',
         if (checks.command.isNotEmpty) 'Commands started · ${checks.command}',
       ],
+      if (!running &&
+          (checks != null || outcomes.isNotEmpty) &&
+          skipped.isNotEmpty) ...[
+        'Not run · ${skipped.length} matching test ${skipped.length == 1 ? "file" : "files"}.',
+        for (final path in skipped)
+          '  - ${requested.contains(path) ? "Selected but not started" : "Not selected"} · `$path`',
+      ],
     ].join('\n');
   }
+
+  Widget questionButton(String question, {String label = 'Draft question'}) =>
+      Align(
+          alignment: Alignment.centerLeft,
+          child: Tooltip(
+              message:
+                  'Prepare an editable chat draft. Nothing is sent until you choose a provider and send it.',
+              child: desk.SurfaceAction(
+                  bare: true,
+                  icon: const Icon(Icons.chat_bubble_outline, size: 15),
+                  onPressed: running || verifying || stale
+                      ? null
+                      : () async {
+                          setState(() => verifying = true);
+                          try {
+                            if (await verify() && mounted && !stale)
+                              Navigator.pop(context, question);
+                          } finally {
+                            if (mounted) setState(() => verifying = false);
+                          }
+                        },
+                  child: Text(label))));
 
   Future<void> copy() async {
     setState(() {
@@ -214,6 +386,19 @@ class _PlanReviewState extends State<PlanReview> {
   @override
   Widget build(BuildContext context) {
     final busy = running || verifying;
+    final scoped = selected == null ? null : draftTargets;
+    final unfinished = targets
+        .where((path) =>
+            widget.unfinishedTargets.contains(path.replaceAll('\\', '/')))
+        .toSet();
+    final retry = targets
+        .where(
+            (path) => widget.retryTargets.contains(path.replaceAll('\\', '/')))
+        .toSet();
+    final related = targets
+        .where((file) => !changed.contains(file) && !enabled.contains(file))
+        .toList();
+
     final checks = result;
     final left =
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -231,6 +416,28 @@ class _PlanReviewState extends State<PlanReview> {
               '${widget.omittedFiles.length} ${widget.omittedFiles.length == 1 ? 'file' : 'files'} excluded',
           ].join(' · ')),
           children: [
+            if (blockers.isNotEmpty)
+              desk.Detail(
+                title: const Text('Why these groups are blocked'),
+                subtitle: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(unavoidablyLargeHunks > 0
+                        ? '$unavoidablyLargeHunks individual diff ${unavoidablyLargeHunks == 1 ? 'hunk exceeds' : 'hunks exceed'} the ${widget.policy.maxLocPerCommit}-line limit. Otto will not invent split points. If your team permits larger commits, adjust the LOC limit.'
+                        : 'These groups exceed the current commit guardrails. If your team permits different limits, adjust the slicing rules.'),
+                    if (widget.onReviewSlicingRules != null)
+                      desk.SurfaceAction(
+                        bare: true,
+                        icon: const Icon(Icons.tune_rounded, size: 15),
+                        onPressed: widget.onReviewSlicingRules == null
+                            ? null
+                            : () =>
+                                unawaited(widget.onReviewSlicingRules!.call()),
+                        child: const Text('Open slicing rules'),
+                      ),
+                  ],
+                ),
+              ),
             for (final c in widget.commits)
               if (blockers.containsKey(c.id))
                 desk.Detail(
@@ -246,11 +453,16 @@ class _PlanReviewState extends State<PlanReview> {
       const desk.Hairline(height: 26),
       const _Heading(Icons.manage_search_rounded, 'Code review'),
       Text(
-          'Added lines · ${findings.length} potential ${findings.length == 1 ? 'issue' : 'issues'}',
+          'Pattern scan · ${findings.length} ${findings.length == 1 ? 'warning' : 'warnings'} in added lines',
           style: desk.face(13, weight: FontWeight.w500)),
       const SizedBox(height: 4),
       const Text(
-          'Scans for merge markers, focused tests, breakpoints, empty catches, JS/TS assignments and mutable Python defaults.'),
+          'Fast local checks can miss semantic bugs and flag harmless patterns. Review the diff and run relevant tests. Scans include merge markers, breakpoints, empty catches and common Dart, Go, JS/TS and Python mistakes.'),
+      if (widget.canAsk)
+        questionButton(
+          'Review the diff I attach for likely correctness bugs, behavioral regressions, security issues, and missing tests. Return only actionable findings with severity, file and line, concise evidence, and a minimal fix. State assumptions and ask for missing context. Do not edit files, run commands, stage, commit, or publish.',
+          label: 'Prepare agent review',
+        ),
       for (final issue in findings)
         desk.Fold(
           warning: true,
@@ -261,15 +473,16 @@ class _PlanReviewState extends State<PlanReview> {
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 13)),
             const SizedBox(height: 8),
             Text(issue.suggestion),
+            if (widget.canAsk) questionButton(findingQuestion(issue)),
           ],
         ),
       const desk.Hairline(height: 26),
       const _Heading(Icons.terminal_rounded, 'Working tree checks'),
       if (targets.isEmpty)
-        const Text('No matching Flutter or Go test files found.')
+        const Text('No matching Flutter, Go or Python test files found.')
       else ...[
         const Text(
-            'Runs selected Flutter tests and Go packages on this computer. Stops at the first failure.'),
+            'Runs selected Flutter, Python, Node and Jest tests and Go packages on this computer. Python checks use pytest. Stops at the first failure.'),
         if (targets.length > 4)
           Align(
             alignment: Alignment.centerLeft,
@@ -283,6 +496,75 @@ class _PlanReviewState extends State<PlanReview> {
                   '${enabled.length} of ${targets.length} test files selected'),
             ),
           ),
+        if (unfinished.isNotEmpty && !retry.containsAll(unfinished))
+          Align(
+              alignment: Alignment.centerLeft,
+              child: desk.SurfaceAction(
+                bare: true,
+                icon: const Icon(Icons.playlist_add_check),
+                onPressed: busy || stale
+                    ? null
+                    : () => setState(() {
+                          enabled
+                            ..clear()
+                            ..addAll(unfinished);
+                          updateSelection();
+                        }),
+                child: Text('Select unfinished checks (${unfinished.length})'),
+              )),
+        if (retry.isNotEmpty)
+          Align(
+              alignment: Alignment.centerLeft,
+              child: desk.SurfaceAction(
+                bare: true,
+                icon: const Icon(Icons.replay),
+                onPressed: busy || stale
+                    ? null
+                    : () => setState(() {
+                          enabled
+                            ..clear()
+                            ..addAll(retry);
+                          updateSelection();
+                        }),
+                child: Text('Select previously failed tests (${retry.length})'),
+              )),
+        if (scoped != null)
+          if (scoped.isEmpty)
+            const Text(
+                'No matching tests found for this draft. The plan selection is unchanged.')
+          else if (scoped.length == enabled.length &&
+              enabled.containsAll(scoped))
+            const Text('Only matching tests for this draft are selected.')
+          else
+            Align(
+                alignment: Alignment.centerLeft,
+                child: desk.SurfaceAction(
+                  bare: true,
+                  icon: const Icon(Icons.filter_alt_outlined),
+                  onPressed: busy || stale
+                      ? null
+                      : () => setState(() {
+                            enabled
+                              ..clear()
+                              ..addAll(scoped);
+                            updateSelection();
+                          }),
+                  child: Text('Select only draft tests (${scoped.length})'),
+                )),
+        if (related.isNotEmpty)
+          Align(
+              alignment: Alignment.centerLeft,
+              child: desk.SurfaceAction(
+                bare: true,
+                icon: const Icon(Icons.add),
+                onPressed: busy || stale
+                    ? null
+                    : () => setState(() {
+                          enabled.addAll(related);
+                          updateSelection();
+                        }),
+                child: Text('Include related tests (${related.length})'),
+              )),
         if (targets.length <= 4 || expandedTargets) ...[
           if (targets.length > 1)
             Align(
@@ -307,9 +589,13 @@ class _PlanReviewState extends State<PlanReview> {
           for (final file in targets)
             desk.ToggleRow(
                 title: Text(file),
-                subtitle: changed.contains(file)
-                    ? null
-                    : const Text('Related test · unchanged'),
+                subtitle: file.endsWith('_test.go')
+                    ? Text(changed.contains(file)
+                        ? 'Runs the whole Go package'
+                        : 'Related test · runs the whole Go package')
+                    : changed.contains(file)
+                        ? null
+                        : const Text('Related test · unchanged'),
                 value: enabled.contains(file),
                 onChanged: busy || stale
                     ? null
@@ -354,7 +640,12 @@ class _PlanReviewState extends State<PlanReview> {
             },
           ),
         if (running) ...[
-          const Text('Running checks…'),
+          Text(widget.checks.progress ?? 'Running checks…'),
+          StreamBuilder<int>(
+            stream: Stream.periodic(const Duration(seconds: 1), (i) => i),
+            builder: (_, __) => Text('Elapsed ${_clock(widget.checks.elapsed)}',
+                style: desk.face(12, color: desk.quiet)),
+          ),
           desk.SurfaceAction(
               bare: true,
               onPressed: widget.checks.stop,
@@ -367,9 +658,16 @@ class _PlanReviewState extends State<PlanReview> {
                   child: Text('Run selected checks (${enabled.length})'))),
         if (checks != null) ...[
           Text(checks.summary),
+          if (checks.duration > Duration.zero)
+            Text('Check time ${_clock(checks.duration)}',
+                style: desk.face(12, color: desk.quiet)),
           if (checks.failureExcerpt case final excerpt?)
             SelectableText(excerpt,
                 style: TextStyle(color: Theme.of(context).colorScheme.error)),
+          if (widget.canAsk &&
+              (checks.status == SliceCheckStatus.failed ||
+                  checks.status == SliceCheckStatus.timedOut))
+            questionButton(checkQuestion(checks)),
           if (checks.output.isNotEmpty)
             desk.Fold(
                 title: const Text('Check output'),
@@ -377,6 +675,9 @@ class _PlanReviewState extends State<PlanReview> {
         ],
       ],
     ]);
+    final allChanges = changes;
+    final compact = _compactChanges(allChanges);
+    final markdown = draft(detailed ? allChanges : compact);
     final right =
         Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       Row(children: [
@@ -412,6 +713,7 @@ class _PlanReviewState extends State<PlanReview> {
             ? null
             : (value) => setState(() {
                   selected = value == '' ? null : value;
+                  chooseScope = false;
                   notice = null;
                 }),
       ),
@@ -419,14 +721,30 @@ class _PlanReviewState extends State<PlanReview> {
         Padding(
             padding: const EdgeInsets.only(top: 8),
             child: Text(
-                'Folder drafts include only commits entirely within that folder.',
+                'Folder drafts include matching tests. Commits spanning multiple source folders stay separate.',
                 style: desk.face(11, color: desk.quiet))),
       const SizedBox(height: 16),
+      if (compact.length < allChanges.length)
+        Align(
+            alignment: Alignment.centerLeft,
+            child: desk.SurfaceAction(
+              bare: true,
+              icon: Icon(detailed ? Icons.unfold_less : Icons.unfold_more),
+              onPressed: verifying
+                  ? null
+                  : () => setState(() {
+                        detailed = !detailed;
+                        notice = null;
+                      }),
+              child: Text(detailed
+                  ? 'Summarize split commits'
+                  : 'List all ${allChanges.length} commits'),
+            )),
       if (raw)
-        SelectableText(draft(),
+        SelectableText(markdown,
             style: desk.face(12).copyWith(fontFamily: 'Consolas'))
       else
-        _DraftBody(draft()),
+        _DraftBody(markdown),
     ]);
     Widget pane(Widget child) => SingleChildScrollView(
         primary: false, padding: const EdgeInsets.all(22), child: child);
@@ -505,13 +823,17 @@ class _PlanReviewState extends State<PlanReview> {
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 18, vertical: 12),
                                   child: Row(children: [
-                                    if (stale || notice != null)
+                                    if (stale || chooseScope || notice != null)
                                       Expanded(
                                           child: Semantics(
                                               liveRegion: true,
                                               child: Text(stale
-                                                  ? 'Could not verify this plan. Close and regroup before continuing.'
-                                                  : notice!)))
+                                                  ? widget.refreshLive == null
+                                                      ? 'Could not verify this plan. Close and regroup before continuing.'
+                                                      : 'This preview is out of date. Refresh to review the latest changes.'
+                                                  : chooseScope
+                                                      ? 'The previous scope changed. Choose a draft before copying.'
+                                                      : notice!)))
                                     else
                                       const Spacer(),
                                     desk.SurfaceAction(
@@ -521,11 +843,31 @@ class _PlanReviewState extends State<PlanReview> {
                                             ? 'Continue in background'
                                             : 'Close')),
                                     const SizedBox(width: 8),
-                                    desk.SurfaceAction(
+                                    if (stale && widget.refreshLive != null)
+                                      desk.SurfaceAction(
                                         primary: true,
-                                        icon: const Icon(Icons.copy_rounded),
-                                        onPressed: stale || busy ? null : copy,
-                                        child: const Text('Copy draft')),
+                                        icon: const Icon(Icons.refresh_rounded),
+                                        onPressed: busy
+                                            ? null
+                                            : () => widget.refreshLive!((
+                                                  scope: chooseScope
+                                                      ? widget
+                                                          .previousView?.scope
+                                                      : selected,
+                                                  markdown: raw,
+                                                  detailed: detailed
+                                                )),
+                                        child: const Text('Refresh review'),
+                                      )
+                                    else
+                                      desk.SurfaceAction(
+                                          primary: true,
+                                          icon: const Icon(Icons.copy_rounded),
+                                          onPressed:
+                                              stale || busy || chooseScope
+                                                  ? null
+                                                  : copy,
+                                          child: const Text('Copy draft')),
                                   ])),
                             ])))))));
   }

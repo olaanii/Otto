@@ -332,7 +332,7 @@ class _MacOSUnifiedToolbarState extends ConsumerState<MacOSUnifiedToolbar> {
                 )
               else
                 Icon(
-                  Icons.auto_awesome_rounded,
+                  Icons.edit_outlined,
                   size: 13,
                   color: MacOSTheme.systemPurple(isDark),
                 ),

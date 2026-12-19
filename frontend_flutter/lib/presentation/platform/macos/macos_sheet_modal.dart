@@ -201,14 +201,22 @@ class _MacOSSettingsSheetState extends ConsumerState<MacOSSettingsSheet> {
     _enforceConventional = policy.enforceConventionalCommits;
   }
 
-  void _saveSettings() {
+  Future<void> _saveSettings() async {
     final updated = GuardrailPolicy(
       maxLocPerCommit: _maxLoc.toInt(),
       maxFilesPerCommit: _maxFiles,
       enforceConventionalCommits: _enforceConventional,
     );
-    ref.read(workspaceProvider.notifier).updateGuardrailPolicy(updated);
-    Navigator.of(context).pop();
+    try {
+      await ref.read(workspaceProvider.notifier).updateGuardrailPolicy(updated);
+      if (mounted) Navigator.of(context).pop();
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Could not save slicing rules: $error')),
+        );
+      }
+    }
   }
 
   @override

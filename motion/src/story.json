@@ -1,0 +1,51 @@
+{
+  "colors": {
+    "window": "#202020",
+    "panel": "#2b2b2b",
+    "card": "#2f2f2f",
+    "line": "#3a3a3a",
+    "ground": "#141414",
+    "light": "#1b1b1b",
+    "accent": "#60cdff",
+    "success": "#6ccb5f",
+    "warning": "#fce100",
+    "error": "#ff99a4",
+    "add": "#1f3a2a",
+    "remove": "#3d2226",
+    "ink": "#f6f6f6",
+    "muted": "#b1b1b1"
+  },
+  "titles": [
+    "Your agent writes.",
+    "Otto slices it into atomic commits.",
+    "Stacked PRs that stay in order.",
+    "Safe by default.",
+    "Bring the subscriptions you already have.",
+    "Ctrl + Shift + K",
+    "Your agent writes. Otto organizes."
+  ],
+  "cta": "Download for Windows, macOS and Linux",
+  "agents": ["Antigravity", "Claude Code", "Cursor", "Codex", "Copilot"],
+  "commits": [
+    "feat: add session store",
+    "fix: refresh expired tokens",
+    "test: cover token refresh",
+    "docs: explain sessions"
+  ],
+  "labels": {
+    "connected": "Connected",
+    "signIn": "Sign in",
+    "detected": "CLI detected",
+    "blocked": "Blocked before staging",
+    "price": "$0 extra token fees",
+    "command": "Push Stack to GitHub",
+    "updated": "Stack updated",
+    "limits": "Slicing rules",
+    "changes": "Working changes",
+    "canvas": "Rebase canvas",
+    "message": "Commit message"
+  },
+  "seconds": [5, 9, 10, 9, 9, 8, 8],
+  "burnIn": false,
+  "audio": true
+}

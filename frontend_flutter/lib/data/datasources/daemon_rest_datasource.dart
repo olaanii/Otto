@@ -26,7 +26,12 @@ abstract class IDaemonRestDataSource {
     required List<List<DiffHunk>> partitionedHunks,
     required String newSliceTitle,
   });
-  Future<Map<String, dynamic>> rebaseStack(List<String> orderedCommitIds);
+  Future<Map<String, dynamic>> rebaseStack(
+    List<String> orderedCommitIds, {
+    required bool dryRun,
+    String? baseBranch,
+    String? confirmationToken,
+  });
   Future<void> pushStack({
     required List<String> commitIds,
     required bool openDraftPrs,
@@ -283,10 +288,20 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
 
   @override
   Future<Map<String, dynamic>> rebaseStack(
-      List<String> orderedCommitIds) async {
+    List<String> orderedCommitIds, {
+    required bool dryRun,
+    String? baseBranch,
+    String? confirmationToken,
+  }) async {
     final response = await apiClient.post<Map<String, dynamic>>(
       ApiEndpoints.rebase,
-      data: {'ordered_commit_ids': orderedCommitIds},
+      data: {
+        'ordered_commit_ids': orderedCommitIds,
+        'dry_run': dryRun,
+        if (baseBranch?.trim().isNotEmpty == true) 'base_branch': baseBranch,
+        if (confirmationToken?.isNotEmpty == true)
+          'confirmation_token': confirmationToken,
+      },
     );
     return response.data ?? <String, dynamic>{};
   }
@@ -296,10 +311,62 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     required List<String> commitIds,
     required bool openDraftPrs,
   }) async {
+    var selectedIds = commitIds;
+    if (selectedIds.isEmpty) {
+      final state = await getWorkspaceState();
+      selectedIds = extractMapList(
+        state,
+        const ['stagedAtomicStack', 'commits', 'stack'],
+      )
+          .map((unit) => unit['id']?.toString().trim() ?? '')
+          .where((id) => id.isNotEmpty)
+          .toList();
+      if (selectedIds.isEmpty) return;
+    }
+    final previewResponse = await apiClient.post<Map<String, dynamic>>(
+      ApiEndpoints.pushStack,
+      data: {
+        'commit_ids': selectedIds,
+        'dry_run': true,
+      },
+    );
+    final preview = previewResponse.data;
+    if (preview == null || preview['dryRun'] != true) {
+      throw StateError('The daemon did not return a publish review plan.');
+    }
+    final planned = preview['planned'];
+    if (planned is! List) {
+      throw StateError('The daemon returned an invalid publish review plan.');
+    }
+    final expectedCommits = <String, Map<String, String>>{};
+    for (final raw in planned.whereType<Map<dynamic, dynamic>>()) {
+      final row = Map<String, dynamic>.from(raw);
+      final id = row['id']?.toString().trim() ?? '';
+      final branch = row['branch']?.toString().trim() ?? '';
+      final sha = row['sha']?.toString().trim() ?? '';
+      if (row['blockedReason'] != null ||
+          id.isEmpty ||
+          branch.isEmpty ||
+          sha.isEmpty ||
+          expectedCommits.containsKey(id)) {
+        final reason = row['blockedReason']?.toString().trim();
+        throw StateError(reason?.isNotEmpty == true
+            ? reason!
+            : 'The daemon returned an incomplete publish review plan.');
+      }
+      expectedCommits[id] = {'branch': branch, 'sha': sha};
+    }
+    if (expectedCommits.length != planned.length ||
+        expectedCommits.length != selectedIds.length ||
+        selectedIds.any((id) => !expectedCommits.containsKey(id))) {
+      throw StateError(
+          'The daemon returned an incomplete publish review plan.');
+    }
     await apiClient.post<void>(
       ApiEndpoints.pushStack,
       data: {
-        'commit_ids': commitIds,
+        'commit_ids': selectedIds,
+        'expected_commits': expectedCommits,
         'open_draft_prs': openDraftPrs,
         'draft': openDraftPrs,
         'create_prs': true,
@@ -317,8 +384,9 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
       return [
         ...extractMapList(response.data, const ['providers']),
         if (clis is List &&
-            clis.whereType<Map<String, dynamic>>().any(
-                (cli) => cli['id'] == 'codex' && cli['installed'] == true))
+            clis
+                .whereType<Map<String, dynamic>>()
+                .any((cli) => cli['id'] == 'codex' && cli['installed'] == true))
           {
             'id': 'codex-chatgpt',
             'name': 'ChatGPT via Codex',

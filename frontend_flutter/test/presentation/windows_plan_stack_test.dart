@@ -14,7 +14,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   _Workspace(super.initial);
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -26,7 +28,7 @@ class _Workspace extends StateNotifier<WorkspaceState>
   void selectCommit(String? id) => state = state.copyWith(selectedCommitId: id);
 
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {}
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {}
 
   @override
   Future<AtomicCommitUnit?> commitSelectedHunks({

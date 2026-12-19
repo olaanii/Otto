@@ -1,0 +1,28 @@
+1
+00:00:01,700 --> 00:00:04,800
+Your agent writes.
+
+2
+00:00:05,400 --> 00:00:13,800
+Otto slices it into atomic commits.
+
+3
+00:00:14,400 --> 00:00:23,800
+Stacked PRs that stay in order.
+
+4
+00:00:24,400 --> 00:00:32,800
+Safe by default.
+
+5
+00:00:33,400 --> 00:00:41,800
+Bring the subscriptions you already have.
+
+6
+00:00:42,400 --> 00:00:49,800
+Ctrl + Shift + K
+
+7
+00:00:50,400 --> 00:00:57,800
+Your agent writes. Otto organizes.
+Download for Windows, macOS and Linux

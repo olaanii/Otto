@@ -99,8 +99,20 @@ class _FakeGitRepository implements IGitRepository {
   }
 
   @override
+  Future<Map<String, dynamic>> previewRebase(List<String> orderedCommitIds,
+          {String? baseBranch}) async =>
+      {
+        'ok': true,
+        'confirmation_token': 'test-token',
+        'confirmation_expires_at':
+            DateTime.now().add(const Duration(minutes: 1)).toIso8601String(),
+      };
+
+  @override
   Future<StackDependencyGraph> rebaseAndReorderStack(
-      List<String> orderedCommitIds) async {
+      List<String> orderedCommitIds,
+      {required String confirmationToken,
+      String? baseBranch}) async {
     recordedRebaseOrders.add(List<String>.from(orderedCommitIds));
     final byId = {for (final c in currentGraph.commits) c.id: c};
     currentGraph = StackDependencyGraph(
@@ -142,7 +154,9 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
   }
 
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -155,7 +169,7 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
       state = state.copyWith(selectedCommitId: commitId);
 
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) =>
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async =>
       state = state.copyWith(guardrailPolicy: policy);
 
   @override
@@ -319,17 +333,25 @@ void main() {
     await tester.pumpWidget(ProviderScope(
       overrides: [
         apiClientProvider.overrideWithValue(client),
-        workspaceProvider.overrideWith((ref) => _FakeWorkspaceNotifier(WorkspaceState())),
+        workspaceProvider
+            .overrideWith((ref) => _FakeWorkspaceNotifier(WorkspaceState())),
       ],
-      child: MaterialApp(home: Scaffold(body: Consumer(
+      child: MaterialApp(
+          home: Scaffold(
+              body: Consumer(
         builder: (context, ref, _) => TextButton(
           onPressed: () => WindowsAgentConnector.connect(
             context: context,
             ref: ref,
             agent: const IdeAgentProfile(
-                id: 'vscode', name: 'VS Code', description: '', colorHex: '', iconKey: ''),
+                id: 'vscode',
+                name: 'VS Code',
+                description: '',
+                colorHex: '',
+                iconKey: ''),
             repoPath: 'projects/東京',
-            showInfoBar: ({required message, isError = false}) => status = message,
+            showInfoBar: ({required message, isError = false}) =>
+                status = message,
           ),
           child: const Text('Pair'),
         ),
@@ -348,7 +370,8 @@ void main() {
     expect(requests.map((r) => r.path),
         [ApiEndpoints.agentsConnect, ApiEndpoints.agentsConfirm]);
     expect(requests.first.data['workspacePath'], 'projects/東京');
-    expect(requests.last.data, {'agentId': 'vscode', 'token': 'test-only', 'openEditor': true});
+    expect(requests.last.data,
+        {'agentId': 'vscode', 'token': 'test-only', 'openEditor': true});
     expect(status, 'VS Code connected');
   });
 
@@ -693,10 +716,15 @@ void main() {
       ));
       await tester.pumpAndSettle();
 
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Agent sessions'));
       await tester.pumpAndSettle();
-      expect(find.textContaining(RegExp(r'^\d+ changed files?$')), findsOneWidget);
-      expect(find.text('Checks not run'), findsNothing);
+      expect(find.text('0 changed files'), findsNothing,
+          reason: 'Workspace branch and diff totals stay out of the top bar.');
+      expect(find.textContaining(RegExp(r'^\d+ changed files?$')), findsNothing,
+          reason: 'Diff totals stay out of the top bar.');
+      expect(find.text('Slice checks not run'), findsNothing);
       final composer = find.byType(TextField);
       await tester.enterText(composer, 'alpha question');
       final alphaController = tester.widget<TextField>(composer).controller!;
@@ -711,15 +739,19 @@ void main() {
       await tester.tap(find.text('Checks').first);
       await tester.pumpAndSettle();
       expect(find.text('Checks'), findsWidgets);
-      expect(find.byWidgetPredicate((w) => w is TextField &&
-          identical(w.controller, alphaController)), findsNothing);
-      expect(find.text('Plan checks · Checking the working tree…'), findsOneWidget);
+      expect(
+          find.byWidgetPredicate((w) =>
+              w is TextField && identical(w.controller, alphaController)),
+          findsNothing);
+      expect(find.text('Plan checks · Checking the working tree…'),
+          findsOneWidget);
       publishStatus('Parser passed');
       await tester.pumpAndSettle();
       expect(find.text('Plan checks · Parser passed'), findsOneWidget);
       await tester.tap(find.text('View plan'));
       await tester.pumpAndSettle();
-      expect(tester.widget<TextField>(composer).controller, same(alphaController));
+      expect(
+          tester.widget<TextField>(composer).controller, same(alphaController));
       expect(
           tester.widget<TextField>(composer).controller!.value,
           const TextEditingValue(
@@ -727,12 +759,17 @@ void main() {
             selection: TextSelection.collapsed(offset: 5),
           ));
 
+      container.read(rebaseCanvasProvider.notifier).selectBaseBranch('stale');
+      expect(container.read(rebaseCanvasProvider).baseBranch, 'stale');
       workspace.openProject(r'C:\projects\beta');
       await tester.pumpAndSettle();
+      expect(container.read(rebaseCanvasProvider).baseBranch, 'main');
       await tester.tap(find.text('Checks').first);
       await tester.pumpAndSettle();
       expect(find.text('View plan'), findsNothing);
       expect(find.text('Plan checks · Parser passed'), findsNothing);
+      await tester.tap(find.text('More'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Agent sessions'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(composer).controller!.text, isEmpty);

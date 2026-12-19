@@ -310,7 +310,9 @@ class _WindowsSyncRebaseOutcomesState
         title: const Text('Review divergence',
             style: TextStyle(fontFamily: 'Inter', color: _text)),
         content: SizedBox(
-          width: 480,
+          width: (MediaQuery.sizeOf(dialogContext).width - 48)
+              .clamp(0.0, 480.0)
+              .toDouble(),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -494,7 +496,9 @@ class _WindowsSyncRebaseOutcomesState
         title: const Text('Restore the pre-rebase snapshot?',
             style: TextStyle(fontFamily: 'Inter', color: _text)),
         content: SizedBox(
-          width: 476,
+          width: (MediaQuery.sizeOf(dialogContext).width - 48)
+              .clamp(0.0, 476.0)
+              .toDouble(),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,

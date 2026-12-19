@@ -39,9 +39,13 @@ Future<ChatAttachment?> reviewChatDiff(BuildContext context,
     builder: (context) => StatefulBuilder(builder: (context, update) {
       final snapshot = ChatAttachment(selected.toList());
       final visible = files.where((f) => f.filePath.toLowerCase().contains(filter)).toList();
+      final viewport = MediaQuery.sizeOf(context);
+      final contentWidth = (viewport.width - 48).clamp(0.0, 680.0).toDouble();
+      final contentHeight =
+          (viewport.height - 160).clamp(0.0, 420.0).toDouble();
       return AlertDialog(
         title: Text(preview ? 'Review attachment for $provider' : 'Attach working changes'),
-        content: SizedBox(width: 680, height: 420, child: Column(
+        content: SizedBox(width: contentWidth, height: contentHeight, child: Column(
           crossAxisAlignment: CrossAxisAlignment.start, children: [
           Text('${snapshot.summary} · Sent once to $provider with your next message.'),
           const SizedBox(height: 12),

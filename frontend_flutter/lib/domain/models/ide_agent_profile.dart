@@ -6,6 +6,7 @@ class IdeAgentProfile {
   final String description;
   final String colorHex;
   final String iconKey;
+  final String? pendingWorkspace;
   final List<String> activeFiles;
   final String? currentPrompt;
   final bool isActive;
@@ -20,6 +21,7 @@ class IdeAgentProfile {
     required this.description,
     required this.colorHex,
     required this.iconKey,
+    this.pendingWorkspace,
     this.activeFiles = const [],
     this.currentPrompt,
     this.isActive = false,
@@ -33,6 +35,7 @@ class IdeAgentProfile {
     String? description,
     String? colorHex,
     String? iconKey,
+    String? pendingWorkspace,
     List<String>? activeFiles,
     String? currentPrompt,
     bool? isActive,
@@ -45,6 +48,7 @@ class IdeAgentProfile {
       description: description ?? this.description,
       colorHex: colorHex ?? this.colorHex,
       iconKey: iconKey ?? this.iconKey,
+      pendingWorkspace: pendingWorkspace ?? this.pendingWorkspace,
       activeFiles: activeFiles ?? this.activeFiles,
       currentPrompt: currentPrompt ?? this.currentPrompt,
       isActive: isActive ?? this.isActive,
@@ -59,6 +63,7 @@ class IdeAgentProfile {
         'description': description,
         'colorHex': colorHex,
         'iconKey': iconKey,
+        'pendingWorkspace': pendingWorkspace,
         'activeFiles': activeFiles,
         'currentPrompt': currentPrompt,
         'isActive': isActive,
@@ -80,6 +85,9 @@ class IdeAgentProfile {
     } else if (id.contains('cursor')) {
       desc = desc.isNotEmpty ? desc : 'AI-first code editor & Composer';
       color = '#00D8A5';
+    } else if (id.contains('claude')) {
+      desc = desc.isNotEmpty ? desc : 'Anthropic Claude Code CLI';
+      color = '#D97757';
     } else if (id.contains('vscode') || id.contains('code')) {
       desc = desc.isNotEmpty ? desc : 'Visual Studio Code & Copilot';
       color = '#007ACC';
@@ -90,6 +98,7 @@ class IdeAgentProfile {
       description: desc,
       colorHex: color,
       iconKey: json['iconKey'] as String? ?? id,
+      pendingWorkspace: json['pendingWorkspace'] as String?,
       activeFiles: (json['activeFiles'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? const [],
       currentPrompt: json['currentPrompt'] as String?,
       isActive: isConn,
@@ -120,5 +129,28 @@ class IdeAgentProfile {
           colorHex: '#007ACC',
           iconKey: 'vscode',
         ),
+        IdeAgentProfile(
+          id: 'claude_code',
+          name: 'Claude Code',
+          description: 'Anthropic coding agent in your terminal',
+          colorHex: '#D97757',
+          iconKey: 'claude',
+        ),
       ];
+}
+
+/// Returns the supported connector catalog with live daemon state overlaid.
+/// Disconnected connectors remain available when another editor is active.
+List<IdeAgentProfile> mergeIdeAgentProfiles(
+  Iterable<IdeAgentProfile> reported, {
+  List<IdeAgentProfile>? catalog,
+}) {
+  final profilesById = <String, IdeAgentProfile>{};
+  for (final profile in catalog ?? IdeAgentProfile.defaults) {
+    profilesById[profile.id] = profile;
+  }
+  for (final profile in reported) {
+    profilesById[profile.id] = profile;
+  }
+  return profilesById.values.toList(growable: false);
 }

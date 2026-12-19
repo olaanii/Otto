@@ -22,6 +22,116 @@ FileDiff changed(String path, {int lines = 1}) => FileDiff(
     );
 
 void main() {
+  test('balances ordered hunks on each side of a blocked edit', () {
+    const sizes = [40, 40, 6, 94, 35, 35, 10, 5];
+    final file = changed('docs/guide.md').copyWith(hunks: [
+      for (var i = 0; i < sizes.length; i++)
+        changed('docs/guide.md', lines: sizes[i])
+            .hunks
+            .single
+            .copyWith(id: 'h$i', newStart: 1 + i * 100),
+    ]);
+    final plan = groupLocalChanges(
+        [file], 'main', const GuardrailPolicy(maxLocPerCommit: 80));
+    expect(plan.map((c) => c.totalLoc), [40, 46, 94, 35, 50]);
+    expect(plan.where((c) => c.description != null).single.totalLoc, 94);
+    expect(resolveProposalHunks(plan, [file]).values.expand((v) => v),
+        orderedEquals(file.hunks));
+  });
+
+  test('keeps dotfiles readable in proposed commit titles', () {
+    final plan = groupLocalChanges(
+        [changed('demo/.gitignore'), changed('demo/probe.go')],
+        'main',
+        const GuardrailPolicy(maxLocPerCommit: 10));
+    expect(plan.single.summary, 'update .gitignore, probe');
+  });
+
+  test('mirrored test trees resolve duplicate basenames without guessing', () {
+    expect(
+        matchingTestSources([
+          'lib/search/parser.dart',
+          'test/search/parser_test.dart',
+          'lib/sync/parser.dart',
+          'test/sync/parser_test.dart',
+          'test/parser_test.dart',
+          'test/search/parser_test.go',
+        ]),
+        {
+          'test/search/parser_test.dart': 'lib/search/parser.dart',
+          'test/sync/parser_test.dart': 'lib/sync/parser.dart',
+        });
+  });
+
+  test('keeps a split source follow-up test apart from unrelated edits', () {
+    final source = changed('lib/parser.dart', lines: 6);
+    final files = [
+      source.copyWith(hunks: [
+        source.hunks.single,
+        source.hunks.single.copyWith(id: 'next', newStart: 22)
+      ]),
+      changed('test/parser_test.dart'),
+      changed('lib/settings.dart')
+    ];
+    final plan = groupLocalChanges(
+        files, 'main', const GuardrailPolicy(maxLocPerCommit: 10));
+    expect(plan.map((c) => c.changedFiles), [
+      ['lib/parser.dart', 'lib/settings.dart'],
+      ['lib/parser.dart'],
+      ['test/parser_test.dart'],
+    ]);
+    expect(plan[2].type, 'test');
+  });
+
+  test('fills split source chunks with nearby files without exceeding policy',
+      () {
+    const policy = GuardrailPolicy(maxLocPerCommit: 10, maxFilesPerCommit: 3);
+    final source = changed('lib/editor.dart', lines: 6);
+    final splitSource = source.copyWith(hunks: [
+      source.hunks.single,
+      source.hunks.single.copyWith(id: 'editor-2', newStart: 20),
+    ]);
+    final files = [splitSource, changed('lib/settings.dart', lines: 4)];
+
+    final plan = groupLocalChanges(files, 'main', policy);
+
+    expect(plan, hasLength(2));
+    expect(plan.map((unit) => unit.totalLoc), [10, 6]);
+    expect(plan.first.changedFiles, ['lib/editor.dart', 'lib/settings.dart']);
+    for (final unit in plan) {
+      expect(policy.validateCommit(unit), isEmpty);
+    }
+    expect(resolveProposalHunks(plan, files).values.expand((h) => h),
+        unorderedEquals(files.expand((file) => file.hunks)));
+  });
+
+  test('split source test remains after source chunks and is not backfilled',
+      () {
+    const policy = GuardrailPolicy(maxLocPerCommit: 10, maxFilesPerCommit: 3);
+    final source = changed('lib/parser.dart', lines: 6);
+    final splitSource = source.copyWith(hunks: [
+      source.hunks.single,
+      source.hunks.single.copyWith(id: 'parser-2', newStart: 20),
+    ]);
+    final testFile = changed('test/parser_test.dart', lines: 2);
+    final nearby = changed('lib/settings.dart', lines: 4);
+
+    final plan = groupLocalChanges(
+        [splitSource, testFile, nearby], 'main', policy);
+
+    expect(plan, hasLength(3));
+    expect(plan.first.changedFiles, ['lib/parser.dart', 'lib/settings.dart']);
+    expect(plan[1].changedFiles, ['lib/parser.dart']);
+    expect(plan.last.changedFiles, ['test/parser_test.dart']);
+    expect(plan.map((unit) => unit.totalLoc), [10, 6, 2]);
+    for (final unit in plan) {
+      expect(policy.validateCommit(unit), isEmpty);
+    }
+    expect(resolveProposalHunks(plan, [splitSource, testFile, nearby])
+        .values.expand((h) => h),
+        unorderedEquals([...splitSource.hunks, ...testFile.hunks, ...nearby.hunks]));
+  });
+
   test('does not move a test before a full source commit', () {
     final plan = groupLocalChanges([
       changed('src/a.dart', lines: 2),

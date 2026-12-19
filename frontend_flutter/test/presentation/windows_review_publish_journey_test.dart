@@ -24,7 +24,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   _Workspace(super.initial);
   int refreshCount = 0;
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -37,7 +39,7 @@ class _Workspace extends StateNotifier<WorkspaceState>
   @override
   void selectCommit(String? id) => state = state.copyWith(selectedCommitId: id);
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {}
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {}
   @override
   Future<AtomicCommitUnit?> commitSelectedHunks({
     required String summary,
@@ -60,6 +62,7 @@ void main() {
     'scope': 'plans',
     'branchName': 'otto/atomic-1-docs',
     'parentBranch': 'main',
+    'sha': '0123456789abcdef0123456789abcdef01234567',
     'changedFiles': ['docs/architecture.md'],
     'additions': 12,
     'deletions': 0,
@@ -79,6 +82,8 @@ void main() {
   late bool failStateRequest;
   late bool failPreviewRequest;
   late bool omitPreviewRemoteUrl;
+  late bool blockedProposal;
+  late Map<String, dynamic>? actualPublishBody;
   late ApiClient api;
   late _Workspace workspace;
 
@@ -93,6 +98,8 @@ void main() {
     failStateRequest = false;
     failPreviewRequest = false;
     omitPreviewRemoteUrl = false;
+    blockedProposal = false;
+    actualPublishBody = null;
     workspace = _Workspace(WorkspaceState(
       stackGraph: StackDependencyGraph(commits: [
         AtomicCommitUnit(
@@ -125,6 +132,73 @@ void main() {
         ));
       }
       if (options.method == 'POST' &&
+          options.path == ApiEndpoints.publishLocalCommit) {
+        final body = Map<String, dynamic>.from(options.data as Map);
+        if (body['dryRun'] == true) {
+          return handler.resolve(Response<Map<String, dynamic>>(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'ok': true,
+                'plan': {
+                  'id': body['sha'],
+                  'sha': body['sha'],
+                  'branch': 'otto/commit-0123456789ab',
+                  'base': 'main',
+                  'baseSha': 'abcdef',
+                  'remote': 'origin',
+                  'remoteUrl': 'https://github.com/acme/otto.git',
+                  'workspace': 'C:/repo',
+                  'title': 'docs: approved local work',
+                  'canCreateDraft': false,
+                }
+              }));
+        }
+        actualPublishBody = body;
+        final local =
+            (daemonState['localCommits'] as List).first as Map<String, dynamic>;
+        daemonState['pushedStack'] = [local];
+        return handler.resolve(Response<Map<String, dynamic>>(
+            requestOptions: options,
+            statusCode: 200,
+            data: {'ok': true, 'pushed': local}));
+      }
+      if (options.method == 'POST' &&
+          options.path == ApiEndpoints.reviewLocalPr) {
+        final body = Map<String, dynamic>.from(options.data as Map);
+        if (body['dryRun'] == true) {
+          return handler.resolve(Response<Map<String, dynamic>>(
+              requestOptions: options,
+              statusCode: 200,
+              data: {
+                'ok': true,
+                'plan': {
+                  'sha': body['sha'],
+                  'branch': 'otto/commit-0123456789ab',
+                  'base': 'main',
+                  'baseSha': 'abc',
+                  'remoteUrl': 'https://github.com/acme/otto.git',
+                  'workspace': 'C:/repo',
+                  'title': 'docs: approved local work',
+                  'existingNumber': 0,
+                  'existingUrl': '',
+                }
+              }));
+        }
+        actualPublishBody = body;
+        final current = Map<String, dynamic>.from(
+            (daemonState['pushedStack'] as List).first as Map);
+        daemonState['pushedStack'] = [
+          {
+            ...current,
+            'prNumber': 42,
+            'prUrl': 'https://github.com/acme/otto/pull/42'
+          }
+        ];
+        return handler.resolve(Response<Map<String, dynamic>>(
+            requestOptions: options, statusCode: 200, data: {'ok': true}));
+      }
+      if (options.method == 'POST' &&
           options.path == ApiEndpoints.pushStack &&
           isDryRun) {
         if (failPreviewRequest) {
@@ -147,8 +221,11 @@ void main() {
                 'id': 'c1',
                 'branch': 'otto/atomic-1-docs',
                 'parentBranch': 'main',
+                'sha': '0123456789abcdef0123456789abcdef01234567',
                 'remote': 'origin',
                 'header': 'docs(plans): add architecture plan',
+                if (blockedProposal)
+                  'blockedReason': 'This proposal has not been committed.',
               }
             ],
             'pushedCount': 0,
@@ -158,6 +235,7 @@ void main() {
       if (options.method == 'POST' &&
           options.path == ApiEndpoints.pushStack &&
           !isDryRun) {
+        actualPublishBody = Map<String, dynamic>.from(options.data as Map);
         if (rejectPublish) {
           return handler.reject(DioException(
             requestOptions: options,
@@ -202,10 +280,10 @@ void main() {
           workspaceProvider.overrideWith((ref) => workspace),
         ],
         child: MaterialApp(
-          debugShowCheckedModeBanner: !captureDesigns,
+            debugShowCheckedModeBanner: !captureDesigns,
             theme: ThemeData(
-              brightness: captureDesigns ? Brightness.dark : Brightness.light,
-              splashFactory: NoSplash.splashFactory),
+                brightness: captureDesigns ? Brightness.dark : Brightness.light,
+                splashFactory: NoSplash.splashFactory),
             home: const Scaffold(body: WindowsReviewPublishJourney())),
       );
 
@@ -235,6 +313,7 @@ void main() {
     await tester.tap(reviewButton);
     await tester.pumpAndSettle();
     expect(find.text('Publish 1 commit?'), findsOneWidget);
+    expect(find.textContaining('0123456789ab'), findsOneWidget);
     expect(find.textContaining('Destination: https://github.com/acme/otto.git'),
         findsOneWidget);
     expect(requests.where((r) => r.$1 == 'POST' && !r.$3), isEmpty);
@@ -242,6 +321,95 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(requests.where((r) => r.$1 == 'POST' && !r.$3), isEmpty);
+  });
+
+  testWidgets('shows locally created commits separately from proposals',
+      (tester) async {
+    daemonState['localCommits'] = [
+      {
+        ...staged,
+        'id': '0123456789abcdef0123456789abcdef01234567',
+        'sha': '0123456789abcdef0123456789abcdef01234567',
+        'summary': 'approved local work',
+        'status': 'committed',
+      }
+    ];
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    expect(find.text('Created locally'), findsOneWidget);
+    expect(find.textContaining('approved local work'), findsOneWidget);
+    expect(find.text('0123456789ab'), findsOneWidget);
+    expect(find.text('Stack proposals'), findsOneWidget);
+    expect(requests.where((r) => r.$1 == 'POST'), isEmpty);
+  });
+
+  testWidgets('local commit requires destination review before publishing',
+      (tester) async {
+    daemonState['localCommits'] = [
+      {
+        ...staged,
+        'id': '0123456789abcdef0123456789abcdef01234567',
+        'sha': '0123456789abcdef0123456789abcdef01234567',
+        'summary': 'approved local work',
+        'status': 'committed'
+      }
+    ];
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    final review = find.text('Review publish');
+    await tester.ensureVisible(review);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    expect(find.text('Publish this commit?'), findsOneWidget);
+    expect(find.textContaining('otto/commit-0123456789ab'), findsOneWidget);
+    expect(actualPublishBody, isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(actualPublishBody, isNull);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Publish commit'));
+    await tester.pumpAndSettle();
+    expect(
+        actualPublishBody!['expected']['branch'], 'otto/commit-0123456789ab');
+    expect(find.text('Commit pushed. No pull request was requested.'),
+        findsOneWidget);
+    expect(find.text('Pushed'), findsOneWidget);
+  });
+
+  testWidgets('draft PR recovery asks before creating a PR', (tester) async {
+    final local = {
+      ...staged,
+      'id': '0123456789abcdef0123456789abcdef01234567',
+      'sha': '0123456789abcdef0123456789abcdef01234567',
+      'summary': 'approved local work'
+    };
+    daemonState['localCommits'] = [local];
+    daemonState['pushedStack'] = [
+      {
+        ...local,
+        'publishRemoteUrl': 'https://github.com/acme/otto.git',
+        'publishBaseSha': 'abc'
+      }
+    ];
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    final review = find.text('Review draft PR');
+    await tester.ensureVisible(review);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    expect(find.text('Create draft pull request?'), findsOneWidget);
+    expect(actualPublishBody, isNull);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(actualPublishBody, isNull);
+    await tester.tap(review);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Create draft PR'));
+    await tester.pumpAndSettle();
+    expect(
+        actualPublishBody!['expected']['branch'], 'otto/commit-0123456789ab');
+    expect(find.text('Draft pull request created.'), findsOneWidget);
   });
 
   testWidgets(
@@ -262,6 +430,12 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(requests.where((r) => r.$1 == 'POST' && !r.$3), hasLength(1));
+    expect(actualPublishBody?['expected_commits'], {
+      'c1': {
+        'branch': 'otto/atomic-1-docs',
+        'sha': '0123456789abcdef0123456789abcdef01234567',
+      },
+    });
     expect(workspace.refreshCount, 1);
     expect(find.text('Push completed for 1 commit.'), findsOneWidget);
     expect(find.text('PR #21'), findsWidgets);
@@ -393,7 +567,8 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('No commits to publish'), findsOneWidget);
-    expect(find.text('Stage at least one commit to review a publish plan.'),
+    expect(
+        find.text('Create and review a commit plan to see a publish preview.'),
         findsOneWidget);
     final preview = find.ancestor(
       of: find.text('Preview publish'),
@@ -477,6 +652,21 @@ void main() {
     expect(
         find.widgetWithText(FilledButton, 'Review and publish'), findsNothing);
     expect(find.text('Push preview · no changes made'), findsNothing);
+    expect(requests.where((r) => r.$1 == 'POST' && !r.$3), isEmpty);
+  });
+
+  testWidgets('uncommitted proposals cannot proceed to publish confirmation',
+      (tester) async {
+    blockedProposal = true;
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Preview publish'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Some branches cannot be published'),
+        findsOneWidget);
+    final review = find.widgetWithText(FilledButton, 'Review and publish');
+    await tester.ensureVisible(review);
+    expect(tester.widget<FilledButton>(review).onPressed, isNull);
     expect(requests.where((r) => r.$1 == 'POST' && !r.$3), isEmpty);
   });
 

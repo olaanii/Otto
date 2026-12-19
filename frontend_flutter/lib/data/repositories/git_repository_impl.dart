@@ -243,10 +243,39 @@ class GitRepositoryImpl implements IGitRepository {
   }
 
   @override
-  Future<StackDependencyGraph> rebaseAndReorderStack(
-      List<String> orderedCommitIds) async {
+  Future<Map<String, dynamic>> previewRebase(
+    List<String> orderedCommitIds, {
+    String? baseBranch,
+  }) async {
     try {
-      final data = await restDataSource.rebaseStack(orderedCommitIds);
+      final data = await restDataSource.rebaseStack(
+        orderedCommitIds,
+        dryRun: true,
+        baseBranch: baseBranch,
+      );
+      if (data['ok'] != true || data['confirmation_token'] is! String) {
+        throw ServerException(_nonEmptyString(data['error']) ??
+            'Could not prepare rebase approval');
+      }
+      return data;
+    } catch (e) {
+      throw _mapFailure(e, 'Rebase preview failed');
+    }
+  }
+
+  @override
+  Future<StackDependencyGraph> rebaseAndReorderStack(
+    List<String> orderedCommitIds, {
+    required String confirmationToken,
+    String? baseBranch,
+  }) async {
+    try {
+      final data = await restDataSource.rebaseStack(
+        orderedCommitIds,
+        dryRun: false,
+        baseBranch: baseBranch,
+        confirmationToken: confirmationToken,
+      );
       final conflicts = _extractConflictFiles(data);
       if (conflicts.isNotEmpty) {
         final msg = _nonEmptyString(data['error']) ??

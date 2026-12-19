@@ -173,7 +173,20 @@ describe('OttoDaemonClient HTTP headers & selectedHunkIds transport', () => {
       assert.equal(pushRes.ok, true);
       assert.equal(pushRes.latestPrNumber, 145);
 
-      assert.equal(capturedRequests.length, 1);
+      await client.reportAgentActivity({
+        agentId: 'vscode',
+        workspacePath: 'C:\\work\\otto',
+        activeFiles: ['lib/main.dart'],
+        status: 'working',
+      });
+      await client.reportAgentActivity({
+        agentId: 'vscode',
+        workspacePath: 'C:\\work\\otto',
+        activeFiles: [],
+        status: 'active',
+      });
+
+      assert.equal(capturedRequests.length, 3);
       assert.equal(capturedRequests[0].url, '/api/git/push-stack');
       assert.equal(capturedRequests[0].nonceHeader, 'lock-nonce-xyz');
       assert.equal(capturedRequests[0].authHeader, 'Bearer clerk-test-jwt');
@@ -181,6 +194,22 @@ describe('OttoDaemonClient HTTP headers & selectedHunkIds transport', () => {
         commitIds: ['commit-1'],
         selectedHunkIds: ['h1', 'h3'],
         pushAll: false,
+      });
+      assert.equal(capturedRequests[1].url, '/api/agents/activity');
+      assert.equal(capturedRequests[1].method, 'POST');
+      assert.equal(capturedRequests[1].nonceHeader, 'lock-nonce-xyz');
+      assert.deepEqual(JSON.parse(capturedRequests[1].body), {
+        sourceAgent: 'vscode',
+        workspacePath: 'C:\\work\\otto',
+        filesTouched: ['lib/main.dart'],
+        agentAction: 'working',
+      });
+      assert.equal(capturedRequests[2].url, '/api/agents/activity');
+      assert.deepEqual(JSON.parse(capturedRequests[2].body), {
+        sourceAgent: 'vscode',
+        workspacePath: 'C:\\work\\otto',
+        filesTouched: [],
+        agentAction: 'active',
       });
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });

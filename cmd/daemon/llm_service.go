@@ -120,9 +120,6 @@ func detectLocalClis(homeDir, localAppData string, lookPath func(string) (string
 			BinaryPath:   binPath,
 			Subscription: t.sub,
 		}
-		if info.Installed {
-			info.Version = "active"
-		}
 		results = append(results, info)
 	}
 	return results

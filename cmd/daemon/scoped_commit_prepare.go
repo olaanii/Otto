@@ -149,7 +149,7 @@ func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk) (re
 	}
 	for _, h := range hunks {
 		path := filepath.ToSlash(h.FilePath)
-		if path == "" || strings.HasPrefix(path, "/") || strings.ContainsAny(path, " \t\r\n\\\":") || filepath.IsAbs(h.FilePath) {
+		if path == "" || strings.HasPrefix(path, "/") || strings.ContainsAny(path, "\x00\t\r\n\\\":") || filepath.IsAbs(h.FilePath) {
 			return result, fmt.Errorf("unsupported or unsafe hunk path %q", h.FilePath)
 		}
 		for _, component := range strings.Split(path, "/") {
@@ -161,22 +161,27 @@ func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk) (re
 		// Analyzer-produced snippets may retain the leading file metadata from
 		// the complete diff. Keep only this exact hunk; the transaction builds
 		// its own single-file patch header from the server-validated path.
-		if hunkOffset := strings.Index(snippet, "@@ "); hunkOffset >= 0 {
-			snippet = snippet[hunkOffset:]
+		header := ""
+		if !strings.HasPrefix(snippet, "@@ ") {
+			if offset := strings.Index(snippet, "\n@@ "); offset >= 0 {
+				header, snippet = snippet[:offset+1], snippet[offset+1:]
+			}
 		}
 		if !strings.HasPrefix(snippet, "@@ ") || strings.Contains(snippet, "\ndiff --git ") || strings.Contains(snippet, "\n@@ ") || strings.Contains(snippet, "\n--- ") && strings.Contains(snippet, "\n+++ ") {
 			return result, fmt.Errorf("hunk %q lacks an exact patch", h.ID)
 		}
-		patch := fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n%s", path, path, path, path, snippet)
-		header, _, _ := strings.Cut(h.DiffSnippet, "@@ ")
+		// Quote both complete labels so a space or embedded " b/" in a
+		// validated filename cannot be parsed as a header delimiter.
+		old, next := "\"a/"+path+"\"", "\"b/"+path+"\""
+		patch := fmt.Sprintf("diff --git %s %s\n--- %s\n+++ %s\n%s", old, next, old, next, snippet)
 		if strings.Contains(header, "--- /dev/null\n") {
 			mode := "100644"
 			if strings.Contains(header, "new file mode 100755\n") {
 				mode = "100755"
 			}
-			patch = fmt.Sprintf("diff --git a/%s b/%s\nnew file mode %s\n--- /dev/null\n+++ b/%s\n%s", path, path, mode, path, snippet)
+			patch = fmt.Sprintf("diff --git %s %s\nnew file mode %s\n--- /dev/null\n+++ %s\n%s", old, next, mode, next, snippet)
 		} else if strings.Contains(header, "+++ /dev/null\n") {
-			patch = fmt.Sprintf("diff --git a/%s b/%s\ndeleted file mode 100644\n--- a/%s\n+++ /dev/null\n%s", path, path, path, snippet)
+			patch = fmt.Sprintf("diff --git %s %s\ndeleted file mode 100644\n--- %s\n+++ /dev/null\n%s", old, next, old, snippet)
 		}
 		if !strings.HasSuffix(patch, "\n") {
 			patch += "\n"
@@ -185,6 +190,16 @@ func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk) (re
 			cmd := scopedGitWriteIndexCmd(ctx, dir, temp, "apply", "--cached", "--whitespace=nowarn", "-")
 			cmd.Stdin = strings.NewReader(patch)
 			if output, e := cmd.CombinedOutput(); e != nil {
+				// The original index may already contain this selected change.
+				// Only accept that case when the entire patch can be reversed
+				// against that index. Never skip a failed patch in the commit index.
+				if temp == result.ReconciledIndex {
+					check := scopedGitWriteIndexCmd(ctx, dir, temp, "apply", "--cached", "--reverse", "--check", "-")
+					check.Stdin = strings.NewReader(patch)
+					if check.Run() == nil {
+						continue
+					}
+				}
 				return result, fmt.Errorf("apply hunk %q: %s: %w", h.ID, strings.TrimSpace(string(output)), e)
 			}
 		}

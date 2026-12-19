@@ -6,6 +6,7 @@ import '../../../domain/models/atomic_commit_unit.dart';
 import '../../../domain/models/diff_hunk.dart';
 import '../../../domain/models/guardrail_policy.dart';
 import 'windows_fluent_theme.dart';
+import 'desktop_controls.dart' as desk;
 
 /// Right-hand "Commit" inspector panel matching Figma frames 254:310 & 259:1741.
 class OttoCommitInspector extends StatefulWidget {
@@ -45,7 +46,6 @@ class OttoCommitInspector extends StatefulWidget {
 }
 
 class _OttoCommitInspectorState extends State<OttoCommitInspector> {
-  bool _inspectHovered = false;
 
   @override
   Widget build(BuildContext context) {
@@ -69,7 +69,7 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
         color: OttoColors.mainBg,
         border: Border(left: BorderSide(color: OttoColors.border, width: 1)),
       ),
-      padding: const EdgeInsets.fromLTRB(36, 19, 61, 83),
+      padding: const EdgeInsets.fromLTRB(24, 19, 24, 24),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -84,7 +84,7 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                         style: OttoTypography.inter(
                           size: 16,
                           weight: FontWeight.w600,
-                          color: OttoColors.accentCyan,
+                          color: desk.ink,
                         )),
                     const SizedBox(height: 8),
                     _checksCard(),
@@ -109,14 +109,18 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                             color: OttoColors.textPrimary,
                           ),
                         ),
-                        Text(
-                          'Slice ${widget.sliceIndex} of ${widget.totalSlices}',
+                        Flexible(
+                            child: Text(
+                          'Stack slice ${widget.sliceIndex} of ${widget.totalSlices}',
+                          textAlign: TextAlign.end,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
                           style: OttoTypography.mono(
                             size: 11.5,
                             weight: FontWeight.w500,
                             color: OttoColors.textMuted,
                           ),
-                        ),
+                        )),
                       ],
                     ),
                   ),
@@ -308,74 +312,23 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
-                  height: 36,
-                  child: OutlinedButton.icon(
-                    onPressed: widget.isRunningChecks
-                        ? widget.onStopChecks
-                        : widget.canRunChecks
-                            ? widget.onRunChecks
-                            : null,
-                    icon: widget.isRunningChecks
-                        ? const SizedBox.square(
-                            dimension: 14,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : const Icon(Icons.play_arrow_rounded, size: 16),
-                    label: Text(widget.isRunningChecks
-                        ? (widget.onStopChecks == null
-                            ? 'Running checks…'
-                            : 'Stop checks')
-                        : widget.checkResult == null
-                            ? 'Run checks'
-                            : 'Rerun checks'),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: OttoColors.textPrimary,
-                      side: const BorderSide(color: OttoColors.borderInput),
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                      ),
-                    ),
-                  ),
+                desk.SurfaceAction(
+                  primary: !widget.isRunningChecks,
+                  fill: desk.accent,
+                  onPressed: widget.isRunningChecks
+                      ? widget.onStopChecks
+                      : widget.canRunChecks ? widget.onRunChecks : null,
+                  icon: Icon(widget.isRunningChecks
+                      ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                  child: Text(widget.isRunningChecks
+                      ? widget.onStopChecks == null ? 'Running checks…' : 'Stop checks'
+                      : widget.checkResult == null ? 'Run checks' : 'Rerun checks'),
                 ),
                 const SizedBox(height: 8),
-                MouseRegion(
-                  onEnter: (_) => setState(() => _inspectHovered = true),
-                  onExit: (_) => setState(() => _inspectHovered = false),
-                  child: InkWell(
-                    onTap: widget.onInspectSplitDiff,
-                    borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                    child: Container(
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: _inspectHovered
-                            ? OttoColors.hoverSurface
-                            : OttoColors.buttonBg,
-                        borderRadius: BorderRadius.circular(OttoRadii.buttonMd),
-                        border:
-                            Border.all(color: OttoColors.borderInput, width: 1),
-                      ),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.center,
-                        children: [
-                          SvgPicture.asset(
-                            'assets/icons/icon_inspect_diff.svg',
-                            width: 14,
-                            height: 14,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Inspect split diff',
-                            style: OttoTypography.inter(
-                              size: 13,
-                              weight: FontWeight.w600,
-                              color: OttoColors.textPrimary,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
+                desk.SurfaceAction(
+                  onPressed: widget.onInspectSplitDiff,
+                  icon: const Icon(Icons.difference_outlined),
+                  child: const Text('Inspect split diff'),
                 ),
               ],
             ),

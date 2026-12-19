@@ -73,7 +73,7 @@ class AiModelsTab extends StatelessWidget {
           if (architectureMode == 0) ...[
             _buildCliCard(
               cliId: 'antigravity',
-              icon: Icons.auto_awesome,
+              icon: Icons.hub_outlined,
               title: 'Google Antigravity CLI',
               notInstalledHint: 'agy CLI not found on PATH',
               description:
@@ -81,7 +81,7 @@ class AiModelsTab extends StatelessWidget {
               palette: palette,
               actions: [
                 SettingsDefaultButton(
-                  label: 'Test CLI',
+                  label: 'Check version',
                   onPressed: isSaving
                       ? null
                       : () => onTestConnection(mode: 'cli', providerId: 'antigravity'),
@@ -100,7 +100,7 @@ class AiModelsTab extends StatelessWidget {
               palette: palette,
               actions: [
                 SettingsDefaultButton(
-                  label: 'Test CLI',
+                  label: 'Check version',
                   onPressed: isSaving
                       ? null
                       : () => onTestConnection(mode: 'cli', providerId: 'claude'),
@@ -118,7 +118,7 @@ class AiModelsTab extends StatelessWidget {
               palette: palette,
               actions: [
                 SettingsDefaultButton(
-                  label: 'Test CLI',
+                  label: 'Check version',
                   onPressed: isSaving
                       ? null
                       : () => onTestConnection(mode: 'cli', providerId: 'codex'),

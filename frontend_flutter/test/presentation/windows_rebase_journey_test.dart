@@ -19,7 +19,18 @@ class _Git implements IGitRepository {
   final calls = <List<String>>[];
 
   @override
-  Future<StackDependencyGraph> rebaseAndReorderStack(List<String> order) async {
+  Future<Map<String, dynamic>> previewRebase(List<String> order,
+          {String? baseBranch}) async =>
+      {
+        'ok': true,
+        'confirmation_token': 'test-token',
+        'confirmation_expires_at':
+            DateTime.now().add(const Duration(minutes: 1)).toIso8601String(),
+      };
+
+  @override
+  Future<StackDependencyGraph> rebaseAndReorderStack(List<String> order,
+      {required String confirmationToken, String? baseBranch}) async {
     calls.add(List.of(order));
     if (conflict) throw StateError('Rebase conflict on lib/file.dart');
     return graph;
@@ -67,7 +78,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
     implements WorkspaceNotifier {
   _Workspace(super.initial);
   @override
-  bool applySplit(WorkspaceState before, String sourceId, List<AtomicCommitUnit> parts) => false;
+  bool applySplit(WorkspaceState before, String sourceId,
+          List<AtomicCommitUnit> parts) =>
+      false;
 
   @override
   Future<bool> refreshEditorStatus() async => false;
@@ -77,7 +90,7 @@ class _Workspace extends StateNotifier<WorkspaceState>
   @override
   void selectCommit(String? id) => state = state.copyWith(selectedCommitId: id);
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {}
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {}
   @override
   Future<AtomicCommitUnit?> commitSelectedHunks(
           {required String summary,
@@ -178,7 +191,9 @@ void main() {
     final container = ProviderScope.containerOf(
       tester.element(find.byType(WindowsRebaseJourney)),
     );
-    await container.read(rebaseCanvasProvider.notifier).executeRebase();
+    final notifier = container.read(rebaseCanvasProvider.notifier);
+    await notifier.prepareTodoPlan();
+    await notifier.executeRebase();
     await tester.pumpAndSettle();
 
     expect(find.text('Merge conflict'), findsOneWidget);

@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -9,6 +10,65 @@ import (
 	"path/filepath"
 	"testing"
 )
+
+func TestReopenWorkspacePreservesOnlyCurrentEditedPlan(t *testing.T) {
+	server, mux := setupTestServer(t)
+	repo := initTestGitRepo(t, true)
+	file := filepath.Join(repo, "review.txt")
+	if err := os.WriteFile(file, []byte("first change\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	server.antigravity.WorktreePath = repo
+	diff, _, hunks, stack, _, err := server.analyzeWorkspace(context.Background(), repo, false, "", nil)
+	if err != nil || len(stack) == 0 {
+		t.Fatalf("analyze fixture: %v", err)
+	}
+	stack[0].Title = "reviewed custom title"
+	key := workingPlanKey(context.Background(), repo, diff, normalizePolicy(server.state.Policy))
+	server.state.WorkingTreeHunks = hunks
+	server.state.StagedAtomicStack = stack
+	server.state.AnalysisKey = key
+	server.state.SplitKey = editedPlanKey(key, stack)
+	open := func() {
+		payload, _ := json.Marshal(map[string]any{"path": repo})
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/workspace/open", bytes.NewReader(payload)))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("open returned %d: %s", rec.Code, rec.Body.String())
+		}
+	}
+	open()
+	if len(server.state.StagedAtomicStack) == 0 || server.state.StagedAtomicStack[0].Title != "reviewed custom title" {
+		t.Fatal("reopening the same unchanged workspace discarded its edited plan")
+	}
+	if err := os.WriteFile(file, []byte("a newer change\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	open()
+	if len(server.state.StagedAtomicStack) != 0 || server.state.SplitKey != "" {
+		t.Fatal("reopening a changed workspace retained a stale edited plan")
+	}
+}
+
+func TestOpenWorkspaceDoesNotPresentHistoryAsPublishPlan(t *testing.T) {
+	server, mux := setupTestServer(t)
+	repo := initTestGitRepo(t, true)
+	server.mu.Lock()
+	server.state.StagedAtomicStack = []AtomicCommitUnit{{ID: "previous-workspace"}}
+	server.state.WorkingTreeHunks = []DiffHunk{{ID: "old-hunk"}}
+	server.mu.Unlock()
+	payload, _ := json.Marshal(map[string]any{"path": repo})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/workspace/open", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("open workspace returned %d: %s", rec.Code, rec.Body.String())
+	}
+	server.mu.RLock()
+	defer server.mu.RUnlock()
+	if len(server.state.StagedAtomicStack) != 0 || len(server.state.WorkingTreeHunks) != 0 {
+		t.Fatalf("repository history or previous workspace remained in publish state: %+v", server.state.StagedAtomicStack)
+	}
+}
 
 func TestWorkspaceSwitchBranchValidatesAndSwitchesActiveBranch(t *testing.T) {
 	server, mux := setupTestServer(t)

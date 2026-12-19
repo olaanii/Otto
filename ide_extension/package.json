@@ -103,8 +103,8 @@
         },
         "otto.autoPilot": {
           "type": "boolean",
-          "default": true,
-          "description": "Enable zero-click background daemon slicing upon file save."
+          "default": false,
+          "description": "Automatically analyze and refresh change proposals after each file save. Live editor activity reporting remains enabled when this is off."
         },
         "otto.maxLocPerCommit": {
           "type": "number",

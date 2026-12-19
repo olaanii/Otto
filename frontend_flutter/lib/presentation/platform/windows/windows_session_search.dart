@@ -24,14 +24,36 @@ class WindowsSessionSearch extends StatefulWidget {
 
 class _WindowsSessionSearchState extends State<WindowsSessionSearch> {
   final _query = TextEditingController();
+  final _queryFocus = FocusNode();
   final _resultsScroll = ScrollController();
   static const _resultHeight = 58.0;
   int _scope = 0;
   int _selection = 0;
 
   @override
+  void initState() {
+    super.initState();
+    _queryFocus.onKeyEvent = (_, event) {
+      final keyboard = HardwareKeyboard.instance;
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.keyA &&
+          keyboard.isControlPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isMetaPressed &&
+          !keyboard.isShiftPressed &&
+          _query.value.composing.isCollapsed) {
+        _query.selection =
+            TextSelection(baseOffset: 0, extentOffset: _query.text.length);
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    };
+  }
+
+  @override
   void dispose() {
     _query.dispose();
+    _queryFocus.dispose();
     _resultsScroll.dispose();
     super.dispose();
   }
@@ -139,6 +161,7 @@ class _WindowsSessionSearchState extends State<WindowsSessionSearch> {
                                         height: 38,
                                         child: TextField(
                                           controller: _query,
+                                          focusNode: _queryFocus,
                                           autofocus: true,
                                           onChanged: (_) => _resetSelection(),
                                           onSubmitted: (_) => _open(_matches),

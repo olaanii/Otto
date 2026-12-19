@@ -205,12 +205,6 @@ class _LauncherComposerState extends State<LauncherComposer> {
                           child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              SvgPicture.asset(
-                                'assets/icons/icon_refine_sparkle.svg',
-                                width: 14,
-                                height: 14,
-                              ),
-                              const SizedBox(width: 8),
                               Text(
                                 'Refine with AI',
                                 style: OttoTypography.inter(
@@ -279,7 +273,7 @@ class _LauncherComposerState extends State<LauncherComposer> {
                                 (
                                   id: m,
                                   label: m,
-                                  icon: Icons.auto_awesome_outlined
+                                  icon: Icons.hub_outlined
                                 ),
                             ],
                             child: Text(

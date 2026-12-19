@@ -24,6 +24,7 @@ class WindowsTitleBar extends StatefulWidget implements PreferredSizeWidget {
   final bool isSessionLauncher;
   final ValueChanged<bool>? onModeChanged;
   final String? sessionTitle;
+  final bool showSessionTitle;
   final ValueChanged<String>? onMenuAction;
 
   const WindowsTitleBar({
@@ -42,6 +43,7 @@ class WindowsTitleBar extends StatefulWidget implements PreferredSizeWidget {
     this.isSessionLauncher = true,
     this.onModeChanged,
     this.sessionTitle,
+    this.showSessionTitle = true,
     this.onMenuAction,
   });
 
@@ -211,7 +213,7 @@ class _WindowsTitleBarState extends State<WindowsTitleBar> with WindowListener {
                 ),
               ],
 
-              if (!isVeryNarrow) ...[
+              if (!isVeryNarrow && widget.showSessionTitle) ...[
                 if (widget.isSessionLauncher) ...[
                   const SizedBox(width: 30),
                   ConstrainedBox(

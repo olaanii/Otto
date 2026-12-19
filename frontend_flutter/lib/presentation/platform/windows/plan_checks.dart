@@ -11,6 +11,13 @@ class PlanChecks extends ChangeNotifier {
   final Future<bool> Function() verify;
   SliceCheckCancellation? _token;
   SliceCheckResult? result;
+  // Draft evidence belongs to this verified snapshot. Changing the next
+  // selection still clears the result used for commit authorization.
+  final outcomes = <String, SliceCheckStatus>{};
+  final requested = <String>{};
+  String? progress;
+  final _elapsed = Stopwatch();
+  Duration get elapsed => _elapsed.elapsed;
   Set<String>? selection;
   bool stale = false;
   bool _disposed = false;
@@ -21,6 +28,8 @@ class PlanChecks extends ChangeNotifier {
   void invalidate() {
     if (_disposed || stale) return;
     stale = true;
+    outcomes.clear();
+    requested.clear();
     result = null;
     stop();
     notifyListeners();
@@ -35,8 +44,22 @@ class PlanChecks extends ChangeNotifier {
 
   Future<void> run(Set<String> files) async {
     if (_disposed || running || stale || files.isEmpty) return;
-    final token = SliceCheckCancellation();
+    progress = null;
+    var currentCheck = '';
+    final token = SliceCheckCancellation(onProgress: (index, total, command) {
+      if (_disposed || stale || !running) return;
+      currentCheck = 'Check $index of $total · $command';
+      progress = currentCheck;
+      notifyListeners();
+    }, onOutput: (detail) {
+      if (_disposed || stale || !running || currentCheck.isEmpty) return;
+      progress = '$currentCheck · $detail';
+      notifyListeners();
+    });
     _token = token;
+    _elapsed
+      ..reset()
+      ..start();
     selection = Set.of(files);
     result = null;
     notifyListeners();
@@ -46,6 +69,10 @@ class PlanChecks extends ChangeNotifier {
         return;
       }
       if (_disposed || token.isCancelled) return;
+      for (final file in selection!) {
+        requested.add(file.replaceAll('\\', '/'));
+        outcomes.remove(file.replaceAll('\\', '/'));
+      }
       final checked = await runner.run(
         repositoryPath: repository,
         changedFiles: selection!.toList(),
@@ -59,6 +86,11 @@ class PlanChecks extends ChangeNotifier {
       if (_disposed || stale) return;
       if (!token.isCancelled || checked.status == SliceCheckStatus.stopped) {
         result = checked;
+        requested.removeAll(
+            checked.checkedFiles.map((path) => path.replaceAll('\\', '/')));
+        for (final entry in checked.fileStatuses.entries) {
+          outcomes[entry.key.replaceAll('\\', '/')] = entry.value;
+        }
       }
     } catch (_) {
       if (!_disposed && !stale) {
@@ -72,6 +104,8 @@ class PlanChecks extends ChangeNotifier {
         );
       }
     } finally {
+      _elapsed.stop();
+      progress = null;
       _token = null;
       if (!_disposed) notifyListeners();
     }

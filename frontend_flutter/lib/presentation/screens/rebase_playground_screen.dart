@@ -46,14 +46,23 @@ class RebasePlaygroundScreen extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.only(right: 14.0),
             child: FilledButton.icon(
-              onPressed: (rebaseState.isDirty && rebaseState.isValid && !rebaseState.isRebasing)
+              onPressed: (rebaseState.isDirty &&
+                      rebaseState.isValid &&
+                      !rebaseState.isRebasing)
                   ? () async {
+                      if (rebaseState.confirmationToken == null) {
+                        await rebaseNotifier.prepareTodoPlan();
+                      }
+                      if (!context.mounted ||
+                          rebaseNotifier.state.confirmationToken == null)
+                        return;
                       final success = await rebaseNotifier.executeRebase();
                       if (context.mounted && success) {
                         Navigator.of(context).pop();
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(
-                            content: Text('Stack successfully reordered and rebased!'),
+                            content: Text(
+                                'Stack successfully reordered and rebased!'),
                             backgroundColor: AppColors.emerald500,
                           ),
                         );
@@ -64,7 +73,8 @@ class RebasePlaygroundScreen extends ConsumerWidget {
                   ? const SizedBox(
                       width: 14,
                       height: 14,
-                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.white),
                     )
                   : const Icon(Icons.check, size: 16),
               label: const Text('Apply Rebase'),
@@ -82,7 +92,9 @@ class RebasePlaygroundScreen extends ConsumerWidget {
           if (!rebaseState.isValid && rebaseState.errorMessage != null)
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-              color: isDark ? AppColors.diffRemovedBgDark : AppColors.diffRemovedBgLight,
+              color: isDark
+                  ? AppColors.diffRemovedBgDark
+                  : AppColors.diffRemovedBgLight,
               child: Row(
                 children: [
                   Icon(Icons.warning, size: 16, color: AppColors.rose500),
@@ -111,7 +123,8 @@ class RebasePlaygroundScreen extends ConsumerWidget {
                 final commitId = rebaseState.orderedCommitIds[index];
                 final commit = commitMap[commitId];
 
-                if (commit == null) return SizedBox.shrink(key: ValueKey(commitId));
+                if (commit == null)
+                  return SizedBox.shrink(key: ValueKey(commitId));
 
                 return Container(
                   key: ValueKey(commit.id),
@@ -123,10 +136,14 @@ class RebasePlaygroundScreen extends ConsumerWidget {
                         width: 28,
                         height: 28,
                         decoration: BoxDecoration(
-                          color: isDark ? AppColors.surfaceDark : AppColors.cardLight,
+                          color: isDark
+                              ? AppColors.surfaceDark
+                              : AppColors.cardLight,
                           shape: BoxShape.circle,
                           border: Border.all(
-                            color: isDark ? AppColors.borderDark : AppColors.borderLight,
+                            color: isDark
+                                ? AppColors.borderDark
+                                : AppColors.borderLight,
                           ),
                         ),
                         child: Center(

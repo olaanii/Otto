@@ -55,6 +55,31 @@ func branchTipSHA(ctx context.Context, repo, branch string) string {
 	return strings.TrimSpace(string(out))
 }
 
+// A publish plan must identify an existing branch at the exact commit that
+// was reviewed. Never create a missing branch from an unrelated parent.
+func reviewedBranchCommit(ctx context.Context, repo, branch, sha string) (string, string) {
+	sha = strings.ToLower(strings.TrimSpace(sha))
+	if sha == "" {
+		return "", "This proposal has not been committed. Review and commit it locally before publishing."
+	}
+	if len(sha) < 7 || len(sha) > 64 || strings.Trim(sha, "0123456789abcdef") != "" {
+		return "", "The reviewed commit ID is invalid. Refresh the publish plan."
+	}
+	resolved, err := hiddenCmdContext(ctx, "git", "-C", repo, "rev-parse", "--verify", sha+"^{commit}").Output()
+	if err != nil {
+		return "", "The reviewed commit cannot be resolved uniquely. Refresh the publish plan."
+	}
+	commit := strings.TrimSpace(string(resolved))
+	tip := branchTipSHA(ctx, repo, branch)
+	if tip == "" {
+		return "", "The reviewed local branch does not exist. Refresh the publish plan."
+	}
+	if tip != commit {
+		return "", "The local branch no longer points to the reviewed commit. Refresh the publish plan."
+	}
+	return commit, ""
+}
+
 func restoreOriginalBranch(ctx context.Context, gitExec *git.Executor, branch string) error {
 	if branch == "" || branch == "HEAD" {
 		return nil
@@ -85,23 +110,6 @@ func savePartialPushState(server *DaemonServer, confirmed []AtomicCommitUnit, pe
 		}
 	}
 	server.state.StagedAtomicStack = append(append([]AtomicCommitUnit{}, remaining...), pending...)
-	pushedHunkIDs := make(map[string]bool)
-	for _, unit := range confirmed {
-		for _, hunk := range unit.Hunks {
-			if hunk.ID != "" {
-				pushedHunkIDs[hunk.ID] = true
-			}
-		}
-	}
-	if len(pushedHunkIDs) > 0 {
-		left := server.state.WorkingTreeHunks[:0]
-		for _, hunk := range server.state.WorkingTreeHunks {
-			if !pushedHunkIDs[hunk.ID] {
-				left = append(left, hunk)
-			}
-		}
-		server.state.WorkingTreeHunks = left
-	}
 	server.rememberActivePushedStackLocked()
 	server.saveStateLocked()
 	stack := append([]AtomicCommitUnit{}, server.state.PushedStack...)
@@ -153,7 +161,6 @@ func failStackPush(
 		pending = append(pending, unit)
 	}
 
-	restoreError := restoreOriginalBranch(ctx, gitExec, originalBranch)
 	stack := savePartialPushState(server, confirmed, pending, remaining)
 	failed, unknown, pendingPR := []string{}, []string{}, []string{}
 	switch outcome {
@@ -170,9 +177,6 @@ func failStackPush(
 	}
 	if outcome == "pr_failed" {
 		pushed = append(pushed, current.BranchName)
-	}
-	if restoreError != nil {
-		message += "; could not restore the original branch: " + restoreError.Error()
 	}
 	server.broadcastEvent("stack_push_partial", map[string]any{
 		"pushed": pushed, "failed": failed, "unknown": unknown,

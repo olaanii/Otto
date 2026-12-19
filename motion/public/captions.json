@@ -1,0 +1,51 @@
+[
+  {
+    "text": "Your agent writes.",
+    "startMs": 1700,
+    "endMs": 4800,
+    "timestampMs": null,
+    "confidence": null
+  },
+  {
+    "text": "Otto slices it into atomic commits.",
+    "startMs": 5400,
+    "endMs": 13800,
+    "timestampMs": null,
+    "confidence": null
+  },
+  {
+    "text": "Stacked PRs that stay in order.",
+    "startMs": 14400,
+    "endMs": 23800,
+    "timestampMs": null,
+    "confidence": null
+  },
+  {
+    "text": "Safe by default.",
+    "startMs": 24400,
+    "endMs": 32800,
+    "timestampMs": null,
+    "confidence": null
+  },
+  {
+    "text": "Bring the subscriptions you already have.",
+    "startMs": 33400,
+    "endMs": 41800,
+    "timestampMs": null,
+    "confidence": null
+  },
+  {
+    "text": "Ctrl + Shift + K",
+    "startMs": 42400,
+    "endMs": 49800,
+    "timestampMs": null,
+    "confidence": null
+  },
+  {
+    "text": "Your agent writes. Otto organizes.\nDownload for Windows, macOS and Linux",
+    "startMs": 50400,
+    "endMs": 57800,
+    "timestampMs": null,
+    "confidence": null
+  }
+]

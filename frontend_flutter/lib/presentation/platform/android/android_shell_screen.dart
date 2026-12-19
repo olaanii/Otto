@@ -979,7 +979,7 @@ class _AndroidShellScreenState extends ConsumerState<AndroidShellScreen> {
                       labelText: 'Commit summary adhering to guardrails',
                       hintText: 'e.g. implement android material 3 shell',
                       suffixIcon: IconButton(
-                        icon: const Icon(Icons.auto_awesome, size: 20),
+                        icon: const Icon(Icons.edit_outlined, size: 20),
                         tooltip: 'Synthesize with AI',
                         onPressed: () async {
                           final ai = await ref

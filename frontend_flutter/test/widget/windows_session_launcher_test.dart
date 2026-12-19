@@ -1,4 +1,5 @@
-import 'package:otto_frontend/presentation/platform/windows/desktop_controls.dart' show SurfaceAction;
+import 'package:otto_frontend/presentation/platform/windows/desktop_controls.dart'
+    show SurfaceAction;
 import '../design_capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -51,30 +52,56 @@ void main() {
     expect(toggledSidebar, isTrue);
   });
 
-  testWidgets('WindowsSessionSidebar renders nav actions and footer',
+  testWidgets(
+      'WindowsSessionSidebar puts workspace views up top and settings by profile',
       (tester) async {
     bool openedSettings = false;
+    String? moreRoute;
     await tester.pumpWidget(MaterialApp(
       theme: ThemeData(splashFactory: NoSplash.splashFactory),
       home: Scaffold(
         body: WindowsSessionSidebar(
             userName: 'olani',
             onNewSession: () {},
-            onOpenRules: () {},
             onOpenSettings: () => openedSettings = true,
-            onMoreAction: (route) {
-              if (route == 'settings') openedSettings = true;
-            }),
+            onMoreAction: (route) => moreRoute = route),
       ),
     ));
     expect(find.text('New'), findsOneWidget);
-    expect(find.text('Slicing rules'), findsOneWidget);
+    expect(find.text('Search'), findsOneWidget);
+    expect(find.text('WORKSPACE'), findsNothing);
+    expect(find.text('Agent sessions'), findsNothing);
+    expect(find.text('Working changes'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Working changes')).dx,
+      closeTo(tester.getTopLeft(find.text('Search')).dx, 1),
+      reason: 'Workspace labels should align with New and Search labels.',
+    );
+    expect(find.text('Slicing rules'), findsNothing);
+    expect(find.text('Settings'), findsNothing);
+    expect(find.bySemanticsLabel('Settings'), findsOneWidget);
+    expect(tester.getTopLeft(find.text('Working changes')).dy,
+        greaterThan(tester.getTopLeft(find.text('Search')).dy));
     expect(find.textContaining('olani'), findsOneWidget);
-    await tester.drag(find.byType(ListView), const Offset(0, -180));
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(find.text('Settings'));
-    await tester.tap(find.text('Settings'));
+    await tester.tap(find.bySemanticsLabel('Settings'));
     expect(openedSettings, isTrue);
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(find.text('Agent sessions'), findsOneWidget);
+    expect(find.text('Rebase Playground'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.text('Agent sessions')).dx,
+      greaterThan(tester.getTopLeft(find.text('More')).dx),
+      reason: 'More opens a floating menu to the right of its sidebar row.',
+    );
+    expect(
+      tester.getTopLeft(find.text('Agent sessions')).dy,
+      closeTo(tester.getTopLeft(find.text('More')).dy, 12),
+      reason: 'The menu aligns with More instead of opening below the list.',
+    );
+    await tester.tap(find.text('Agent sessions'));
+    await tester.pumpAndSettle();
+    expect(moreRoute, 'sessions');
   });
 
   testWidgets('WindowsSessionSidebar groups and selects sessions',
@@ -100,12 +127,13 @@ void main() {
           ],
           onSelectSession: (s) => selected = s,
           onNewSession: () {},
-          onOpenRules: () {},
           onOpenSettings: () {},
         ),
       ),
     ));
-    expect(find.text('Sessions'), findsOneWidget);
+    expect(find.text('Recent sessions'), findsOneWidget);
+    await tester.tap(find.text('Recent sessions'));
+    await tester.pumpAndSettle();
     expect(find.text('Today'), findsOneWidget);
     expect(find.text('Yesterday'), findsOneWidget);
     await tester.tap(find.text('DAG model'));

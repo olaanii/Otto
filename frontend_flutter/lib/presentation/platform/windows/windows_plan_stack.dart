@@ -48,58 +48,68 @@ class WindowsPlanStack extends ConsumerWidget {
     return ColoredBox(
       color: OttoColors.mainBg,
       child: LayoutBuilder(
-        builder: (context, constraints) => SingleChildScrollView(
-          padding: commits.isEmpty || constraints.maxWidth < 600
+        builder: (context, constraints) {
+          final padding = commits.isEmpty || constraints.maxWidth < 600
               ? const EdgeInsets.symmetric(horizontal: 20, vertical: 28)
-              : const EdgeInsets.fromLTRB(76, 28, 32, 28),
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              minHeight: (constraints.maxHeight - 56)
-                  .clamp(0.0, double.infinity)
-                  .toDouble(),
-            ),
-            child: Align(
-              alignment: commits.isEmpty ? Alignment.center : Alignment.topLeft,
-              child: SizedBox(
-                width: commits.isEmpty ? 600 : 840,
-                child: workspace.isLoading && commits.isEmpty
-                    ? const _StackLoading()
-                    : commits.isEmpty
-                        ? _StackEmpty(
-                            checksFirst: checksFirst,
-                            fileCount: workspace.uncommittedDiffs
-                                .map((d) => d.filePath)
-                                .toSet()
-                                .length,
-                            lines: workspace.uncommittedDiffs.fold<int>(
-                                0,
-                                (total, d) =>
-                                    total + d.additions + d.deletions),
-                            onSuggestSplit: onSuggestSplit,
-                            onViewWorkingChanges: onViewWorkingChanges,
-                            errorMessage: workspace.errorMessage,
-                          )
-                        : _StackContents(
-                            repositoryName: workspace.repositoryName,
-                            baseBranch: workspace.verifiedBranch.isNotEmpty
-                                ? workspace.verifiedBranch
-                                : workspace.currentBranch,
-                            localBranches: workspace.localBranches.toSet(),
-                            commits: commits,
-                            selectedId: selectedId,
-                            isDagMode: isDagMode,
-                            onToggleDagMode: onToggleDagMode,
-                            onDeleteBranch: onDeleteBranch,
-                            onCreateNewSlice: onCreateNewSlice,
-                            onRunSplitChecks: onRunSplitChecks,
-                            onSelect: (id) => ref
-                                .read(workspaceProvider.notifier)
-                                .selectCommit(id),
-                          ),
+              : const EdgeInsets.fromLTRB(76, 28, 32, 28);
+          final availableWidth = (constraints.maxWidth - padding.horizontal)
+              .clamp(0.0, double.infinity)
+              .toDouble();
+          final contentWidth = (commits.isEmpty ? 600.0 : 840.0)
+              .clamp(0.0, availableWidth)
+              .toDouble();
+          return SingleChildScrollView(
+            padding: padding,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                minHeight: (constraints.maxHeight - 56)
+                    .clamp(0.0, double.infinity)
+                    .toDouble(),
+              ),
+              child: Align(
+                alignment:
+                    commits.isEmpty ? Alignment.center : Alignment.topLeft,
+                child: SizedBox(
+                  width: contentWidth,
+                  child: workspace.isLoading && commits.isEmpty
+                      ? const _StackLoading()
+                      : commits.isEmpty
+                          ? _StackEmpty(
+                              checksFirst: checksFirst,
+                              fileCount: workspace.uncommittedDiffs
+                                  .map((d) => d.filePath)
+                                  .toSet()
+                                  .length,
+                              lines: workspace.uncommittedDiffs.fold<int>(
+                                  0,
+                                  (total, d) =>
+                                      total + d.additions + d.deletions),
+                              onSuggestSplit: onSuggestSplit,
+                              onViewWorkingChanges: onViewWorkingChanges,
+                              errorMessage: workspace.errorMessage,
+                            )
+                          : _StackContents(
+                              repositoryName: workspace.repositoryName,
+                              baseBranch: workspace.verifiedBranch.isNotEmpty
+                                  ? workspace.verifiedBranch
+                                  : workspace.currentBranch,
+                              localBranches: workspace.localBranches.toSet(),
+                              commits: commits,
+                              selectedId: selectedId,
+                              isDagMode: isDagMode,
+                              onToggleDagMode: onToggleDagMode,
+                              onDeleteBranch: onDeleteBranch,
+                              onCreateNewSlice: onCreateNewSlice,
+                              onRunSplitChecks: onRunSplitChecks,
+                              onSelect: (id) => ref
+                                  .read(workspaceProvider.notifier)
+                                  .selectCommit(id),
+                            ),
+                ),
               ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -288,31 +298,28 @@ class _StackContentsState extends State<_StackContents> {
 
     return Align(
       alignment: Alignment.topLeft,
-      child: SizedBox(
-        width: 610,
-        child: _StackList(
-          repositoryName: widget.repositoryName,
-          baseBranch: widget.baseBranch,
-          localBranches: widget.localBranches,
-          commits: widget.commits,
-          selectedId: widget.selectedId,
-          onSelect: widget.onSelect,
-          isDagMode: widget.isDagMode,
-          onToggleDagMode: widget.onToggleDagMode,
-          onDeleteBranch: widget.onDeleteBranch,
-          onSplitSelected: selected == null || widget.onCreateNewSlice == null
-              ? null
-              : () {
-                  _newSliceTitle.clear();
-                  setState(() {
-                    _createdSlice = null;
-                    _splitError = null;
-                    _selectedSplitHunkIds.clear();
-                    _sourceIndex = selectedIndex;
-                    _editStep = _StackEditStep.adjustment;
-                  });
-                },
-        ),
+      child: _StackList(
+        repositoryName: widget.repositoryName,
+        baseBranch: widget.baseBranch,
+        localBranches: widget.localBranches,
+        commits: widget.commits,
+        selectedId: widget.selectedId,
+        onSelect: widget.onSelect,
+        isDagMode: widget.isDagMode,
+        onToggleDagMode: widget.onToggleDagMode,
+        onDeleteBranch: widget.onDeleteBranch,
+        onSplitSelected: selected == null || widget.onCreateNewSlice == null
+            ? null
+            : () {
+                _newSliceTitle.clear();
+                setState(() {
+                  _createdSlice = null;
+                  _splitError = null;
+                  _selectedSplitHunkIds.clear();
+                  _sourceIndex = selectedIndex;
+                  _editStep = _StackEditStep.adjustment;
+                });
+              },
       ),
     );
   }
@@ -1157,65 +1164,62 @@ class _StackEmpty extends StatelessWidget {
             : (hasChanges
                 ? 'Review your changed files to create the first slice.'
                 : 'This stack shows proposed changes. Completed commits are in your local Git history.'));
-    return SizedBox(
-      width: 600,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(title, style: OttoTypography.heading),
-          if (errorMessage == null) ...[
-            const SizedBox(height: 12),
-            Text(checksFirst ? 'No slice to check' : 'No pending slices',
-                style: OttoTypography.subheading),
-          ],
-          const SizedBox(height: 8),
-          Text(body,
-              style: OttoTypography.body
-                  .copyWith(color: OttoColors.foundationSecondaryText)),
-          if (!hasChanges &&
-              errorMessage == null &&
-              onViewWorkingChanges != null) ...[
-            const SizedBox(height: 16),
-            FilledButton(
-                onPressed: onViewWorkingChanges,
-                child: const Text('View working changes')),
-          ],
-          if (hasChanges && onViewWorkingChanges != null) ...[
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                  color: OttoColors.surface,
-                  borderRadius: BorderRadius.circular(8)),
-              child: Row(children: [
-                Expanded(
-                    child: Text('Working changes',
-                        style: OttoTypography.bodyStrong)),
-                Text(
-                    '$fileCount ${fileCount == 1 ? "file" : "files"}  ·  $lines ${lines == 1 ? "line" : "lines"}',
-                    style: OttoTypography.caption
-                        .copyWith(color: OttoColors.accentCyan)),
-              ]),
-            ),
-            const SizedBox(height: 14),
-            Wrap(spacing: 12, runSpacing: 8, children: [
-              FilledButton(
-                onPressed: onViewWorkingChanges,
-                style: FilledButton.styleFrom(
-                  backgroundColor: OttoColors.accentCyan,
-                  foregroundColor: OttoColors.textOnAccent,
-                ),
-                child: const Text('View working changes'),
-              ),
-              if (onSuggestSplit != null && errorMessage == null)
-                OutlinedButton(
-                    onPressed: onSuggestSplit,
-                    child: const Text('Ask Otto to suggest a split')),
-            ]),
-          ],
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(title, style: OttoTypography.heading),
+        if (errorMessage == null) ...[
+          const SizedBox(height: 12),
+          Text(checksFirst ? 'No slice to check' : 'No pending slices',
+              style: OttoTypography.subheading),
         ],
-      ),
+        const SizedBox(height: 8),
+        Text(body,
+            style: OttoTypography.body
+                .copyWith(color: OttoColors.foundationSecondaryText)),
+        if (!hasChanges &&
+            errorMessage == null &&
+            onViewWorkingChanges != null) ...[
+          const SizedBox(height: 16),
+          FilledButton(
+              onPressed: onViewWorkingChanges,
+              child: const Text('View working changes')),
+        ],
+        if (hasChanges && onViewWorkingChanges != null) ...[
+          const SizedBox(height: 16),
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+                color: OttoColors.surface,
+                borderRadius: BorderRadius.circular(8)),
+            child: Row(children: [
+              Expanded(
+                  child: Text('Working changes',
+                      style: OttoTypography.bodyStrong)),
+              Text(
+                  '$fileCount ${fileCount == 1 ? "file" : "files"}  ·  $lines ${lines == 1 ? "line" : "lines"}',
+                  style: OttoTypography.caption
+                      .copyWith(color: OttoColors.accentCyan)),
+            ]),
+          ),
+          const SizedBox(height: 14),
+          Wrap(spacing: 12, runSpacing: 8, children: [
+            FilledButton(
+              onPressed: onViewWorkingChanges,
+              style: FilledButton.styleFrom(
+                backgroundColor: OttoColors.accentCyan,
+                foregroundColor: OttoColors.textOnAccent,
+              ),
+              child: const Text('View working changes'),
+            ),
+            if (onSuggestSplit != null && errorMessage == null)
+              OutlinedButton(
+                  onPressed: onSuggestSplit,
+                  child: const Text('Ask Otto to suggest a split')),
+          ]),
+        ],
+      ],
     );
   }
 }

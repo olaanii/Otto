@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -638,6 +639,230 @@ func TestRecoverScopedCommitCleansAlreadyInstalledIndex(t *testing.T) {
 		if _, err := os.Lstat(path); !os.IsNotExist(err) {
 			t.Fatalf("recovery artifact %s remains: %v", path, err)
 		}
+	}
+}
+
+func TestScopedCommitStagedHunkLeavesUnstagedEditInSameFile(t *testing.T) {
+	server, mux := setupTestServer(t)
+	dir := initTestGitRepo(t, false)
+	runGitTestCmd(t, dir, "config", "core.autocrlf", "false")
+	const target = "mixed.txt"
+	middle := strings.Repeat("context\n", 16)
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, target), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("first\n" + middle + "last\n")
+	runGitTestCmd(t, dir, "add", target)
+	runGitTestCmd(t, dir, "commit", "-m", "chore: seed")
+	write("staged\n" + middle + "last\n")
+	runGitTestCmd(t, dir, "add", target)
+	write("staged\n" + middle + "unstaged\n")
+	server.mu.Lock()
+	server.antigravity.WorktreePath = dir
+	server.mu.Unlock()
+	analyze := httptest.NewRecorder()
+	mux.ServeHTTP(analyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+	if analyze.Code != http.StatusOK {
+		t.Fatalf("analyze: %s", analyze.Body.String())
+	}
+	var id string
+	server.mu.RLock()
+	for _, h := range server.state.WorkingTreeHunks {
+		if h.FilePath == target && strings.Contains(h.DiffSnippet, "+staged") {
+			id = h.ID
+			break
+		}
+	}
+	server.mu.RUnlock()
+	if id == "" {
+		t.Fatal("staged hunk missing")
+	}
+	payload, _ := json.Marshal(map[string]any{"message": "chore: staged edit", "hunkIds": []string{id}})
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(payload)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("commit: %d %s", response.Code, response.Body.String())
+	}
+	fullSHA := runGitTestCmd(t, dir, "rev-parse", "HEAD")
+	server.mu.RLock()
+	localCommits := append([]AtomicCommitUnit(nil), server.state.LocalCommits...)
+	server.mu.RUnlock()
+	if len(localCommits) != 1 || localCommits[0].Sha != fullSHA || len(localCommits[0].Hunks) != 0 {
+		t.Fatalf("created local commit was not retained with its full SHA: %+v", localCommits)
+	}
+	if got := runGitTestCmd(t, dir, "show", "HEAD:"+target); got != "staged\n"+middle+"last" {
+		t.Fatalf("wrong commit: %q", got)
+	}
+	if got := runGitTestCmd(t, dir, "diff", "--cached", "--name-only"); got != "" {
+		t.Fatalf("unexpected staged files: %q", got)
+	}
+	if got := runGitTestCmd(t, dir, "diff", "--", target); !strings.Contains(got, "+unstaged") || strings.Contains(got, "+staged") {
+		t.Fatalf("unstaged edit changed: %q", got)
+	}
+}
+
+func TestScopedCommitLiveUnicodeHunkInThirtyFiles(t *testing.T) {
+	server, mux := setupTestServer(t)
+	dir := initTestGitRepo(t, false)
+	runGitTestCmd(t, dir, "config", "core.autocrlf", "false")
+	const target = "東京 café.txt"
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	middle := strings.Repeat("context\n", 16)
+	write(target, "first\n"+middle+"last\n")
+	runGitTestCmd(t, dir, "add", "--", target)
+	runGitTestCmd(t, dir, "commit", "-m", "chore: initial fixture")
+	write(target, "approved\n"+middle+"still editing\n")
+	for i := 1; i < 30; i++ {
+		write(fmt.Sprintf("edit-%02d.txt", i), "draft\n")
+	}
+	runGitTestCmd(t, dir, "add", "edit-01.txt")
+	server.mu.Lock()
+	server.antigravity.WorktreePath = dir
+	server.mu.Unlock()
+	analyze := httptest.NewRecorder()
+	mux.ServeHTTP(analyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+	if analyze.Code != http.StatusOK {
+		t.Fatal(analyze.Body.String())
+	}
+	var id string
+	files := map[string]bool{}
+	server.mu.RLock()
+	for _, h := range server.state.WorkingTreeHunks {
+		files[h.FilePath] = true
+		if h.FilePath == target && strings.Contains(h.DiffSnippet, "+approved") {
+			id = h.ID
+		}
+	}
+	server.mu.RUnlock()
+	if id == "" || len(files) != 30 {
+		t.Fatalf("missing selection or files: %q, %v", id, files)
+	}
+	payload, _ := json.Marshal(map[string]any{"message": "chore: update first line", "hunkIds": []string{id}})
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(payload)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("commit: %d %s", response.Code, response.Body.String())
+	}
+	if got := runGitTestCmd(t, dir, "show", "HEAD:"+target); got != "approved\n"+middle+"last" {
+		t.Fatalf("unexpected committed text: %q", got)
+	}
+	if got := runGitTestCmd(t, dir, "diff", "--cached", "--name-only"); got != "edit-01.txt" {
+		t.Fatalf("staged files changed: %q", got)
+	}
+	if got := runGitTestCmd(t, dir, "diff", "--", target); !strings.Contains(got, "+still editing") || strings.Contains(got, "+approved") {
+		t.Fatalf("wrong remaining edits: %q", got)
+	}
+	if got := runGitTestCmd(t, dir, "ls-files", "--others", "--exclude-standard"); len(strings.Fields(got)) != 28 {
+		t.Fatalf("untracked files changed: %q", got)
+	}
+}
+
+func TestScopedCommitAcceptsStagedTrackedChanges(t *testing.T) {
+	for _, deleted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("deleted=%t", deleted), func(t *testing.T) {
+			server, mux := setupTestServer(t)
+			dir := initTestGitRepo(t, true)
+			if deleted {
+				runGitTestCmd(t, dir, "rm", "README.md")
+			} else {
+				if err := os.WriteFile(filepath.Join(dir, "README.md"), []byte("staged modification\n"), 0644); err != nil {
+					t.Fatal(err)
+				}
+				runGitTestCmd(t, dir, "add", "README.md")
+			}
+			if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other\n"), 0644); err != nil {
+				t.Fatal(err)
+			}
+			runGitTestCmd(t, dir, "add", "other.txt")
+			server.mu.Lock()
+			server.antigravity.WorktreePath = dir
+			server.mu.Unlock()
+			analyze := httptest.NewRecorder()
+			mux.ServeHTTP(analyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+			if analyze.Code != http.StatusOK {
+				t.Fatalf("analyze failed: %s", analyze.Body.String())
+			}
+			server.mu.RLock()
+			var id string
+			for _, h := range server.state.WorkingTreeHunks {
+				if h.FilePath == "README.md" {
+					id = h.ID
+					break
+				}
+			}
+			server.mu.RUnlock()
+			if id == "" {
+				t.Fatal("staged change missing")
+			}
+			payload, _ := json.Marshal(map[string]any{"message": "test selected commit", "hunkIds": []string{id}})
+			response := httptest.NewRecorder()
+			mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(payload)))
+			if response.Code != http.StatusOK {
+				t.Fatalf("commit failed: %d %s", response.Code, response.Body.String())
+			}
+			if got := runGitTestCmd(t, dir, "diff", "--cached", "--name-only"); got != "other.txt" {
+				t.Fatalf("wrong staged files: %q", got)
+			}
+			if deleted {
+				if got := runGitTestCmd(t, dir, "ls-tree", "--name-only", "HEAD", "README.md"); got != "" {
+					t.Fatalf("deleted file remains: %q", got)
+				}
+			} else if got := runGitTestCmd(t, dir, "show", "HEAD:README.md"); got != "staged modification" {
+				t.Fatalf("wrong content: %q", got)
+			}
+		})
+	}
+}
+
+func TestScopedCommitAcceptsSelectedStagedNewFile(t *testing.T) {
+	server, mux := setupTestServer(t)
+	dir := initTestGitRepo(t, true)
+	if err := os.WriteFile(filepath.Join(dir, "selected.txt"), []byte("selected\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "other.txt"), []byte("other\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, dir, "add", "selected.txt", "other.txt")
+	server.mu.Lock()
+	server.antigravity.WorktreePath = dir
+	server.mu.Unlock()
+	analyze := httptest.NewRecorder()
+	mux.ServeHTTP(analyze, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+	if analyze.Code != http.StatusOK {
+		t.Fatalf("analyze failed: %s", analyze.Body.String())
+	}
+	server.mu.RLock()
+	var id string
+	for _, h := range server.state.WorkingTreeHunks {
+		if h.FilePath == "selected.txt" {
+			id = h.ID
+			break
+		}
+	}
+	server.mu.RUnlock()
+	if id == "" {
+		t.Fatal("selected staged file missing from analysis")
+	}
+	payload, _ := json.Marshal(map[string]any{"message": "test selected commit", "hunkIds": []string{id}})
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(payload)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("commit failed: %d %s", response.Code, response.Body.String())
+	}
+	if got := runGitTestCmd(t, dir, "show", "HEAD:selected.txt"); got != "selected" {
+		t.Fatalf("wrong committed content: %q", got)
+	}
+	if got := runGitTestCmd(t, dir, "diff", "--cached", "--name-only"); got != "other.txt" {
+		t.Fatalf("wrong staged files: %q", got)
 	}
 }
 

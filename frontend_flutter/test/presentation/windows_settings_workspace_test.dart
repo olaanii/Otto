@@ -45,7 +45,7 @@ class _WorkspaceNotifier extends StateNotifier<WorkspaceState>
   Future<void> refreshWorkspace() async => refreshCount++;
 
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {}
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {}
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

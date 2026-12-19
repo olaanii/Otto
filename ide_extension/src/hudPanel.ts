@@ -225,7 +225,7 @@ export class OttoHudPanel {
     try {
       const res = await this.daemonClient.toggleDaemon();
       vs.window.showInformationMessage(
-        `Otto Auto-Pilot Daemon is now ${res.daemonActive ? 'ACTIVE (zero-click slicing)' : 'PAUSED'}.`
+        `Otto background daemon is now ${res.daemonActive ? 'ACTIVE' : 'PAUSED'}.`
       );
       await this.refresh();
     } catch (err: any) {
@@ -734,10 +734,10 @@ export class OttoHudPanel {
       const daemonBadge = document.getElementById('daemonBadge');
       if (state.daemonActive) {
         daemonBadge.className = 'badge-pill active';
-        daemonBadge.textContent = '⚡ Auto-Pilot Active';
+        daemonBadge.textContent = '⚡ Background daemon active';
       } else {
         daemonBadge.className = 'badge-pill paused';
-        daemonBadge.textContent = '⏸ Auto-Pilot Paused';
+        daemonBadge.textContent = '⏸ Background daemon paused';
       }
 
       // Candidate commit unit

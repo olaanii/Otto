@@ -242,6 +242,18 @@ func (e *Executor) HeadSHA(ctx context.Context) (string, error) {
 	return strings.TrimSpace(sha), nil
 }
 
+// RefSHA returns the commit currently resolved by a validated local ref.
+func (e *Executor) RefSHA(ctx context.Context, ref string) (string, error) {
+	if err := validateGitRef(ref); err != nil {
+		return "", err
+	}
+	sha, err := e.run(ctx, "rev-parse", "--verify", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	return strings.TrimSpace(sha), nil
+}
+
 func isNothingToCommitOutput(output string) bool {
 	lower := strings.ToLower(output)
 	return strings.Contains(lower, "nothing to commit") ||

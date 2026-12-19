@@ -101,7 +101,7 @@ func TestResolveIdeExecutableWithoutCmd(t *testing.T) {
 }
 
 func TestLaunchAgentHandshake_Allowlist(t *testing.T) {
-	for _, allowed := range []string{"antigravity", "cursor", "vscode"} {
+	for _, allowed := range []string{"antigravity", "claude_code", "cursor", "vscode"} {
 		if !isAllowedAgentID(allowed) {
 			t.Errorf("expected %q to be allowed", allowed)
 		}
@@ -132,6 +132,9 @@ func TestProvisionOttoBridge(t *testing.T) {
 	}
 	if !strings.Contains(string(data), "http://127.0.0.1:49152") {
 		t.Fatalf("Rule does not contain daemon address: %s", string(data))
+	}
+	if !strings.Contains(string(data), "first-party VS Code extension") || !strings.Contains(string(data), "Prompt text is not provided") || strings.Contains(string(data), "Activity credential") {
+		t.Fatalf("Rule should explain the scope of authenticated activity reporting without exposing credentials: %s", string(data))
 	}
 }
 

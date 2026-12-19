@@ -1,5 +1,7 @@
+import '../../../domain/usecases/workspace_review_request.dart';
 import '../../providers/app_preferences_provider.dart';
 import 'desktop_controls.dart' as desk;
+import 'local_commit_review.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -17,6 +19,7 @@ import '../../../core/platform/slice_check_runner.dart';
 import '../../../core/platform/url_launcher_helper.dart';
 import '../../../core/platform/window_manager_service.dart';
 import '../../../core/storage/local_prompt_session_history.dart';
+import '../../../core/storage/local_chat_draft_store.dart';
 import '../../../data/datasources/chat_data_source.dart';
 import '../../../domain/models/atomic_commit_unit.dart';
 import '../../../domain/models/diff_hunk.dart';
@@ -40,6 +43,7 @@ import 'windows_session_sidebar.dart';
 import 'windows_plan_journey.dart';
 import 'windows_agent_chat_workspace.dart';
 import 'windows_plan_stack.dart';
+import 'windows_slice_checks.dart';
 import 'windows_review_publish_journey.dart';
 import 'windows_rebase_journey.dart';
 import 'windows_sync_rebase_outcomes.dart';
@@ -125,77 +129,6 @@ String agentDraftWorkspaceKey(String repositoryPath) {
   return Platform.isWindows ? absolutePath.toLowerCase() : absolutePath;
 }
 
-class _WorkspaceContextLine extends StatefulWidget {
-  const _WorkspaceContextLine(
-      {required this.name,
-      required this.branch,
-      required this.slice,
-      required this.status,
-      required this.details});
-  final String name, branch, slice, status, details;
-
-  @override
-  State<_WorkspaceContextLine> createState() => _WorkspaceContextLineState();
-}
-
-class _WorkspaceContextLineState extends State<_WorkspaceContextLine> {
-  bool focused = false;
-
-  @override
-  Widget build(BuildContext context) {
-    const style = TextStyle(fontSize: 12, color: OttoColors.textSecondary);
-    return Focus(
-      includeSemantics: false,
-      onFocusChange: (value) => setState(() => focused = value),
-      child: Semantics(
-        container: true,
-        focusable: true,
-        focused: focused,
-        label: widget.details,
-        excludeSemantics: true,
-        child: Tooltip(
-          excludeFromSemantics: true,
-          message: widget.details,
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-            decoration: BoxDecoration(
-                color:const Color(0xff191a1c),
-                border:focused?Border.all(color:desk.accent):const Border(bottom:BorderSide(color:desk.rule))),
-            child: Row(children: [
-              const Icon(Icons.folder_outlined,
-                  size: 15, color: OttoColors.textSecondary),
-              const SizedBox(width: 7),
-              Flexible(
-                  child: Text(widget.name,
-                      style: style.copyWith(
-                          color: OttoColors.textPrimary,
-                          fontWeight: FontWeight.w600),
-                      overflow: TextOverflow.ellipsis)),
-              const Padding(padding:EdgeInsets.symmetric(horizontal:11),child:Text('/',style:TextStyle(color:desk.quiet))),
-              const Icon(Icons.account_tree_outlined,
-                  size: 14, color: OttoColors.textSecondary),
-              const SizedBox(width: 7),
-              Expanded(
-                  flex: 2,
-                  child: Text(widget.branch,
-                      style: style, overflow: TextOverflow.ellipsis)),
-              const SizedBox(width: 12),
-              Text(widget.slice, style: style),
-              const SizedBox(width: 18),
-              if(widget.status.startsWith('+')) ...[
-                Text(widget.status.split(' ').first,style:desk.face(12,color:desk.leaf)),
-                const SizedBox(width:9),
-                Text(widget.status.split(' ').last,style:desk.face(12,color:const Color(0xffef9794))),
-              ] else Text(widget.status,style:style),
-            ]),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 /// Complete Windows 11 Fluent Desktop Workspace screen.
 /// Implements authentic Fluent Design System 2 guidelines (Mica, Acrylic,
 /// Segoe UI Variable typography, CommandBar, NavigationView, ContentDialogs),
@@ -228,6 +161,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   String _planInstructions = '';
+  int _reviewRevision = 0;
+  int _watchRevision = 0;
   bool _isLauncherSidebarOpen = true;
   String? _selectedSessionId;
   String? _selectedBaseBranch;
@@ -236,6 +171,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   bool _showSyncPopover = false;
   bool _isDagMode = false;
   bool _isSplitDiff = false;
+  bool _showCompactInspector = false;
 
   // Workspace & view states
   int _stackedPrSubView =
@@ -254,6 +190,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   bool _refreshingEditor = false;
   String? _editorRefreshMessage;
   String? _sessionEditorId;
+  Timer? _agentStatusPollTimer;
   bool _showBranchSwitchOutcome = false;
   WindowsBranchSwitchOutcomeKind? _branchSwitchOutcomeKind;
   String _branchSwitchRepositoryName = '';
@@ -268,28 +205,32 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   int _syncMetaGeneration = 0;
   final LocalPromptSessionHistory _promptSessionStore =
       LocalPromptSessionHistory();
+  final LocalChatDraftStore _chatDraftStore = LocalChatDraftStore();
   List<LocalPromptSession> _promptSessions = const [];
   List<LocalPromptMessage> _conversationTranscript = const [];
   LocalPromptSelectedScopeSnapshot? _selectedScopeSnapshot;
   final Map<(String, String?), TextEditingValue> _chatDrafts = {};
+  final Set<(String, String?)> _clearedChatDrafts = {};
+  final _reviewQuestions = <(String, String?)>{};
+  (String, String?) _activeChatDraftKey = ('', null);
   // A new conversation keeps its identity when its first message is saved.
   String? _promotedSession;
-  int _conversationGeneration=0;
-  bool _pendingRepository=false;
-  bool _inlineConversation=false;
-  void _resetChat(){
+  int _conversationGeneration = 0;
+  bool _pendingRepository = false;
+  bool _inlineConversation = false;
+  void _resetChat() {
     _conversationGeneration++;
-    _pendingRepository=false;
-    _promotedSession=null;
-    _inlineConversation=false;
-    _retainedPlan=null;
-    _selectedSessionId=null;
-    _conversationTranscript=const [];
-    _planInstructions='';
-    _selectedScopeSnapshot=null;
-    _reopenedPromptSession=false;
+    _activeChatDraftKey = ('', null);
+    _pendingRepository = false;
+    _promotedSession = null;
+    _inlineConversation = false;
+    _retainedPlan = null;
+    _selectedSessionId = null;
+    _conversationTranscript = const [];
+    _planInstructions = '';
+    _selectedScopeSnapshot = null;
+    _reopenedPromptSession = false;
   }
-
 
   // Quick commit controllers
   final TextEditingController _summaryController = TextEditingController();
@@ -319,6 +260,28 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       if (mounted) setState(() => _promptSessions = sessions);
     } catch (_) {
       if (mounted) setState(() => _promptSessions = const []);
+    }
+  }
+
+  Future<void> _restoreChatDraft(
+      (String, String?) key, String repositoryPath) async {
+    final generation = _conversationGeneration;
+    try {
+      final text = await _chatDraftStore.read(key.$1, key.$2);
+      if (!mounted ||
+          generation != _conversationGeneration ||
+          _selectedSessionId != key.$2 ||
+          !_sameRepositoryPath(
+              ref.read(workspaceProvider).repositoryPath, repositoryPath) ||
+          _chatDrafts.containsKey(key) ||
+          _clearedChatDrafts.contains(key) ||
+          text == null) return;
+      setState(() => _chatDrafts[key] = TextEditingValue(
+            text: text,
+            selection: TextSelection.collapsed(offset: text.length),
+          ));
+    } catch (_) {
+      // A malformed local draft must not prevent opening the workspace.
     }
   }
 
@@ -361,8 +324,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   LocalPromptMessage? _localChatReply(String prompt, WorkspaceState workspace) {
-    final question =
-        prompt.trim().toLowerCase().replaceFirst(RegExp(r'[?!.]+$'), '');
+    final question = prompt
+        .trim()
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceFirst(RegExp(r'[?!.]+$'), '');
     if (LocalPromptMessage.requestsPublication(prompt)) {
       return const LocalPromptMessage(
         role: 'assistant',
@@ -389,7 +355,14 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       'list changed files',
       'which files changed',
       'what files changed'
-    }.contains(question)) return null;
+    }.contains(question)) {
+      if (WorkspaceReviewRequest.isPlanningInstruction(prompt)) return null;
+      return const LocalPromptMessage(
+        role: 'assistant',
+        text:
+            'Workspace can list changes or plan commits. Try “What changed?” or “Group by feature”. For other questions, choose an AI connection in the composer.',
+      );
+    }
     if (workspace.isLoading || workspace.errorMessage != null) {
       return const LocalPromptMessage(
           role: 'assistant',
@@ -447,7 +420,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     }
     final available =
         repositoryPath.isNotEmpty && await Directory(repositoryPath).exists();
-    if (!mounted || generation!=_conversationGeneration) return false;
+    if (!mounted || generation != _conversationGeneration) return false;
     if (!available) {
       _showFluentInfoBar(
         message: 'Choose an available repository before starting a session.',
@@ -494,17 +467,17 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         ref.read(workspaceProvider).repositoryPath, repositoryPath)) {
       return true;
     }
-    if(generation!=_conversationGeneration)return true;
+    if (generation != _conversationGeneration) return true;
     setState(() {
-      final visible=_isSessionLauncher||_showPlanJourney;
-      _promotedSession=session.id;
+      final visible = _isSessionLauncher || _showPlanJourney;
+      _promotedSession = session.id;
       _selectedSessionId = session.id;
       _reopenedPromptSession = false;
       _planInstructions = session.latestPlan;
       _conversationTranscript = session.messages;
       _selectedScopeSnapshot = null;
       _showCurrentPlan();
-      _showPlanJourney=visible;
+      _showPlanJourney = visible;
       _isSessionLauncher = false;
     });
     return true;
@@ -555,9 +528,18 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         _promptSessions = sessions;
         _conversationTranscript = selected.first.messages;
         if (reply == null) {
-          _planInstructions = normalizedPrompt;
+          final hasPlan = _planInstructions.trim().isNotEmpty;
+          if (hasPlan && WorkspaceReviewRequest.watch(normalizedPrompt)) {
+            _watchRevision++;
+          } else if (WorkspaceReviewRequest.matches(normalizedPrompt) &&
+              (WorkspaceReviewRequest.matches(_planInstructions) ||
+                  WorkspaceReviewRequest.watch(_planInstructions))) {
+            _reviewRevision++;
+          } else {
+            _planInstructions = normalizedPrompt;
+            _selectedScopeSnapshot = null;
+          }
           _reopenedPromptSession = false;
-          _selectedScopeSnapshot = null;
         }
       });
       return true;
@@ -578,9 +560,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   Future<void> _openPromptSession(LauncherSessionItem item) async {
-    if (item.id == _selectedSessionId && !_isSessionLauncher &&
-        (item.repositoryPath == null || _sameRepositoryPath(
-            ref.read(workspaceProvider).repositoryPath, item.repositoryPath!))) {
+    if (item.id == _selectedSessionId &&
+        !_isSessionLauncher &&
+        (item.repositoryPath == null ||
+            _sameRepositoryPath(ref.read(workspaceProvider).repositoryPath,
+                item.repositoryPath!))) {
       _handleNavigationAction('sessions');
       return;
     }
@@ -739,6 +723,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
   @override
   void dispose() {
+    _stopAgentStatusPolling();
     FocusManager.instance.removeEarlyKeyEventHandler(_shortcut);
     if (_hud.openPalette == _openPalette) _hud.openPalette = null;
     _checkRun?.cancel();
@@ -798,6 +783,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
 
   Future<bool> _confirmQuitWithWorkInProgress() async {
     if (!mounted) return true;
+    await _chatDraftStore.flush();
+    if (!mounted) return true;
     final workspace = ref.read(workspaceProvider);
     final llm = ref.read(llmSelectorProvider);
     final hasVerifiedChanges = workspace.uncommittedDiffs.isNotEmpty;
@@ -816,7 +803,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         .fold<int>(0, (sum, file) => sum + file.deletions);
     final detail = [
       if (drafts > 0)
-        'Quitting will discard $drafts unsent ${drafts == 1 ? 'draft' : 'drafts'}.',
+        '$drafts unsent ${drafts == 1 ? 'draft is' : 'drafts are'} saved on this computer and will be restored when you reopen Otto.',
       if (agentWorking) 'An agent task is still running.',
       if (statusUnknown)
         'Otto cannot verify the current working tree.'
@@ -1172,9 +1159,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                           padding: const EdgeInsets.symmetric(vertical: 5),
                           child: Row(
                             children: [
-                              const Icon(Icons.auto_awesome,
-                                  size: 13, color: Color(0xFF60CDFF)),
-                              const SizedBox(width: 8),
                               Expanded(
                                 child: Column(
                                   crossAxisAlignment: CrossAxisAlignment.start,
@@ -1392,7 +1376,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
       case 'launcher':
         setState(() {
           _resetChat();
-        _isSessionLauncher = true;
+          _isSessionLauncher = true;
           _showPlanJourney = false;
           _selectedSessionId = null;
           _showBranchSwitchOutcome = false;
@@ -1425,6 +1409,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         _navigateToWorkspaceView(2);
       case 'agents':
         _showAgentSessionRecovery = false;
+        _stopAgentStatusPolling();
         _navigateToWorkspaceView(3);
       case 'switch-branch':
         unawaited(_openBranchSwitch());
@@ -1571,7 +1556,12 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     ref.listen<WorkspaceState>(workspaceProvider, (prev, next) {
       final prevIds = prev?.stackGraph.commits.map((c) => c.id).join(',');
       final nextIds = next.stackGraph.commits.map((c) => c.id).join(',');
-      if (prevIds != nextIds && !ref.read(rebaseCanvasProvider).isDirty) {
+      final workspaceChanged = prev != null &&
+          (prev.repositoryPath != next.repositoryPath ||
+              prev.verifiedBranch != next.verifiedBranch ||
+              prev.currentBranch != next.currentBranch);
+      if (workspaceChanged ||
+          (prevIds != nextIds && !ref.read(rebaseCanvasProvider).isDirty)) {
         ref.read(rebaseCanvasProvider.notifier).reset();
       }
     });
@@ -1655,6 +1645,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       onToggleSidebar: () => setState(() =>
                           _isLauncherSidebarOpen = !_isLauncherSidebarOpen),
                       sessionTitle: _activeTitleLabel(workspace),
+                      // The selected destination is already clear in the
+                      // open sidebar. Keep the title bar focused on window
+                      // controls; restore the page title when collapsed.
+                      showSessionTitle: !_isLauncherSidebarOpen,
                       onOpenRepository: _handleOpenRepository,
                       onCommandSearch: _openPalette,
                       onMenuAction: _handleNavigationAction,
@@ -1672,7 +1666,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                         } else if (!_isSessionLauncher) {
                           setState(() {
                             _resetChat();
-        _isSessionLauncher = true;
+                            _isSessionLauncher = true;
                             _showPlanJourney = false;
                             _selectedSessionId = null;
                           });
@@ -1697,9 +1691,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                       ),
                     ),
 
-                    if (!_isSessionLauncher &&
-                        workspace.repositoryPath.isNotEmpty)
-                      _workspaceContext(workspace),
                     // 2. Unified Layout: Persistent Sidebar + Main Canvas
                     Expanded(
                       child: _buildUnifiedClaudeDesktopBody(
@@ -1898,15 +1889,36 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     }
   }
 
-  void _newSession() => setState(() {
-        _resetChat();
-        _isSessionLauncher = true;
-        _showPlanJourney = false;
-        _showRulesPanel = false;
-        _selectedSessionId = null;
-        _selectedBaseBranch = null;
-        _showBranchSwitchOutcome = false;
-      });
+  void _newSession() {
+    final workspaceKey =
+        agentDraftWorkspaceKey(ref.read(workspaceProvider).repositoryPath);
+    final selectedKey = _selectedSessionId == null
+        ? null
+        : _promptSessions
+            .where((session) => session.id == _selectedSessionId)
+            .firstOrNull;
+    final draftKeys = <(String, String?)>{
+      if (workspaceKey.isNotEmpty) (workspaceKey, _selectedSessionId),
+      if (_activeChatDraftKey.$1.isNotEmpty) _activeChatDraftKey,
+      if (selectedKey?.repositoryPath.isNotEmpty == true)
+        (agentDraftWorkspaceKey(selectedKey!.repositoryPath), selectedKey.id),
+    };
+    for (final draftKey in draftKeys) {
+      _clearedChatDrafts.add(draftKey);
+      _chatDrafts.remove(draftKey);
+      _reviewQuestions.remove(draftKey);
+      unawaited(_chatDraftStore.remove(draftKey.$1, draftKey.$2));
+    }
+    setState(() {
+      _resetChat();
+      _isSessionLauncher = true;
+      _showPlanJourney = false;
+      _showRulesPanel = false;
+      _selectedSessionId = null;
+      _selectedBaseBranch = null;
+      _showBranchSwitchOutcome = false;
+    });
+  }
 
   LauncherRepoReadiness _launcherReadiness(WorkspaceState workspace) {
     if (workspace.isLoading) return LauncherRepoReadiness.checking;
@@ -1947,58 +1959,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         : _selectedBranchIndex.clamp(0, commits.length - 1);
   }
 
-  Widget _workspaceContext(WorkspaceState workspace) {
-    final commits = workspace.stackGraph.commits;
-    final index = _activeSliceIndex(workspace);
-    final id = index < 0 ? null : commits[index].id;
-    final current = id != null &&
-        _checkedSnapshot != null &&
-        _checkedSnapshot == _checkSnapshot(workspace);
-    final result = current ? _checkResults[id] : null;
-    final status = current && _checkRun != null && _runningSlice == id
-        ? 'Running checks'
-        : switch (result?.status) {
-            SliceCheckStatus.passed => 'Checks passed',
-            SliceCheckStatus.failed => 'Checks failed',
-            SliceCheckStatus.timedOut => 'Checks timed out',
-            SliceCheckStatus.unavailable => 'Checks unavailable',
-            SliceCheckStatus.stopped => 'Checks stopped',
-            null => 'Checks not run',
-          };
-    final branch = workspace.verifiedBranch.isEmpty
-        ? workspace.currentBranch
-        : workspace.verifiedBranch;
-    final name = workspace.repositoryName.isEmpty
-        ? paths.basename(workspace.repositoryPath)
-        : workspace.repositoryName;
-    final refName = branch.isEmpty ? 'No branch' : branch;
-    // The stack graph and an uncommitted proposal have independent selections
-    // and check results. Never present a stack check as a plan check.
-    if (_showPlanJourney) {
-      final files = workspace.uncommittedDiffs;
-      final additions = files.fold<int>(0, (n, f) => n + f.additions);
-      final deletions = files.fold<int>(0, (n, f) => n + f.deletions);
-      final changes = '${files.length} changed ${files.length == 1 ? 'file' : 'files'}';
-      final totals = '+$additions −$deletions';
-      return _WorkspaceContextLine(
-        name: name,
-        branch: refName,
-        slice: changes,
-        status: totals,
-        details: '${workspace.repositoryPath}\n$refName · $changes · $totals',
-      );
-    }
-    final slice =
-        index < 0 ? 'No slices' : 'Slice ${index + 1} of ${commits.length}';
-    final details = '${workspace.repositoryPath}\n$refName · $slice · $status';
-    return _WorkspaceContextLine(
-        name: name,
-        branch: refName,
-        slice: slice,
-        status: status,
-        details: details);
-  }
-
   Widget _buildUnifiedClaudeDesktopBody({
     required BuildContext context,
     required WorkspaceState workspace,
@@ -2015,20 +1975,28 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     final sessions = _promptSessions.map(_toSidebarSession).toList();
     final chatKey =
         (agentDraftWorkspaceKey(workspace.repositoryPath), _selectedSessionId);
-    final providerKey = 'chat-provider-${base64Url.encode(utf8.encode(chatKey.$1))}';
-    final generation=_conversationGeneration;
-    Future<bool> sendChat(String prompt, [String? provider, ChatRun? run]) async {
-      if(generation!=_conversationGeneration || _selectedSessionId!=chatKey.$2)return false;
-      if(chatKey.$2==null){
-        _inlineConversation=_isSessionLauncher;
-        _retainedPlan=chatKey;
+    _activeChatDraftKey = chatKey;
+    if (!_chatDrafts.containsKey(chatKey) && chatKey.$1.isNotEmpty) {
+      unawaited(_restoreChatDraft(chatKey, workspace.repositoryPath));
+    }
+    final providerKey =
+        'chat-provider-${base64Url.encode(utf8.encode(chatKey.$1))}';
+    final generation = _conversationGeneration;
+    Future<bool> sendChat(String prompt,
+        [String? provider, ChatRun? run]) async {
+      if (generation != _conversationGeneration ||
+          _selectedSessionId != chatKey.$2) return false;
+      if (chatKey.$2 == null) {
+        _inlineConversation = _isSessionLauncher;
+        _retainedPlan = chatKey;
       }
       LocalPromptMessage? reply;
       if (provider != null) {
         reply = await ChatDataSource(ref.read(apiClientProvider))
             .reply(provider, prompt, _conversationTranscript, run: run);
-        if (run?.cancel.isCancelled == true || !mounted ||
-            generation!=_conversationGeneration ||
+        if (run?.cancel.isCancelled == true ||
+            !mounted ||
+            generation != _conversationGeneration ||
             _selectedSessionId != chatKey.$2 ||
             !_sameRepositoryPath(ref.read(workspaceProvider).repositoryPath,
                 workspace.repositoryPath)) return false;
@@ -2039,7 +2007,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           repositoryPath: workspace.repositoryPath,
           sessionId: chatKey.$2);
       if (saved && _chatDrafts[chatKey]?.text.trim() == prompt.trim()) {
+        _clearedChatDrafts.add(chatKey);
         _chatDrafts.remove(chatKey);
+        _reviewQuestions.remove(chatKey);
+        unawaited(_chatDraftStore.remove(chatKey.$1, chatKey.$2));
       }
       return saved;
     }
@@ -2075,195 +2046,201 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           ),
     ];
 
-    final showingChat=_showPlanJourney || _isSessionLauncher;
-    Widget launcher()=>WindowsSessionLauncher(
-                      selectedRepo: workspace.repositoryPath.isNotEmpty
-                          ? workspace.repositoryName
-                          : null,
-                      selectedRepoPath: workspace.repositoryPath,
-                      selectedBranch:
-                          workspace.localBranches.contains(_selectedBaseBranch)
-                              ? _selectedBaseBranch
-                              : (workspace.verifiedBranch.isNotEmpty
-                                  ? workspace.verifiedBranch
-                                  : null),
-                      recentRepos: readyRepos.map((repo) => repo.path).toList(),
-                      branches: workspace.localBranches,
-                      readyRepos: readyRepos,
-                      activeModelName: llmState.selectedProvider.name,
-                      availableModels:
-                          llmState.providers.map((p) => p.name).toList(),
-                      isAutoEnabled: _isAutoPilot,
-                      onSelectRepo: _openRepositoryPath,
-                      onSelectBranch: (b) =>
-                          setState(() => _selectedBaseBranch = b),
-                      onSliceRepo: (r) async {
-                        if (r.path != workspace.repositoryPath) {
-                          await _openRepositoryPath(r.path);
-                        }
-                        _navigateToWorkspaceView(0, subView: 1);
-                      },
-                      onBrowseFolder: _handleOpenRepository,
-                      onRetryRepositoryStatus: (repo) {
-                        if (repo.path == workspace.repositoryPath) {
-                          unawaited(ref
-                              .read(workspaceProvider.notifier)
-                              .refreshWorkspace());
-                        } else {
-                          unawaited(_openRepositoryPath(repo.path));
-                        }
-                      },
-                      onSelectModel: (n) {
-                        final m = llmState.providers
-                            .where((p) => p.name == n)
-                            .firstOrNull;
-                        if (m != null) {
-                          ref
-                              .read(llmSelectorProvider.notifier)
-                              .selectProvider(m);
-                        }
-                      },
-onPendingChange:(value)=>setState(()=>_pendingRepository=value));
-    Widget sessionView() => WindowsAgentChatWorkspace(
-        landing:_isSessionLauncher?launcher():null,
-        inline:_isSessionLauncher||_inlineConversation,
-        canCompose:!_isSessionLauncher||(!_pendingRepository && workspace.repositoryPath.isNotEmpty &&
-          repositoryReadiness!=LauncherRepoReadiness.accessDenied && repositoryReadiness!=LauncherRepoReadiness.error),
-        key: ValueKey((chatKey.$1, _conversationGeneration, _promotedSession==chatKey.$2?null:chatKey.$2)),
-        prompt: _planInstructions,
-        repository: workspace.repositoryName,
-        branch: workspace.verifiedBranch.isEmpty
-            ? workspace.currentBranch
-            : workspace.verifiedBranch,
-        changedFileCount: workspace.uncommittedDiffs.length,
-        scope: _selectedScopeSnapshot,
-        scopeMatches: _selectedScopeSnapshot != null &&
-            _selectedScopeSnapshot!.repositoryPath ==
-                workspace.repositoryPath &&
-            _selectedScopeSnapshot!.branch ==
-                (_selectedBaseBranch ??
-                    (workspace.verifiedBranch.isNotEmpty
-                        ? workspace.verifiedBranch
-                        : workspace.currentBranch)) &&
-            _selectedScopeSnapshot!
-                    .workingSnapshotFingerprint ==
-                workingSnapshotSignature(workspace),
-        transcript: _conversationTranscript,
-        initialDraft:
-            _chatDrafts[chatKey] ?? const TextEditingValue(),
-        onDraftChanged: (draft) {
-          if (draft.text.isEmpty) {
-            _chatDrafts.remove(chatKey);
+    final showingChat = _showPlanJourney || _isSessionLauncher;
+    Widget launcher() => WindowsSessionLauncher(
+        selectedRepo: workspace.repositoryPath.isNotEmpty
+            ? workspace.repositoryName
+            : null,
+        selectedRepoPath: workspace.repositoryPath,
+        selectedBranch: workspace.localBranches.contains(_selectedBaseBranch)
+            ? _selectedBaseBranch
+            : (workspace.verifiedBranch.isNotEmpty
+                ? workspace.verifiedBranch
+                : null),
+        recentRepos: readyRepos.map((repo) => repo.path).toList(),
+        branches: workspace.localBranches,
+        readyRepos: readyRepos,
+        activeModelName: llmState.selectedProvider.name,
+        availableModels: llmState.providers.map((p) => p.name).toList(),
+        isAutoEnabled: _isAutoPilot,
+        onSelectRepo: _openRepositoryPath,
+        onSelectBranch: (b) => setState(() => _selectedBaseBranch = b),
+        onSliceRepo: (r) async {
+          if (r.path != workspace.repositoryPath) {
+            await _openRepositoryPath(r.path);
+          }
+          _navigateToWorkspaceView(0, subView: 1);
+        },
+        onBrowseFolder: _handleOpenRepository,
+        onRetryRepositoryStatus: (repo) {
+          if (repo.path == workspace.repositoryPath) {
+            unawaited(ref.read(workspaceProvider.notifier).refreshWorkspace());
           } else {
-            _chatDrafts[chatKey] = draft;
+            unawaited(_openRepositoryPath(repo.path));
           }
         },
-        transcriptReopened: _reopenedPromptSession,
-        onUnsupportedPublishRequest: (prompt) async {
-          if (!await sendChat(prompt)) {
-            throw StateError(
-                'Could not save publish review request.');
+        onSelectModel: (n) {
+          final m = llmState.providers.where((p) => p.name == n).firstOrNull;
+          if (m != null) {
+            ref.read(llmSelectorProvider.notifier).selectProvider(m);
           }
         },
-        onOpenPublishReview: _openPublishReviewFromChat,
-        onSendPrompt: sendChat,
-        onAskProvider: sendChat,
-        readProvider: () => ref.read(secureStorageProvider).read(providerKey),
-        saveProvider: (value) => ref.read(secureStorageProvider).write(providerKey, value),
-        changes: workspace.uncommittedDiffs,
-        onManageProviders: () => showDialog<void>(
-          context: context,
-          builder: (_) => const SettingsDialog(initialTab: 3),
-        ),
-        chatProviders: {
-          if (llmState.codexChatInstalled)
-            'codex-chatgpt': 'ChatGPT via Codex',
-          for (final provider in llmState.providers)
-            if (provider.isConfigured &&
-                const {
-                  'openai',
-                  'anthropic',
-                  'gemini',
-                  'openrouter',
-                  'lmstudio',
-                  'ollama'
-                }.contains(provider.id))
-              provider.id: switch (provider.id) {
-                'openai' => 'OpenAI · API key',
-                'anthropic' => 'Claude · API key',
-                'gemini' => 'Gemini · API key',
-                'openrouter' => 'OpenRouter · API key',
-                _ => provider.name,
-              },
-        },
-        conversationContent: WindowsPlanJourney(
-          onPlanStatus: (message) {
-            if (!mounted) return;
-            if (message == null) {
-              if (_planStatus.value?.$1 == chatKey) _planStatus.value = null;
-            } else if (_retainedPlan == chatKey) {
-              _planStatus.value = (chatKey, message);
-            }
-          },
-          repositoryPath: workspace.repositoryPath,
-          initialInstructions: _planInstructions,
-          baseBranch: _selectedBaseBranch ??
-              (workspace.verifiedBranch.isEmpty
-                  ? null
-                  : workspace.verifiedBranch),
-          currentBranch: workspace.verifiedBranch.isEmpty
-              ? (workspace.currentBranch.isEmpty
-                  ? 'not verified'
-                  : workspace.currentBranch)
+        onPendingChange: (value) => setState(() => _pendingRepository = value));
+    Widget sessionView() => WindowsAgentChatWorkspace(
+          landing: _isSessionLauncher ? launcher() : null,
+          inline: _isSessionLauncher || _inlineConversation,
+          canCompose: !_isSessionLauncher ||
+              (!_pendingRepository &&
+                  workspace.repositoryPath.isNotEmpty &&
+                  repositoryReadiness != LauncherRepoReadiness.accessDenied &&
+                  repositoryReadiness != LauncherRepoReadiness.error),
+          key: ValueKey((
+            chatKey.$1,
+            _conversationGeneration,
+            _promotedSession == chatKey.$2 ? null : chatKey.$2
+          )),
+          prompt: _planInstructions,
+          repository: workspace.repositoryName,
+          branch: workspace.verifiedBranch.isEmpty
+              ? workspace.currentBranch
               : workspace.verifiedBranch,
-          reopenedPrompt: _reopenedPromptSession,
-          promptSessionId: _selectedSessionId,
-          selectedScopeSnapshot: _selectedScopeSnapshot,
-          onSelectedScopeChanged: (snapshot) => unawaited(
-            _persistSelectedScopeSnapshot(snapshot),
-          ),
-          onLifecycleEvent: (event) => unawaited(
-            _recordAgentLifecycleEvent(event),
-          ),
-          onBackToStack: () =>
-              _navigateToWorkspaceView(0, subView: 0),
-          onKeepWorking: () =>
-              _navigateToWorkspaceView(0, subView: 1),
-          onReviewSlicingRules: () => setState(() {
-            _isSessionLauncher = false;
-            _showPlanJourney = false;
-            _showRulesPanel = true;
-            _selectedTabIndex = 0;
-            _stackedPrSubView = 0;
-          }),
-          onApproveCommit: (
-              {required commit, required hunks}) async {
-            final created = await ref
-                .read(workspaceProvider.notifier)
-                .commitSelectedHunks(
-                  summary: commit.summary,
-                  type: commit.type,
-                  scope: commit.scope,
-                  hunks: hunks,
-                );
-            if (created == null) {
-              final error =
-                  ref.read(workspaceProvider).commitError;
-              _showFluentInfoBar(
-                message: error == null || error.isEmpty
-                    ? 'The local commit could not be created.'
-                    : 'The local commit could not be created: $error',
-                isError: true,
-              );
-              return null;
+          changedFileCount: workspace.uncommittedDiffs.length,
+          scope: _selectedScopeSnapshot,
+          scopeMatches: _selectedScopeSnapshot != null &&
+              _selectedScopeSnapshot!.repositoryPath ==
+                  workspace.repositoryPath &&
+              _selectedScopeSnapshot!.branch ==
+                  (_selectedBaseBranch ??
+                      (workspace.verifiedBranch.isNotEmpty
+                          ? workspace.verifiedBranch
+                          : workspace.currentBranch)) &&
+              _selectedScopeSnapshot!.workingSnapshotFingerprint ==
+                  scopeFingerprint(workingSnapshotSignature(workspace)),
+          transcript: _conversationTranscript,
+          initialDraft: _chatDrafts[chatKey] ?? const TextEditingValue(),
+          initialReviewQuestion: _reviewQuestions.contains(chatKey),
+          onReviewQuestionChanged: (active) {
+            if (active) {
+              _reviewQuestions.add(chatKey);
+            } else {
+              _reviewQuestions.remove(chatKey);
             }
-            _showFluentInfoBar(
-                message:
-                    'Created local commit ${created.conventionalTitle}.');
-            return created;
           },
-        ),
-      );
+          onDraftChanged: (draft) {
+            if (draft.text.isEmpty) {
+              _clearedChatDrafts.add(chatKey);
+              _chatDrafts.remove(chatKey);
+              unawaited(_chatDraftStore.remove(chatKey.$1, chatKey.$2));
+            } else {
+              _clearedChatDrafts.remove(chatKey);
+              _chatDrafts[chatKey] = draft;
+              unawaited(
+                  _chatDraftStore.save(chatKey.$1, chatKey.$2, draft.text));
+            }
+          },
+          transcriptReopened: _reopenedPromptSession,
+          onUnsupportedPublishRequest: (prompt) async {
+            if (!await sendChat(prompt)) {
+              throw StateError('Could not save publish review request.');
+            }
+          },
+          onOpenPublishReview: _openPublishReviewFromChat,
+          onSendPrompt: sendChat,
+          onAskProvider: sendChat,
+          readProvider: () => ref.read(secureStorageProvider).read(providerKey),
+          saveProvider: (value) =>
+              ref.read(secureStorageProvider).write(providerKey, value),
+          changes: workspace.uncommittedDiffs,
+          onManageProviders: () => showDialog<void>(
+            context: context,
+            builder: (_) => const SettingsDialog(initialTab: 3),
+          ),
+          chatProviders: {
+            if (llmState.codexChatInstalled)
+              'codex-chatgpt': 'ChatGPT via Codex',
+            for (final provider in llmState.providers)
+              if (provider.isConfigured &&
+                  const {
+                    'openai',
+                    'anthropic',
+                    'gemini',
+                    'openrouter',
+                    'lmstudio',
+                    'ollama'
+                  }.contains(provider.id))
+                provider.id: switch (provider.id) {
+                  'openai' => 'OpenAI · API key',
+                  'anthropic' => 'Claude · API key',
+                  'gemini' => 'Gemini · API key',
+                  'openrouter' => 'OpenRouter · API key',
+                  _ => provider.name,
+                },
+          },
+          conversationContent: WindowsPlanJourney(
+            onPlanStatus: (message) {
+              if (!mounted) return;
+              if (message == null) {
+                if (_planStatus.value?.$1 == chatKey) _planStatus.value = null;
+              } else if (_retainedPlan == chatKey) {
+                _planStatus.value = (chatKey, message);
+              }
+            },
+            repositoryPath: workspace.repositoryPath,
+            initialInstructions: _planInstructions,
+            reviewRevision: _reviewRevision,
+            watchRevision: _watchRevision,
+            baseBranch: _selectedBaseBranch ??
+                (workspace.verifiedBranch.isEmpty
+                    ? null
+                    : workspace.verifiedBranch),
+            currentBranch: workspace.verifiedBranch.isEmpty
+                ? (workspace.currentBranch.isEmpty
+                    ? 'not verified'
+                    : workspace.currentBranch)
+                : workspace.verifiedBranch,
+            reopenedPrompt: _reopenedPromptSession,
+            promptSessionId: _selectedSessionId,
+            selectedScopeSnapshot: _selectedScopeSnapshot,
+            onSelectedScopeChanged: (snapshot) => unawaited(
+              _persistSelectedScopeSnapshot(snapshot),
+            ),
+            onLifecycleEvent: (event) => unawaited(
+              _recordAgentLifecycleEvent(event),
+            ),
+            onBackToStack: () => _navigateToWorkspaceView(0, subView: 0),
+            onKeepWorking: () => _navigateToWorkspaceView(0, subView: 1),
+            onReviewSlicingRules: () async {
+              await showDialog<void>(
+                context: context,
+                builder: (_) => const SettingsDialog(initialTab: 1),
+              );
+            },
+            onApproveCommit: ({required commit, required hunks}) async {
+              final created = await ref
+                  .read(workspaceProvider.notifier)
+                  .commitSelectedHunks(
+                    summary: commit.summary,
+                    type: commit.type,
+                    scope: commit.scope,
+                    hunks: hunks,
+                  );
+              if (created == null) {
+                final error = ref.read(workspaceProvider).commitError;
+                _showFluentInfoBar(
+                  message: error == null || error.isEmpty
+                      ? 'The local commit could not be created.'
+                      : 'The local commit could not be created: $error',
+                  isError: true,
+                );
+                return null;
+              }
+              _showFluentInfoBar(
+                  message:
+                      'Created local commit ${created.conventionalTitle}.');
+              return created;
+            },
+          ),
+        );
 
     return WorkspaceSplit(
       initialWidth: 285,
@@ -2281,14 +2258,6 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
             onSearch: _searchSessions,
             onNewSession: _newSession,
             onSelectSession: (s) => unawaited(_openPromptSession(s)),
-            onOpenRules: () => setState(() {
-              _showRulesPanel = !_showRulesPanel;
-              _isSessionLauncher = false;
-              _showPlanJourney = false;
-              _selectedTabIndex = 0;
-              _stackedPrSubView = 0;
-              _showBranchSwitchOutcome = false;
-            }),
             onOpenSettings: () => _handleNavigationAction('settings'),
             onAccountTap: () => _handleNavigationAction('settings'),
             onMoreAction: _handleNavigationAction,
@@ -2316,7 +2285,7 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
                         setState(() {
                           _showBranchSwitchOutcome = false;
                           _resetChat();
-        _isSessionLauncher = true;
+                          _isSessionLauncher = true;
                           _showPlanJourney = false;
                           _showRulesPanel = false;
                           _selectedTabIndex = 0;
@@ -2327,24 +2296,31 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
                   ),
                 )
               : Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        if (showingChat || _retainedPlan == chatKey)
-                          Visibility(
-                            visible: showingChat,
-                            maintainState: true,
-                            child: ExcludeFocus(
-                              excluding: !showingChat,
-                              child: sessionView(),
-                            ),
-                          ),
-                        if (!showingChat)
-                          Container(
-                          color: OttoColors.mainBg,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (ref.watch(planUpdatesProvider)) ValueListenableBuilder(
+                  fit: StackFit.expand,
+                  children: [
+                    // Keep the selected session mounted while another Otto
+                    // workspace view is visible. Its plan owns local live
+                    // grouping, which must continue observing IDE/CLI saves
+                    // until the user starts or opens a different session.
+                    if (showingChat ||
+                        _retainedPlan == chatKey ||
+                        _selectedSessionId != null)
+                      Visibility(
+                        visible: showingChat,
+                        maintainState: true,
+                        child: ExcludeFocus(
+                          excluding: !showingChat,
+                          child: sessionView(),
+                        ),
+                      ),
+                    if (!showingChat)
+                      Container(
+                        color: OttoColors.mainBg,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (ref.watch(planUpdatesProvider))
+                              ValueListenableBuilder(
                                 valueListenable: _planStatus,
                                 builder: (context, status, _) {
                                   if (status == null || status.$1 != chatKey) {
@@ -2353,18 +2329,23 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
                                   return Material(
                                     color: OttoColors.windowBg,
                                     child: Padding(
-                                      padding: const EdgeInsets.symmetric(horizontal: 14),
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 14),
                                       child: Row(children: [
                                         Expanded(
                                           child: Semantics(
                                             liveRegion: true,
-                                            child: Text('Plan checks · ${status.$2}',
+                                            child: Text(
+                                                'Plan checks · ${status.$2}',
                                                 maxLines: 2,
-                                                overflow: TextOverflow.ellipsis),
+                                                overflow:
+                                                    TextOverflow.ellipsis),
                                           ),
                                         ),
                                         TextButton(
-                                          onPressed: () => _handleNavigationAction('sessions'),
+                                          onPressed: () =>
+                                              _handleNavigationAction(
+                                                  'sessions'),
                                           child: const Text('View plan'),
                                         ),
                                       ]),
@@ -2372,103 +2353,101 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
                                   );
                                 },
                               ),
-                              if (llmState.activeStreamingText != null)
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                      horizontal: 14, vertical: 8),
-                                  decoration: const BoxDecoration(
-                                    color: OttoColors.windowBg,
-                                    border: Border(
-                                        bottom: BorderSide(
-                                            color: OttoColors.border)),
-                                  ),
-                                  child: PromptStreamTicker(
-                                    text: llmState.activeStreamingText!,
-                                    isStreaming: llmState.isRefining,
-                                  ),
+                            if (llmState.activeStreamingText != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                    horizontal: 14, vertical: 8),
+                                decoration: const BoxDecoration(
+                                  color: OttoColors.windowBg,
+                                  border: Border(
+                                      bottom:
+                                          BorderSide(color: OttoColors.border)),
                                 ),
-                              Expanded(
-                                child: AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 200),
-                                  child: KeyedSubtree(
-                                    key: ValueKey(
-                                        '$_selectedTabIndex-$_stackedPrSubView-$_showRulesPanel'),
-                                    child: switch (_selectedTabIndex) {
-                                      0 => _buildFigmaMainWorkspace(
-                                          context: context,
-                                          workspace: workspace,
-                                          llmState: llmState,
-                                          diffs: filteredDiffs,
-                                          stagedHunks: stagedHunks,
-                                        ),
-                                      1 => _buildDiffViewerOnlyView(
-                                          context: context,
-                                          diffs: filteredDiffs,
-                                          stagedHunks: stagedHunks,
-                                          isDark: isDark,
-                                        ),
-                                      2 => WindowsRebaseJourney(
-                                          onReviewStatus: () =>
-                                              _navigateToWorkspaceView(0,
-                                                  subView: 2),
-                                          onViewWorkingChanges: () =>
-                                              setState(() {
-                                            _selectedTabIndex = 0;
-                                            _stackedPrSubView = 1;
-                                          }),
-                                          onViewDependencies: () =>
-                                              setState(() {
-                                            _selectedTabIndex = 0;
-                                            _stackedPrSubView = 0;
-                                            _isDagMode = true;
-                                          }),
-                                          onChooseBranch: () => setState(() {
-                                            _resetChat();
-        _isSessionLauncher = true;
-                                            _selectedTabIndex = 0;
-                                            _selectedBaseBranch = workspace
-                                                    .verifiedBranch.isNotEmpty
-                                                ? workspace.verifiedBranch
-                                                : workspace.currentBranch;
-                                          }),
-                                        ),
-                                      3 => _buildAgentSwimlanesView(
-                                          context: context,
-                                          workspace: workspace,
-                                          isDark: isDark,
-                                        ),
-                                      4 => WindowsSettingsWorkspace(
-                                          onOpenRules: () {
-                                            _navigateToWorkspaceView(0);
-                                            setState(
-                                                () => _showRulesPanel = true);
-                                          },
-                                          onOpenEditors: () =>
-                                              _handleNavigationAction('agents'),
-                                          onManageAccount: () =>
-                                              showDialog<void>(
-                                            context: context,
-                                            builder: (_) =>
-                                                const SettingsDialog(initialSection:1),
-                                          ),
-                                          onSignIn: () =>
-                                              Navigator.of(context).push(
-                                            MaterialPageRoute<void>(
-                                              builder: (_) =>
-                                                  const ClerkSignInScreen(),
-                                            ),
-                                          ),
-                                        ),
-                                      _ => const SizedBox.shrink(),
-                                    },
-                                  ),
+                                child: PromptStreamTicker(
+                                  text: llmState.activeStreamingText!,
+                                  isStreaming: llmState.isRefining,
                                 ),
                               ),
-                            ],
-                          ),
+                            Expanded(
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 200),
+                                child: KeyedSubtree(
+                                  key: ValueKey(
+                                      '$_selectedTabIndex-$_stackedPrSubView-$_showRulesPanel'),
+                                  child: switch (_selectedTabIndex) {
+                                    0 => _buildFigmaMainWorkspace(
+                                        context: context,
+                                        workspace: workspace,
+                                        llmState: llmState,
+                                        diffs: filteredDiffs,
+                                        stagedHunks: stagedHunks,
+                                      ),
+                                    1 => _buildDiffViewerOnlyView(
+                                        context: context,
+                                        diffs: filteredDiffs,
+                                        stagedHunks: stagedHunks,
+                                        isDark: isDark,
+                                      ),
+                                    2 => WindowsRebaseJourney(
+                                        onReviewStatus: () =>
+                                            _navigateToWorkspaceView(0,
+                                                subView: 2),
+                                        onViewWorkingChanges: () =>
+                                            setState(() {
+                                          _selectedTabIndex = 0;
+                                          _stackedPrSubView = 1;
+                                        }),
+                                        onViewDependencies: () => setState(() {
+                                          _selectedTabIndex = 0;
+                                          _stackedPrSubView = 0;
+                                          _isDagMode = true;
+                                        }),
+                                        onChooseBranch: () => setState(() {
+                                          _resetChat();
+                                          _isSessionLauncher = true;
+                                          _selectedTabIndex = 0;
+                                          _selectedBaseBranch = workspace
+                                                  .verifiedBranch.isNotEmpty
+                                              ? workspace.verifiedBranch
+                                              : workspace.currentBranch;
+                                        }),
+                                      ),
+                                    3 => _buildAgentSwimlanesView(
+                                        context: context,
+                                        workspace: workspace,
+                                        isDark: isDark,
+                                      ),
+                                    4 => WindowsSettingsWorkspace(
+                                        onOpenRules: () {
+                                          _navigateToWorkspaceView(0);
+                                          setState(
+                                              () => _showRulesPanel = true);
+                                        },
+                                        onOpenEditors: () =>
+                                            _handleNavigationAction('agents'),
+                                        onManageAccount: () => showDialog<void>(
+                                          context: context,
+                                          builder: (_) => const SettingsDialog(
+                                              initialSection: 1),
+                                        ),
+                                        onSignIn: () =>
+                                            Navigator.of(context).push(
+                                          MaterialPageRoute<void>(
+                                            builder: (_) =>
+                                                const ClerkSignInScreen(),
+                                          ),
+                                        ),
+                                      ),
+                                    _ => const SizedBox.shrink(),
+                                  },
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
-                      ],
-                    ),
+                      ),
+                  ],
+                ),
         ),
       ],
     );
@@ -2496,7 +2475,6 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
       );
       return;
     }
-    final files = hunks.map((hunk) => hunk.filePath).toSet().toList()..sort();
     final branch = workspace.verifiedBranch.isEmpty
         ? 'not verified'
         : workspace.verifiedBranch;
@@ -2504,46 +2482,19 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
       '$type${scope.trim().isEmpty ? '' : '(${scope.trim()})'}:',
       normalizedSummary,
     ].join(' ');
-    final confirmed = await showDialog<bool>(
-      context: context,
-      builder: (dialogContext) => AlertDialog(
-        backgroundColor: const Color(0xff242628),
-        title: const Text('Review local commit'),
-        content: SizedBox(
-          width: 460,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(commitTitle),
-              const SizedBox(height: 8),
-              Text(
-                  '${workspace.repositoryName} · $branch · ${files.length} ${files.length == 1 ? 'file' : 'files'} · +${hunks.fold<int>(0, (n, h) => n + h.additionsCount)} −${hunks.fold<int>(0, (n, h) => n + h.deletionsCount)} lines'),
-              const SizedBox(height: 10),
-              for (final file in files)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 2),
-                  child:
-                      Text(file, maxLines: 1, overflow: TextOverflow.ellipsis),
-                ),
-              const SizedBox(height: 10),
-              const Text(
-                  'This creates one local commit from the selected hunks. It does not push.'),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Create local commit'),
-          ),
-        ],
-      ),
+    final invalidated = ValueNotifier<bool>(false);
+    final confirmed = await reviewLocalCommit(
+      context,
+      title: commitTitle,
+      branch: branch,
+      repository: workspace.repositoryName,
+      base: null,
+      hunks: hunks,
+      check: null,
+      live: false,
+      invalidated: invalidated,
     );
+    invalidated.dispose();
     if (confirmed != true || !mounted) return;
     final current = ref.read(workspaceProvider);
     final selection = ref.read(diffViewerProvider);
@@ -2809,78 +2760,133 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
     final checking =
         matches && _runningSlice == selectedCommit?.id && _checkRun != null;
 
+    final inspector = commits.isEmpty
+        ? null
+        : OttoCommitInspector(
+            checksFirst: _stackedPrSubView == 4,
+            policy: workspace.guardrailPolicy,
+            commit: selectedCommit,
+            sliceIndex: effectiveCommitIndex + 1,
+            totalSlices: commits.length,
+            maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
+            onInspectSplitDiff: () => setState(() {
+              final files = selectedCommit?.changedFiles.toSet() ?? <String>{};
+              final index =
+                  diffs.indexWhere((file) => files.contains(file.filePath));
+              if (index >= 0) _selectedWorkingCommitIndex = index;
+              _stackedPrSubView = 1;
+              _isSplitDiff = true;
+              _showRulesPanel = false;
+            }),
+            checkResult: matches ? _checkResults[selectedCommit?.id] : null,
+            currentDiffs: workspace.uncommittedDiffs,
+            isRunningChecks: checking,
+            onStopChecks: checking ? _checkRun?.cancel : null,
+            onRunChecks: selectedCommit == null
+                ? () {}
+                : () => _runSelectedSliceChecks(selectedCommit),
+            canRunChecks: selectedCommit != null && _checkRun == null,
+          );
+
     return Column(
       children: [
         Expanded(
-          child: WorkspaceSplit(
-            initialWidth: 390,
-            enabled: commits.isNotEmpty,
-            children: [
-              Expanded(
-                child: Column(
-                  children: [
-                    Expanded(
-                      child: _showRulesPanel
-                          ? OttoGuardrailsPanel(
-                              policy: workspace.guardrailPolicy)
-                          : WindowsPlanStack(
-                              checksFirst: _stackedPrSubView == 4,
-                              onSuggestSplit: () =>
-                                  unawaited(_startPromptSession(
-                                'Suggest a commit split for my working changes. Show me the plan for review.',
-                              ).then<void>((_) {})),
-                              onViewWorkingChanges: () =>
-                                  setState(() => _stackedPrSubView = 1),
-                              onDeleteBranch: _confirmDeleteLocalBranch,
-                              isDagMode: _isDagMode,
-                              onToggleDagMode: (value) =>
-                                  setState(() => _isDagMode = value),
-                              onCreateNewSlice: _splitSelectedSlice,
-                              onRunSplitChecks: _runSplitSliceChecks,
+          child: LayoutBuilder(builder: (context, constraints) {
+            final compact = constraints.maxWidth < 1120;
+            if (compact && _showCompactInspector && inspector != null) {
+              return Column(children: [
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    onPressed: () =>
+                        setState(() => _showCompactInspector = false),
+                    icon: const Icon(Icons.arrow_back, size: 16),
+                    label: const Text('Back to commit stack'),
+                  ),
+                ),
+                Expanded(child: inspector),
+              ]);
+            }
+            return WorkspaceSplit(
+              initialWidth: 390,
+              minimumWidth: 280,
+              enabled: commits.isNotEmpty && !compact,
+              children: [
+                Expanded(
+                  child: Column(
+                    children: [
+                      Expanded(
+                        child: Column(children: [
+                          if (compact && inspector != null)
+                            Align(
+                              alignment: Alignment.centerRight,
+                              child: TextButton.icon(
+                                onPressed: () => setState(
+                                    () => _showCompactInspector = true),
+                                icon: const Icon(Icons.tune, size: 16),
+                                label: const Text('Commit details'),
+                              ),
                             ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 24),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 600),
-                          child: composer,
+                          Expanded(
+                            child: _showRulesPanel
+                                ? OttoGuardrailsPanel(
+                                    policy: workspace.guardrailPolicy)
+                                : _stackedPrSubView == 4 &&
+                                        selectedCommit != null
+                                    ? WindowsSliceChecks(
+                                        key: ValueKey((
+                                          workspace.repositoryPath,
+                                          workspace.currentBranch
+                                        )),
+                                        commits: commits,
+                                        selectedId: selectedCommit.id,
+                                        policy: workspace.guardrailPolicy,
+                                        results:
+                                            matches ? _checkResults : const {},
+                                        runningId: matches && _checkRun != null
+                                            ? _runningSlice
+                                            : null,
+                                        onSelect: (id) => ref
+                                            .read(workspaceProvider.notifier)
+                                            .selectCommit(id),
+                                        onOpenStack: () =>
+                                            _navigateToWorkspaceView(0),
+                                      )
+                                    : WindowsPlanStack(
+                                        checksFirst: _stackedPrSubView == 4,
+                                        onSuggestSplit: () =>
+                                            unawaited(_startPromptSession(
+                                          'Suggest a commit split for my working changes. Show me the plan for review.',
+                                        ).then<void>((_) {})),
+                                        onViewWorkingChanges: () => setState(
+                                            () => _stackedPrSubView = 1),
+                                        onDeleteBranch:
+                                            _confirmDeleteLocalBranch,
+                                        isDagMode: _isDagMode,
+                                        onToggleDagMode: (value) =>
+                                            setState(() => _isDagMode = value),
+                                        onCreateNewSlice: _splitSelectedSlice,
+                                        onRunSplitChecks: _runSplitSliceChecks,
+                                      ),
+                          ),
+                        ]),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 24),
+                        child: Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 600),
+                            child: composer,
+                          ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-              if (commits.isNotEmpty)
-                OttoCommitInspector(
-                  checksFirst: _stackedPrSubView == 4,
-                  policy: workspace.guardrailPolicy,
-                  commit: selectedCommit,
-                  sliceIndex: effectiveCommitIndex + 1,
-                  totalSlices: commits.length,
-                  maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
-                  onInspectSplitDiff: () => setState(() {
-                    final files =
-                        selectedCommit?.changedFiles.toSet() ?? <String>{};
-                    final index = diffs
-                        .indexWhere((file) => files.contains(file.filePath));
-                    if (index >= 0) _selectedWorkingCommitIndex = index;
-                    _stackedPrSubView = 1;
-                    _isSplitDiff = true;
-                    _showRulesPanel = false;
-                  }),
-                  checkResult:
-                      matches ? _checkResults[selectedCommit?.id] : null,
-                  currentDiffs: workspace.uncommittedDiffs,
-                  isRunningChecks: checking,
-                  onStopChecks: checking ? _checkRun?.cancel : null,
-                  onRunChecks: selectedCommit == null
-                      ? () {}
-                      : () => _runSelectedSliceChecks(selectedCommit),
-                  canRunChecks: selectedCommit != null && _checkRun == null,
-                ),
-            ],
-          ),
+                if (!compact && inspector != null) inspector,
+              ],
+            );
+          }),
         ),
       ],
     );
@@ -4933,12 +4939,30 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
         : 'Could not refresh status. Check the local daemon and try again.');
   }
 
+  void _startAgentStatusPolling() {
+    _agentStatusPollTimer?.cancel();
+    unawaited(_refreshEditorStatus());
+    _agentStatusPollTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || !_showAgentSessionRecovery) {
+        _stopAgentStatusPolling();
+        return;
+      }
+      unawaited(_refreshEditorStatus());
+    });
+  }
+
+  void _stopAgentStatusPolling() {
+    _agentStatusPollTimer?.cancel();
+    _agentStatusPollTimer = null;
+  }
+
   Widget _buildFigmaAgentPicker(
       BuildContext context, WorkspaceState workspace) {
-    final agents = workspace.activeAgents.isNotEmpty
-        ? workspace.activeAgents
-        : IdeAgentProfile.defaults;
-    final editors = agents.map(_editorLinkFromProfile).toList(growable: false);
+    final agents = mergeIdeAgentProfiles(workspace.activeAgents);
+    final editors = agents
+        .map((profile) =>
+            _editorLinkFromProfile(profile, workspace.repositoryPath))
+        .toList(growable: false);
     final connected =
         editors.where((e) => e.status == EditorLinkStatus.connected);
 
@@ -4952,7 +4976,7 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
             isError: true);
         setState(() {
           _resetChat();
-        _isSessionLauncher = true;
+          _isSessionLauncher = true;
           _selectedTabIndex = 0;
         });
         return;
@@ -4979,8 +5003,10 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
               Align(
                 alignment: Alignment.centerLeft,
                 child: TextButton.icon(
-                  onPressed: () =>
-                      setState(() => _showAgentSessionRecovery = false),
+                  onPressed: () => setState(() {
+                    _showAgentSessionRecovery = false;
+                    _stopAgentStatusPolling();
+                  }),
                   icon: const Icon(Icons.arrow_back, size: 16),
                   label: const Text('Editors'),
                 ),
@@ -5015,7 +5041,10 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
         Align(
           alignment: Alignment.centerLeft,
           child: TextButton.icon(
-            onPressed: () => setState(() => _showAgentSessionRecovery = false),
+            onPressed: () => setState(() {
+              _showAgentSessionRecovery = false;
+              _stopAgentStatusPolling();
+            }),
             icon: const Icon(Icons.arrow_back, size: 16),
             label: const Text('Editors'),
           ),
@@ -5030,11 +5059,14 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
       Row(mainAxisAlignment: MainAxisAlignment.end, children: [
         if (connected.isNotEmpty)
           TextButton.icon(
-            onPressed: () => setState(() {
-              _sessionEditorId = null;
-              _editorRefreshMessage = null;
-              _showAgentSessionRecovery = true;
-            }),
+            onPressed: () {
+              setState(() {
+                _sessionEditorId = null;
+                _editorRefreshMessage = null;
+                _showAgentSessionRecovery = true;
+              });
+              _startAgentStatusPolling();
+            },
             icon: const Icon(Icons.history_toggle_off, size: 16),
             label: const Text('Agent session'),
           ),
@@ -5042,11 +5074,14 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
       Expanded(
         child: EditorConnectionScreen(
           editors: editors,
-          onOpenSession: (editor) => setState(() {
-            _sessionEditorId = editor.id;
-            _editorRefreshMessage = null;
-            _showAgentSessionRecovery = true;
-          }),
+          onOpenSession: (editor) {
+            setState(() {
+              _sessionEditorId = editor.id;
+              _editorRefreshMessage = null;
+              _showAgentSessionRecovery = true;
+            });
+            _startAgentStatusPolling();
+          },
           isLoading: workspace.isLoading,
           onConnect: connect,
           onDisconnect: (editor) async {
@@ -5079,7 +5114,11 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
     ]);
   }
 
-  EditorLink _editorLinkFromProfile(IdeAgentProfile profile) {
+  EditorLink _editorLinkFromProfile(
+      IdeAgentProfile profile, String currentWorkspacePath) {
+    final boundWorkspace = profile.pendingWorkspace?.trim() ?? '';
+    final activityBelongsToWorkspace = boundWorkspace.isEmpty ||
+        _sameRepositoryPath(boundWorkspace, currentWorkspacePath);
     final status = profile.isActive
         ? EditorLinkStatus.connected
         : profile.isAwaitingConfirmation
@@ -5092,7 +5131,9 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
                 _ => EditorLinkStatus.unknown,
               };
     final detail = switch (status) {
-      EditorLinkStatus.connected => 'Connected to this workspace',
+      EditorLinkStatus.connected => activityBelongsToWorkspace
+          ? 'Connected to this workspace'
+          : 'Connected to ${boundWorkspace.split(RegExp(r'[\\/]')).last}',
       EditorLinkStatus.awaitingApproval => 'Confirm connection in the browser',
       EditorLinkStatus.approvalNotConfirmed =>
         'Editor permission was not confirmed',
@@ -5107,6 +5148,8 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
       name: profile.name,
       status: status,
       detail: detail,
+      activeFile:
+          activityBelongsToWorkspace ? profile.activeFiles.firstOrNull : null,
     );
   }
 
@@ -5737,7 +5780,7 @@ onPendingChange:(value)=>setState(()=>_pendingRepository=value));
                         height: 14,
                         child: CircularProgressIndicator(strokeWidth: 2),
                       )
-                    : const Icon(Icons.auto_awesome_rounded, size: 14),
+                    : const Icon(Icons.edit_outlined, size: 14),
               ),
 
               const SizedBox(width: 6),

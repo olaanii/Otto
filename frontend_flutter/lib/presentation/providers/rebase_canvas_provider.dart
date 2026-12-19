@@ -26,6 +26,8 @@ class RebaseCanvasState {
   final int visibleCommitCount;
   final String? planUpdateTitle;
   final String? planUpdateMessage;
+  final String? confirmationToken;
+  final DateTime? confirmationExpiresAt;
 
   const RebaseCanvasState({
     this.orderedCommitIds = const [],
@@ -44,6 +46,8 @@ class RebaseCanvasState {
     this.visibleCommitCount = 3,
     this.planUpdateTitle,
     this.planUpdateMessage,
+    this.confirmationToken,
+    this.confirmationExpiresAt,
   });
 
   RebaseCanvasState copyWith({
@@ -65,6 +69,9 @@ class RebaseCanvasState {
     String? planUpdateTitle,
     String? planUpdateMessage,
     bool clearPlanUpdate = false,
+    String? confirmationToken,
+    DateTime? confirmationExpiresAt,
+    bool clearConfirmation = false,
   }) {
     return RebaseCanvasState(
       orderedCommitIds: orderedCommitIds ?? this.orderedCommitIds,
@@ -89,6 +96,12 @@ class RebaseCanvasState {
           clearPlanUpdate ? null : planUpdateTitle ?? this.planUpdateTitle,
       planUpdateMessage:
           clearPlanUpdate ? null : planUpdateMessage ?? this.planUpdateMessage,
+      confirmationToken: clearConfirmation
+          ? null
+          : confirmationToken ?? this.confirmationToken,
+      confirmationExpiresAt: clearConfirmation
+          ? null
+          : confirmationExpiresAt ?? this.confirmationExpiresAt,
     );
   }
 }
@@ -122,6 +135,7 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       isChoosingCommitAction: false,
       commitActions: const {},
       isPlanPrepared: false,
+      clearConfirmation: true,
       isReviewingPlan: false,
       isPlanPreparationFailed: false,
       visibleCommitCount: ids.length > 3 ? 3 : ids.length,
@@ -146,6 +160,7 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       baseBranch: branch,
       isChoosingBaseBranch: false,
       isPlanPrepared: false,
+      clearConfirmation: true,
       isReviewingPlan: false,
       isPlanPreparationFailed: false,
       errorMessage: null,
@@ -165,6 +180,7 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       isChoosingCommitAction: false,
       isChoosingBaseBranch: false,
       isPlanPrepared: false,
+      clearConfirmation: true,
       isReviewingPlan: false,
       isPlanPreparationFailed: false,
       errorMessage: null,
@@ -205,6 +221,7 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
         isDirty: true,
         isValid: false,
         isPlanPrepared: false,
+        clearConfirmation: true,
         errorMessage: 'A rebase plan must keep at least one commit.',
       );
       return;
@@ -216,6 +233,7 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       isDirty: true,
       isValid: true,
       isPlanPrepared: false,
+      clearConfirmation: true,
       planUpdateTitle: 'Commit action changed',
       planUpdateMessage:
           '${action.toUpperCase()} selected for commit ${index + 1}',
@@ -234,13 +252,14 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
     }
     state = state.copyWith(
       isPlanPrepared: false,
+      clearConfirmation: true,
       isReviewingPlan: true,
       isPlanPreparationFailed: false,
       errorMessage: null,
     );
   }
 
-  void prepareTodoPlan() {
+  Future<void> prepareTodoPlan() async {
     if (!state.isValid || state.orderedCommitIds.isEmpty) {
       state = state.copyWith(
         isReviewingPlan: false,
@@ -250,17 +269,45 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       );
       return;
     }
-    state = state.copyWith(
-      isReviewingPlan: false,
-      isPlanPrepared: true,
-      isPlanPreparationFailed: false,
-      errorMessage: null,
-    );
+    state = state.copyWith(isRebasing: true, errorMessage: null);
+    try {
+      final workspace = _ref.read(workspaceProvider);
+      final preview = await _rebaseUseCase.preview(
+        currentGraph: workspace.stackGraph,
+        proposedCommitOrder: state.orderedCommitIds,
+        baseBranch: state.baseBranch,
+      );
+      final token = preview['confirmation_token'];
+      final expires = DateTime.tryParse(
+          preview['confirmation_expires_at']?.toString() ?? '');
+      if (token is! String || token.trim().isEmpty || expires == null) {
+        throw StateError('The daemon did not prepare a valid rebase approval.');
+      }
+      state = state.copyWith(
+        isRebasing: false,
+        isReviewingPlan: false,
+        isPlanPrepared: true,
+        isPlanPreparationFailed: false,
+        confirmationToken: token,
+        confirmationExpiresAt: expires,
+        errorMessage: null,
+      );
+    } catch (e) {
+      state = state.copyWith(
+        isRebasing: false,
+        isReviewingPlan: false,
+        isPlanPrepared: false,
+        isPlanPreparationFailed: true,
+        clearConfirmation: true,
+        errorMessage: e.toString(),
+      );
+    }
   }
 
   void returnToPlan() {
     state = state.copyWith(
       isPlanPrepared: false,
+      clearConfirmation: true,
       isReviewingPlan: false,
       isPlanPreparationFailed: false,
     );
@@ -314,6 +361,7 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
         planUpdateTitle: 'Order unchanged',
         planUpdateMessage: message,
         errorMessage: message,
+        clearConfirmation: true,
       );
       return;
     }
@@ -326,6 +374,8 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
       orderedCommitIds: updated,
       isDirty: true,
       isValid: validPlan,
+      isPlanPrepared: false,
+      clearConfirmation: true,
       planUpdateTitle: 'Commit order changed',
       planUpdateMessage: newIndex < oldIndex
           ? 'Moved commit ${oldIndex + 1} above commit ${newIndex + 1}'
@@ -344,9 +394,17 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
     state = state.copyWith(isRebasing: true, errorMessage: null);
     try {
       final workspace = _ref.read(workspaceProvider);
+      final token = state.confirmationToken;
+      if (token == null ||
+          token.isEmpty ||
+          state.confirmationExpiresAt?.isAfter(DateTime.now()) != true) {
+        throw StateError('Rebase approval expired. Preview the plan again.');
+      }
       await _rebaseUseCase(
         currentGraph: workspace.stackGraph,
         proposedCommitOrder: state.orderedCommitIds,
+        confirmationToken: token,
+        baseBranch: state.baseBranch,
       );
 
       await _ref.read(workspaceProvider.notifier).refreshWorkspace();
@@ -354,13 +412,19 @@ class RebaseCanvasNotifier extends StateNotifier<RebaseCanvasState> {
         isRebasing: false,
         isDirty: false,
         isPlanPrepared: false,
+        clearConfirmation: true,
         planUpdateTitle: 'Local rebase result refreshed',
         planUpdateMessage:
             'Local Git updated the branch. Refresh the stack and rerun affected checks.',
       );
       return true;
     } catch (e) {
-      state = state.copyWith(isRebasing: false, errorMessage: e.toString());
+      state = state.copyWith(
+        isRebasing: false,
+        isPlanPrepared: false,
+        clearConfirmation: true,
+        errorMessage: e.toString(),
+      );
       return false;
     }
   }

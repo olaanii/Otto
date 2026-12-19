@@ -68,8 +68,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
   Map<String, dynamic>? _connectedGithubUser;
 
   // LLM Providers
-  int _llmArchitectureMode =
-      0; // 0 = Local CLI, 1 = Bring Your Own Key (BYOK)
+  int _llmArchitectureMode = 0; // 0 = Local CLI, 1 = Bring Your Own Key (BYOK)
   bool _isLoadingLlmProviders = true;
   List<Map<String, dynamic>> _localClis = const [];
   final _geminiKeyController = TextEditingController();
@@ -300,7 +299,9 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     try {
       await widget.guardrailSettingsSave?.call(updatedPolicy);
       if (!mounted) return;
-      ref.read(workspaceProvider.notifier).updateGuardrailPolicy(updatedPolicy);
+      await ref
+          .read(workspaceProvider.notifier)
+          .updateGuardrailPolicy(updatedPolicy);
       setState(() => _guardrailsSaved = true);
     } catch (error) {
       if (mounted) setState(() => _guardrailSaveError = error.toString());
@@ -536,21 +537,45 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
                   Icons.notifications_none_outlined
                 ),
               ]) ...[
-                desk.Fold(title:Text(item.$1),subtitle:Text(item.$2),children:[
-                  if(item.$1=='Theme')
-                    desk.ChoiceMenu(value:ref.watch(appThemeModeProvider).name,entries:[
-                      for(final mode in ThemeMode.values)(id:mode.name,label:mode.name,icon:Icons.contrast_rounded)
-                    ],onSelected:(id)async{
-                      final state=ref.read(appThemeModeProvider.notifier);
-                      try {
-                        await ref.read(secureStorageProvider).write(DeviceSetting.theme.key,id);
-                        if(state.mounted)state.state=ThemeMode.values.byName(id);
-                      }catch(_){
-                        if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('Could not save theme.')));
-                      }
-                    })
-                  else DeviceOptions(switch(item.$1){'Accessibility'=>'accessibility','Notifications'=>'notifications',_=>'shortcuts'})
-                ]),
+                desk.Fold(
+                    title: Text(item.$1),
+                    subtitle: Text(item.$2),
+                    children: [
+                      if (item.$1 == 'Theme')
+                        desk.ChoiceMenu(
+                            value: ref.watch(appThemeModeProvider).name,
+                            entries: [
+                              for (final mode in ThemeMode.values)
+                                (
+                                  id: mode.name,
+                                  label: mode.name,
+                                  icon: Icons.contrast_rounded
+                                )
+                            ],
+                            onSelected: (id) async {
+                              final state =
+                                  ref.read(appThemeModeProvider.notifier);
+                              try {
+                                await ref
+                                    .read(secureStorageProvider)
+                                    .write(DeviceSetting.theme.key, id);
+                                if (state.mounted)
+                                  state.state = ThemeMode.values.byName(id);
+                              } catch (_) {
+                                if (mounted)
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                      const SnackBar(
+                                          content:
+                                              Text('Could not save theme.')));
+                              }
+                            })
+                      else
+                        DeviceOptions(switch (item.$1) {
+                          'Accessibility' => 'accessibility',
+                          'Notifications' => 'notifications',
+                          _ => 'shortcuts'
+                        })
+                    ]),
                 const SizedBox(height: 8),
               ],
               const SizedBox(height: 8),
@@ -991,31 +1016,37 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
         const SizedBox(height: 8),
         Text(status, style: OttoTypography.inter(size: 13, color: statusColor)),
         const SizedBox(height: 18),
-        Container(
-            width: 520,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-                color: OttoColors.surface,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: OttoColors.border)),
-            child:
-                Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              _accountDetailRow(
-                  'Connection',
-                  connected == true
-                      ? 'Connected'
-                      : connected == false
-                          ? 'Disconnected'
-                          : 'Unknown'),
-              const SizedBox(height: 8),
-              _accountDetailRow('Version', update.currentVersion),
-              if (update.error != null) ...[
-                const SizedBox(height: 8),
-                Text(update.error!,
-                    style: OttoTypography.inter(
-                        size: 12, color: const Color(0xFFFF6B6B))),
-              ],
-            ])),
+        Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 520),
+            child: Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                    color: OttoColors.surface,
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: OttoColors.border)),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      _accountDetailRow(
+                          'Connection',
+                          connected == true
+                              ? 'Connected'
+                              : connected == false
+                                  ? 'Disconnected'
+                                  : 'Unknown'),
+                      const SizedBox(height: 8),
+                      _accountDetailRow('Version', update.currentVersion),
+                      if (update.error != null) ...[
+                        const SizedBox(height: 8),
+                        Text(update.error!,
+                            style: OttoTypography.inter(
+                                size: 12, color: const Color(0xFFFF6B6B))),
+                      ],
+                    ])),
+          ),
+        ),
         const SizedBox(height: 20),
         Wrap(spacing: 10, runSpacing: 10, children: [
           FilledButton(

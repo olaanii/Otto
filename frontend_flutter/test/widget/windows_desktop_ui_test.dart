@@ -130,7 +130,7 @@ class FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
   }
 
   @override
-  void updateGuardrailPolicy(GuardrailPolicy policy) {
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {
     state = state.copyWith(guardrailPolicy: policy);
   }
 
@@ -348,9 +348,11 @@ void main() {
       ));
       await tester.pumpAndSettle();
       expect(find.text(project.verifiedBranch), findsOneWidget);
-      expect(find.text('Checks not run'), findsOneWidget);
+      expect(find.text('Slice checks not run'), findsOneWidget);
       await tester.tap(find.text('New'));
       await tester.pumpAndSettle();
+      // Repository identity appears once in the workspace bar; equivalent
+      // recent folder paths stay deduped in the repository picker.
       expect(find.text('alpha'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
@@ -485,6 +487,8 @@ void main() {
       await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
       await tester.pumpAndSettle();
 
+      await tester.drag(find.byType(ListView).last, const Offset(0, -240));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Connected editors').last);
       await tester.pumpAndSettle();
 
@@ -492,6 +496,7 @@ void main() {
       expect(find.text('Google Antigravity'), findsWidgets);
       expect(find.text('Cursor'), findsWidgets);
       expect(find.text('Visual Studio Code'), findsWidgets);
+      expect(find.text('Claude Code'), findsWidgets);
       expect(tester.takeException(), isNull);
     });
   });
@@ -533,6 +538,33 @@ void main() {
       final closeRight = tester.getTopRight(find.byTooltip('Close')).dx;
       expect(closeRight, greaterThan(1260));
 
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('WindowsTitleBar can omit a title already shown in the sidebar',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            appBar: const WindowsTitleBar(
+              sessionTitle: 'Connected editors',
+              showSessionTitle: false,
+            ),
+            body: const SizedBox.expand(),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Connected editors'), findsNothing);
+      expect(find.byTooltip('Toggle Sidebar'), findsOneWidget);
+      expect(find.byTooltip('Command Palette'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 

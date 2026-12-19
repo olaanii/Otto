@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as paths;
 import '../../core/constants/api_endpoints.dart';
 import '../../core/errors/failure.dart';
 import '../../core/network/sse_client.dart';
+import '../../core/storage/guardrail_policy_store.dart';
 import '../../data/datasources/daemon_rest_datasource.dart';
 import '../../data/datasources/daemon_sse_datasource.dart';
 import '../../data/repositories/git_repository_impl.dart';
@@ -151,22 +153,44 @@ class WorkspaceState {
   }
 }
 
+List<IdeAgentProfile> _profilesForWorkspace(
+  Iterable<IdeAgentProfile> profiles,
+  String repositoryPath, {
+  String? antigravityWorktreePath,
+}) {
+  final workspace = repositoryPath.trim();
+  if (workspace.isEmpty) return const [];
+  final antigravityPath = antigravityWorktreePath?.trim() ?? '';
+  return profiles.where((profile) {
+    final boundWorkspace = profile.pendingWorkspace?.trim() ?? '';
+    if (boundWorkspace.isNotEmpty && paths.equals(boundWorkspace, workspace)) {
+      return true;
+    }
+    return profile.id == 'antigravity' &&
+        antigravityPath.isNotEmpty &&
+        paths.equals(antigravityPath, workspace);
+  }).toList(growable: false);
+}
+
 class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   int _refreshGeneration = 0;
   final FetchWorkspaceStateUseCase _fetchStateUseCase;
   final SliceDiffUseCase _sliceDiffUseCase;
   final PushAtomicStackUseCase _pushStackUseCase;
   final Ref? _ref;
+  final GuardrailPolicyStore? _guardrailPolicyStore;
 
   WorkspaceNotifier({
     required FetchWorkspaceStateUseCase fetchStateUseCase,
     required SliceDiffUseCase sliceDiffUseCase,
     required PushAtomicStackUseCase pushStackUseCase,
     Ref? ref,
+    GuardrailPolicyStore? guardrailPolicyStore,
   })  : _fetchStateUseCase = fetchStateUseCase,
         _sliceDiffUseCase = sliceDiffUseCase,
         _pushStackUseCase = pushStackUseCase,
         _ref = ref,
+        _guardrailPolicyStore = guardrailPolicyStore,
         super(WorkspaceState()) {
     refreshWorkspace();
   }
@@ -175,7 +199,9 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   /// the user's stack. A newer workspace refresh takes precedence.
   Future<bool> refreshEditorStatus() async {
     final ref = _ref;
-    if (ref == null || state.isLoading) return false;
+    if (ref == null || state.isLoading || state.repositoryPath.trim().isEmpty) {
+      return false;
+    }
     final generation = _refreshGeneration;
     final path = state.repositoryPath;
     final response = await ref
@@ -183,22 +209,24 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
         .get<Map<String, dynamic>>(ApiEndpoints.antigravityStatus);
     if (!mounted ||
         generation != _refreshGeneration ||
-        state.repositoryPath != path) return false;
+        state.repositoryPath != path) {
+      return false;
+    }
     final data = response.data;
     final raw = data?['ideProfiles'];
     final reportedPath = data?['worktreePath'];
-    if (data?['ok'] != true ||
-        raw is! List ||
-        reportedPath is! String ||
-        !paths.equals(reportedPath, path)) {
+    if (data?['ok'] != true || raw is! List || reportedPath is! String) {
       throw StateError('Editor status unavailable for the current workspace.');
     }
-    final profiles = raw
-        .cast<Map<String, dynamic>>()
-        .map(IdeAgentProfile.fromJson)
-        .toList(growable: false);
+    final profiles =
+        raw.cast<Map<String, dynamic>>().map(IdeAgentProfile.fromJson);
+    final workspaceProfiles = _profilesForWorkspace(
+      profiles,
+      path,
+      antigravityWorktreePath: reportedPath,
+    );
     state = state.copyWith(
-      activeAgents: profiles,
+      activeAgents: workspaceProfiles,
       errorMessage: state.errorMessage,
       commitError: state.commitError,
     );
@@ -222,6 +250,7 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       String? ghUser = state.githubUser;
       String? ghAvatar = state.githubAvatarUrl;
       List<String> recents = state.recentWorkspaces;
+      List<IdeAgentProfile>? activeAgents;
       String verifiedBranch = '';
       String currentBranch = res.currentBranch;
       List<String> localBranches = const [];
@@ -271,11 +300,16 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
           if (data['ideProfiles'] is List) {
             final profiles = (data['ideProfiles'] as List)
                 .whereType<Map<String, dynamic>>()
-                .map(IdeAgentProfile.fromJson)
-                .toList();
-            if (profiles.isNotEmpty) {
-              state = state.copyWith(activeAgents: profiles);
-            }
+                .map(IdeAgentProfile.fromJson);
+            final activeWorkspace = state.repositoryPath.trim().isNotEmpty
+                ? state.repositoryPath
+                : repoPath;
+            final antigravityPath = ag['worktreePath'] as String?;
+            activeAgents = _profilesForWorkspace(
+              profiles,
+              activeWorkspace,
+              antigravityWorktreePath: antigravityPath,
+            );
           }
         } catch (_) {}
       }
@@ -284,6 +318,14 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
       final repositoryChanged = previousRepositoryPath.isNotEmpty &&
           repoPath.isNotEmpty &&
           previousRepositoryPath != repoPath;
+      final fallbackPolicy = previousRepositoryPath == repoPath
+          ? state.guardrailPolicy
+          : const GuardrailPolicy();
+      final guardrailPolicy = await _readGuardrailPolicy(
+        repoPath,
+        fallback: fallbackPolicy,
+      );
+      if (!current()) return;
 
       state = state.copyWith(
         isLoading: false,
@@ -298,6 +340,8 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
         githubUser: ghUser,
         githubAvatarUrl: ghAvatar,
         recentWorkspaces: recents,
+        activeAgents: activeAgents,
+        guardrailPolicy: guardrailPolicy,
         clearSelectedCommitId: repositoryChanged,
       );
     } catch (e) {
@@ -339,10 +383,32 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     );
   }
 
-  /// Immediately clears repository-specific data after the daemon switches
-  /// paths, before the replacement workspace fetch completes.
-  void updateGuardrailPolicy(GuardrailPolicy policy) {
-    state = state.copyWith(guardrailPolicy: policy);
+  Future<GuardrailPolicy> _readGuardrailPolicy(
+    String repositoryPath, {
+    required GuardrailPolicy fallback,
+  }) async {
+    final store = _policyStore;
+    if (store == null) return fallback;
+    try {
+      return await store.read(repositoryPath) ?? fallback;
+    } catch (_) {
+      return fallback;
+    }
+  }
+
+  GuardrailPolicyStore? get _policyStore =>
+      _guardrailPolicyStore ??
+      (_ref == null
+          ? null
+          : SecureGuardrailPolicyStore(_ref.read(secureStorageProvider)));
+
+  /// Saves the current repository's slicing policy on this device.
+  Future<void> updateGuardrailPolicy(GuardrailPolicy policy) async {
+    final repositoryPath = state.repositoryPath;
+    await _policyStore?.write(repositoryPath, policy);
+    if (mounted && state.repositoryPath == repositoryPath) {
+      state = state.copyWith(guardrailPolicy: policy);
+    }
   }
 
   Future<AtomicCommitUnit?> commitSelectedHunks({
@@ -406,6 +472,7 @@ extension WorkspaceNotifierWorkspaceSwitch on WorkspaceNotifier {
       localBranches: const [],
       clearSelectedCommitId: true,
       errorMessage: null,
+      guardrailPolicy: const GuardrailPolicy(),
       repositoryPath: cleanPath,
       repositoryName: parts.isEmpty ? cleanPath : parts.last,
     );
@@ -428,7 +495,20 @@ final workspaceProvider =
   // Auto-refresh when SSE events arrive (named events or generic state JSON payloads)
   ref.listen<AsyncValue<SseEvent>>(gitEventsStreamProvider, (_, next) {
     next.whenData((event) {
-      if (event.isWorkspaceUpdate ||
+      if (event.isAgentActivity) {
+        final eventWorkspace = event.agentWorkspacePath;
+        final currentWorkspace = notifier.state.repositoryPath;
+        if (eventWorkspace != null &&
+            (currentWorkspace.trim().isEmpty ||
+                !paths.equals(eventWorkspace, currentWorkspace))) {
+          return;
+        }
+        if (event.isAgentFileChange) {
+          unawaited(notifier.refreshWorkspace());
+        } else {
+          unawaited(notifier.refreshEditorStatus().catchError((_) => false));
+        }
+      } else if (event.isWorkspaceUpdate ||
           event.event == 'workspace_changed' ||
           event.event == 'file_changed' ||
           event.event == 'git_diff') {

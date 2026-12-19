@@ -99,8 +99,8 @@ class IosTabBar extends StatelessWidget {
 
         // Tab 3: AI Refiner
         const BottomNavigationBarItem(
-          icon: Icon(CupertinoIcons.sparkles),
-          activeIcon: Icon(CupertinoIcons.sparkles),
+          icon: Icon(CupertinoIcons.pencil),
+          activeIcon: Icon(CupertinoIcons.pencil),
           label: 'AI Refiner',
         ),
       ],

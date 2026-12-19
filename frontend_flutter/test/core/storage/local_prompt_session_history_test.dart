@@ -24,6 +24,26 @@ void main() {
         createdAt: createdAt,
       );
 
+  test('watch titles describe the session without changing the command', () {
+    final watch = LocalPromptSession(
+      id: 'a',
+      prompt: '/watch',
+      repositoryPath: 'otto',
+      repositoryName: 'otto',
+      branch: 'main',
+      createdAt: DateTime(2026, 12, 17, 9, 5),
+    );
+    expect(watch.title, 'Live grouping · 09:05');
+    final continued = watch.copyWith(messages: const [
+      LocalPromptMessage(text: '/watch'),
+      LocalPromptMessage(role: 'assistant', text: 'Ready'),
+      LocalPromptMessage(text: 'Check the parser', action: 'localQuestion'),
+    ]);
+    expect(continued.title, 'Check the parser');
+    expect(continued.latestPrompt, '/watch');
+    expect(continued.toJson()['prompt'], '/watch');
+  });
+
   test('saves prompt sessions and loads them newest first', () async {
     final history = LocalPromptSessionHistory(
       directoryProvider: () async => directory,
@@ -138,6 +158,23 @@ void main() {
     expect(reopened.messages[1].text, 'Checks passed: 6 of 6.');
   });
 
+  test('legacy diff arrays become compact, stable fingerprints', () {
+    final raw = '["private source ${'a' * 1100000}"]';
+    final restored = LocalPromptSelectedScopeSnapshot.fromJson({
+      'workingSnapshotFingerprint': raw,
+      'hunkFingerprints': [raw],
+      'repositoryPath': 'repo',
+      'branch': 'main',
+      'sliceId': 'one',
+    })!;
+    expect(restored.workingSnapshotFingerprint, hasLength(71));
+    expect(restored.hunkFingerprints.single, scopeFingerprint(raw));
+    expect(restored.toJson().toString(), isNot(contains('private source')));
+    expect(scopeFingerprint(restored.workingSnapshotFingerprint),
+        scopeFingerprint(raw));
+    expect(scopeFingerprint('["changed"]'), isNot(scopeFingerprint(raw)));
+  });
+
   test('persists and clears only the selected scope snapshot', () async {
     final history = LocalPromptSessionHistory(
       directoryProvider: () async => directory,
@@ -156,7 +193,7 @@ void main() {
     expect(loaded.selectedScopeSnapshot?.repositoryPath, r'C:\work\otto');
     expect(loaded.selectedScopeSnapshot?.branch, 'main');
     expect(loaded.selectedScopeSnapshot?.workingSnapshotFingerprint,
-        '["repo", "snapshot"]');
+        scopeFingerprint('["repo", "snapshot"]'));
     expect(loaded.selectedScopeSnapshot?.sliceId, 'slice-43');
     expect(loaded.selectedScopeSnapshot?.hunkFingerprints,
         ['file-a:hunk-1', 'file-b:hunk-2']);

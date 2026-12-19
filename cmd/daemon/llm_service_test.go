@@ -99,8 +99,14 @@ func TestDetectLocalClisDynamicPathsAndMissingFallbacks(t *testing.T) {
 	if !byID["antigravity"].Installed || byID["antigravity"].BinaryPath != agyFallback {
 		t.Fatalf("antigravity detection mismatch: got %+v, want path %s", byID["antigravity"], agyFallback)
 	}
+	if byID["antigravity"].Version != "" {
+		t.Fatalf("installation detection must not claim a verified version, got %q", byID["antigravity"].Version)
+	}
 	if !byID["claude"].Installed || byID["claude"].BinaryPath != claudeFallback {
 		t.Fatalf("claude detection mismatch: got %+v, want path %s", byID["claude"], claudeFallback)
+	}
+	if byID["claude"].Version != "" {
+		t.Fatalf("installation detection must not claim a verified version, got %q", byID["claude"].Version)
 	}
 	if byID["codex"].Installed {
 		t.Fatalf("codex should not be installed without LookPath hit: %+v", byID["codex"])

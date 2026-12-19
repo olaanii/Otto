@@ -1,3 +1,4 @@
+import 'review_question.dart';
 import '../../../domain/usecases/workspace_review_request.dart';
 import 'desktop_controls.dart' as desk;
 import 'dart:async';
@@ -35,6 +36,8 @@ class WindowsAgentChatWorkspace extends StatefulWidget {
     this.saveProvider,
     this.changes = const [],
     this.initialDraft = const TextEditingValue(),
+    this.initialReviewQuestion = false,
+    this.onReviewQuestionChanged,
     this.onDraftChanged,
     this.transcript = const [],
     this.conversationPrompts = const [],
@@ -61,6 +64,8 @@ class WindowsAgentChatWorkspace extends StatefulWidget {
   final Future<void> Function(String)? saveProvider;
   final List<FileDiff> changes;
   final TextEditingValue initialDraft;
+  final bool initialReviewQuestion;
+  final ValueChanged<bool>? onReviewQuestionChanged;
   final ValueChanged<TextEditingValue>? onDraftChanged;
   final List<LocalPromptMessage> transcript;
   final bool transcriptReopened;
@@ -131,12 +136,48 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
       _provider = action.substring(5);
     }
     _composerFocus.addListener(_focusChanged);
+    _composerFocus.onKeyEvent = (_, event) {
+      if (FocusManager.instance.primaryFocus != _composerFocus) {
+        return KeyEventResult.ignored;
+      }
+      final keyboard = HardwareKeyboard.instance;
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.keyA &&
+          keyboard.isControlPressed &&
+          !keyboard.isAltPressed &&
+          !keyboard.isMetaPressed &&
+          !keyboard.isShiftPressed &&
+          _composer.value.composing.isCollapsed) {
+        _selectDraft();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    };
+    _reviewQuestion =
+        widget.initialReviewQuestion && widget.initialDraft.text.isNotEmpty;
     _composer.value = widget.initialDraft;
     _composer.addListener(_notifyDraftChanged);
     unawaited(_restoreProvider());
   }
 
-  void _notifyDraftChanged() => widget.onDraftChanged?.call(_composer.value);
+  bool _reviewQuestion = false;
+
+  void _notifyDraftChanged() {
+    if (_reviewQuestion && _composer.text.isEmpty) {
+      _reviewQuestion = false;
+      widget.onReviewQuestionChanged?.call(false);
+    }
+    widget.onDraftChanged?.call(_composer.value);
+  }
+
+  void _selectDraft() {
+    if (!_composer.value.composing.isCollapsed) return;
+    _composerFocus.requestFocus();
+    _composer.selection = TextSelection(
+      baseOffset: 0,
+      extentOffset: _composer.text.length,
+    );
+  }
 
   List<LocalPromptMessage> get _visibleTranscript =>
       widget.transcript.isNotEmpty
@@ -162,32 +203,81 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
     super.didChangeDependencies();
     if (!_didInitialTranscriptScroll) {
       _didInitialTranscriptScroll = true;
-      _scrollTranscriptToLatest();
+      _scrollTranscriptToLatest(force: true);
     }
   }
 
   @override
   void didUpdateWidget(covariant WindowsAgentChatWorkspace oldWidget) {
     super.didUpdateWidget(oldWidget);
+    // Parent restoration can finish after this composer was first built. Adopt
+    // that saved value only while the user has not started editing the field.
+    if (oldWidget.initialDraft != widget.initialDraft &&
+        _composer.value == oldWidget.initialDraft) {
+      _composer.value = widget.initialDraft;
+      _reviewQuestion =
+          widget.initialReviewQuestion && widget.initialDraft.text.isNotEmpty;
+    }
     if (oldWidget.transcript != widget.transcript) {
-      _scrollTranscriptToLatest();
+      final followTranscript = !_transcriptScrollController.hasClients ||
+          _transcriptScrollController.position.extentAfter <= 80;
+      _scrollTranscriptToLatest(force: followTranscript);
     }
   }
 
-  void _scrollTranscriptToLatest() {
+  void _scrollTranscriptToLatest({bool force = false}) {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (_transcriptScrollController.hasClients) {
-        _transcriptScrollController.jumpTo(
-          _transcriptScrollController.position.maxScrollExtent,
-        );
+        final position = _transcriptScrollController.position;
+        if (force || position.extentAfter <= 80) {
+          position.jumpTo(position.maxScrollExtent);
+        }
       }
     });
   }
 
+  void _prepareQuestion(String question) {
+    if (!mounted) return;
+    if (_isSendingPrompt || _composer.text.isNotEmpty || _attachment != null) {
+      setState(() => _unsupportedRequest =
+          'Finish the current message and clear attachments before drafting a review question.');
+      return;
+    }
+    _reviewQuestion = true;
+    widget.onReviewQuestionChanged?.call(true);
+    _composer.value = TextEditingValue(
+        text: question,
+        selection: TextSelection.collapsed(offset: question.length));
+    setState(() => _unsupportedRequest = null);
+    _composerFocus.requestFocus();
+  }
+
+  bool _routesLocally(String text) {
+    final prompt = text.trim();
+    if (WorkspaceReviewRequest.watch(prompt) ||
+        prompt.toLowerCase() == '/review') return true;
+    return !_reviewQuestion &&
+        !LocalPromptMessage.requestsPublication(prompt) &&
+        WorkspaceReviewRequest.matches(prompt);
+  }
+
   Future<void> _sendPrompt() async {
-    if (_isSendingPrompt || !widget.canCompose) return;
+    if (_isSendingPrompt ||
+        !widget.canCompose ||
+        !_composer.value.composing.isCollapsed) return;
     final prompt = _composer.text.trim();
     if (prompt.isEmpty) return;
+    final localReview = _routesLocally(prompt);
+    if (_provider.isEmpty && _reviewQuestion && !localReview) {
+      // The inline hint follows the draft and disappears when it is cleared.
+      _composerFocus.requestFocus();
+      return;
+    }
+    if (localReview && _attachment != null) {
+      setState(() => _unsupportedRequest =
+          'Local review uses the whole working tree. Remove the attachment to continue.');
+      return;
+    }
     final publish = LocalPromptMessage.requestsPublication(prompt);
     if (publish) {
       const response =
@@ -206,7 +296,10 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
       return;
     }
     _providerChosen = true;
-    if (_provider.isNotEmpty && !publish) {
+    // Release the native text client before the launcher becomes a session.
+    // A focused node can otherwise survive without a Windows input connection.
+    _composerFocus.unfocus();
+    if (_provider.isNotEmpty && !publish && !localReview) {
       _run = ChatRun(
           attachment: _attachment?.text ?? '',
           onText: (text) {
@@ -225,13 +318,13 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
       _isSendingPrompt = true;
       _pendingMessage = prompt;
     });
-    _scrollTranscriptToLatest();
+    _scrollTranscriptToLatest(force: true);
     try {
       final bool sent;
       if (publish) {
         await widget.onUnsupportedPublishRequest!(prompt);
         sent = true;
-      } else if (_provider.isNotEmpty) {
+      } else if (_provider.isNotEmpty && !localReview) {
         if (!widget.chatProviders.containsKey(_provider)) {
           throw StateError('Provider unavailable');
         }
@@ -269,7 +362,9 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
       setState(() => _unsupportedRequest = reason);
     } catch (_) {
       if (mounted) {
-        setState(() => _unsupportedRequest = _provider.isEmpty || publish
+        setState(() => _unsupportedRequest = _provider.isEmpty ||
+                publish ||
+                localReview
             ? 'Could not save that request. Your draft is still here.'
             : 'No reply from ${widget.chatProviders[_provider] ?? _provider}. Check the connection or choose another provider. Your draft is still here.');
       }
@@ -286,28 +381,48 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
           _pendingMessage = null;
           _isSendingPrompt = false;
         });
-        if (_composerFocus.canRequestFocus &&
-            ModalRoute.isCurrentOf(context) == true) {
-          _composerFocus.requestFocus();
-        }
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted &&
+              !_isSendingPrompt &&
+              _composerFocus.canRequestFocus &&
+              ModalRoute.isCurrentOf(context) == true) {
+            _composerFocus.requestFocus();
+          }
+        });
       }
     }
   }
 
-  static const _background = Color(0xff16181a);
+  static const _background = Color(0xff141517);
   static const _surface = Color(0xff222527);
   static const _border = Color(0xff3b4045);
   static const _foreground = Color(0xfff2f5f7);
   static const _muted = Color(0xffa8b0b5);
   static const _cyan = desk.accent;
+  static const _conversationMaxWidth = 840.0;
 
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
+  Widget build(BuildContext context) => ReviewComposer(
+      prepare: _prepareQuestion,
+      child: LayoutBuilder(
         builder: (_, constraints) =>
-            _workspace(compact: widget.inline || constraints.maxWidth < 800),
-      );
+            _workspace(compact: widget.inline || constraints.maxWidth < 900),
+      ));
 
   Widget _workspace({required bool compact}) {
+    if (widget.inline && widget.landing == null && widget.prompt.isNotEmpty) {
+      return ColoredBox(
+          color: _background,
+          child: Center(
+              child: ConstrainedBox(
+                  constraints:
+                      const BoxConstraints(maxWidth: _conversationMaxWidth),
+                  child: _workspaceBody(true))));
+    }
+    return _workspaceBody(compact);
+  }
+
+  Widget _workspaceBody(bool compact) {
     return ColoredBox(
       color: _background,
       child: WorkspaceSplit(
@@ -331,11 +446,11 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                       return widget.landing!;
                     if (transcript.isEmpty && widget.prompt.trim().isEmpty) {
                       return Center(
-                          child: SingleChildScrollView(
+                          child: _withinComposerWidth(SingleChildScrollView(
                               padding: const EdgeInsets.all(32),
                               child: ConstrainedBox(
-                                  constraints:
-                                      const BoxConstraints(maxWidth: 600),
+                                  constraints: BoxConstraints(
+                                      maxWidth: _conversationMaxWidth),
                                   child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
@@ -410,16 +525,16 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                                                       child: Text(request))
                                               ]),
                                         ],
-                                      ]))));
+                                      ])))));
                     }
                     if (transcript.isEmpty) {
-                      return widget.conversationContent;
+                      return _withinComposerWidth(widget.conversationContent);
                     }
                     final hasPlan = widget.prompt.trim().isNotEmpty;
                     final transcriptHeight = (constraints.maxHeight * .32)
                         .clamp(170.0, 360.0)
                         .toDouble();
-                    const inset = EdgeInsets.fromLTRB(28, 16, 28, 6);
+                    const inset = EdgeInsets.fromLTRB(20, 20, 20, 4);
                     final messages = hasPlan
                         ? SingleChildScrollView(
                             controller: _transcriptScrollController,
@@ -438,31 +553,31 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                           );
                     return Column(children: [
                       if (widget.transcriptReopened)
-                        Container(
-                          width: double.infinity,
+                        _withinComposerWidth(Padding(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 12, vertical: 8),
-                          color: const Color(0xff292922),
-                          child: const Text(
-                            'Saved Otto transcript · prior results are historical. Current proposals and checks require a fresh repository and hunk match; no host process is resumed.',
-                            style: TextStyle(
-                                color: Color(0xffe8c259), fontSize: 11),
+                              horizontal: 16, vertical: 8),
+                          child: Text(
+                            'Saved conversation · Previous checks are historical. No agent was restarted.',
+                            style: desk.face(12, color: desk.quiet),
                           ),
-                        ),
+                        )),
                       if (hasPlan)
                         ConstrainedBox(
                             constraints:
                                 BoxConstraints(maxHeight: transcriptHeight),
-                            child: messages)
+                            child: _withinComposerWidth(messages))
                       else
-                        Expanded(child: messages),
-                      if (hasPlan) Expanded(child: widget.conversationContent),
+                        Expanded(child: _withinComposerWidth(messages)),
+                      if (hasPlan)
+                        Expanded(
+                            child: _withinComposerWidth(
+                                widget.conversationContent)),
                     ]);
                   }),
                 ),
                 if (_unsupportedRequest != null)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+                  _withinComposerWidth(Padding(
+                    padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
                     child: DecoratedBox(
                       decoration: BoxDecoration(
                         color: const Color(0xff392426),
@@ -496,9 +611,28 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                         ),
                       ]),
                     ),
-                  ),
+                  )),
+                ValueListenableBuilder<TextEditingValue>(
+                  valueListenable: _composer,
+                  builder: (_, draft, __) {
+                    final local = _routesLocally(draft.text);
+                    if (!local && (!_reviewQuestion || _provider.isNotEmpty)) {
+                      return const SizedBox.shrink();
+                    }
+                    return _withinComposerWidth(Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        local
+                            ? 'Runs locally in Workspace. No AI request will be sent.'
+                            : 'Choose an AI connection below to ask about this review.',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(color: _muted, fontSize: 12),
+                      ),
+                    ));
+                  },
+                ),
                 if (_partial.isNotEmpty)
-                  ConstrainedBox(
+                  _withinComposerWidth(ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 128),
                     child: SingleChildScrollView(
                       reverse: true,
@@ -506,20 +640,21 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                       child: SelectableText(_partial,
                           style: const TextStyle(color: _foreground)),
                     ),
-                  ),
+                  )),
                 if (_attachment != null)
-                  Align(
+                  _withinComposerWidth(Align(
                       alignment: Alignment.centerLeft,
                       child: Padding(
-                          padding: const EdgeInsets.only(left: 24),
+                          padding: const EdgeInsets.only(left: 20),
                           child: InputChip(
                               label: Text('Snapshot · ${_attachment!.summary}'),
                               onDeleted: _isSendingPrompt
                                   ? null
-                                  : () => setState(() => _attachment = null)))),
+                                  : () =>
+                                      setState(() => _attachment = null))))),
                 if (_run != null)
-                  Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                  _withinComposerWidth(Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 20),
                       child: Row(children: [
                         Expanded(
                             child: Text(
@@ -537,7 +672,7 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                                   },
                             icon: const Icon(Icons.stop, size: 16),
                             child: const Text('Stop')),
-                      ])),
+                      ]))),
                 if (widget.canCompose) _composerBar(compact),
               ],
             ),
@@ -551,9 +686,71 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
     );
   }
 
+  /// Aligns conversation content with the centered composer column.
+  Widget _withinComposerWidth(Widget child) => Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: _conversationMaxWidth),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            child: SizedBox(width: double.infinity, child: child),
+          ),
+        ),
+      );
+
   Widget _messageBubble(LocalPromptMessage message) {
     final isUser = message.role == 'user';
     final isSystem = message.role == 'system';
+    if (isUser && widget.inline && message.action == null) {
+      return Align(
+          alignment: Alignment.centerRight,
+          child: Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: desk.ChoiceMenu(
+                  width: 190,
+                  entries: [
+                    (
+                      id: 'copy',
+                      label: 'Copy message',
+                      icon: Icons.copy_outlined
+                    ),
+                    if (!_isSendingPrompt)
+                      (
+                        id: 'edit',
+                        label: 'Edit as new prompt',
+                        icon: Icons.edit_outlined
+                      ),
+                  ],
+                  onSelected: (value) {
+                    if (value == 'copy') {
+                      Clipboard.setData(ClipboardData(text: message.text));
+                    } else {
+                      final text = [_composer.text, message.text]
+                          .where((e) => e.isNotEmpty)
+                          .join('\n');
+                      _composer.value = TextEditingValue(
+                          text: text,
+                          selection:
+                              TextSelection.collapsed(offset: text.length));
+                      _composerFocus.requestFocus();
+                    }
+                  },
+                  child: Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 9),
+                      decoration: const BoxDecoration(
+                          color: Color(0xff2a2d33),
+                          borderRadius: BorderRadius.only(
+                              topLeft: Radius.circular(16),
+                              topRight: Radius.circular(16),
+                              bottomLeft: Radius.circular(16),
+                              bottomRight: Radius.circular(4))),
+                      child: Text(message.text,
+                          style: const TextStyle(
+                              fontFamily: 'Inter',
+                              fontSize: 14,
+                              color: desk.ink))))));
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Align(
@@ -563,7 +760,6 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
           child: DecoratedBox(
             decoration: BoxDecoration(
               color: isUser ? _surface : const Color(0xff202325),
-              border: Border.all(color: _border),
               borderRadius: BorderRadius.circular(12),
             ),
             child: Padding(
@@ -648,8 +844,6 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
         ),
         child: Row(
           children: [
-            const Icon(Icons.auto_awesome, size: 17, color: _cyan),
-            const SizedBox(width: 9),
             const Text(
               'Agent chat',
               style: TextStyle(
@@ -667,8 +861,13 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                   context: context,
                   builder: (dialogContext) => Dialog(
                     backgroundColor: _background,
-                    child: SizedBox(
-                        width: 360,
+                    insetPadding: const EdgeInsets.all(16),
+                    child: ConstrainedBox(
+                        constraints: BoxConstraints(
+                          maxWidth: 360,
+                          maxHeight:
+                              MediaQuery.sizeOf(dialogContext).height - 32,
+                        ),
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.end,
@@ -688,15 +887,16 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
 
   Widget _picker() => desk.ChoiceMenu(
         key: const ValueKey('provider-menu'),
+        child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
+            child: Text(widget.chatProviders[_provider] ?? 'Workspace',
+                style: desk.face(12.5, color: desk.quiet),
+                overflow: TextOverflow.ellipsis)),
         value: _provider,
         entries: [
           (id: '', label: 'Workspace', icon: Icons.folder_outlined),
           for (final entry in widget.chatProviders.entries)
-            (
-              id: entry.key,
-              label: entry.value,
-              icon: Icons.auto_awesome_outlined
-            ),
+            (id: entry.key, label: entry.value, icon: Icons.hub_outlined),
           if (widget.onManageProviders != null)
             (
               id: 'manage',
@@ -730,16 +930,15 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
   Widget _composerBar(bool compact) => Align(
       alignment: Alignment.bottomCenter,
       child: ConstrainedBox(
-          constraints: BoxConstraints(maxWidth: widget.inline ? 790 : 900),
+          constraints: const BoxConstraints(maxWidth: _conversationMaxWidth),
           child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 8, 20, 18),
+              padding: EdgeInsets.fromLTRB(12, 8, 12, compact ? 10 : 18),
               child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     if (widget.landing != null &&
-                        widget.changedFileCount > 0 &&
-                        _provider.isEmpty &&
+                        _attachment == null &&
                         !_isSendingPrompt)
                       ValueListenableBuilder<TextEditingValue>(
                           valueListenable: _composer,
@@ -749,25 +948,41 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                                   alignment: Alignment.centerLeft,
                                   child: Padding(
                                       padding: const EdgeInsets.only(bottom: 8),
-                                      child: desk.SurfaceAction(
-                                          bare: true,
-                                          icon: const Icon(
-                                              Icons.auto_awesome_outlined,
-                                              color: desk.accent),
-                                          onPressed: () {
-                                            _composer.text =
-                                                WorkspaceReviewRequest.prompt;
-                                            _sendPrompt();
-                                          },
-                                          child: const Text(
-                                              'Organize changes and prepare draft PRs'))))),
+                                      child: Wrap(spacing: 6, children: [
+                                        if (widget.changedFileCount > 0)
+                                          desk.SurfaceAction(
+                                              bare: true,
+                                              onPressed: () {
+                                                _composer.text =
+                                                    WorkspaceReviewRequest
+                                                        .prompt;
+                                                _sendPrompt();
+                                              },
+                                              child: Text(_provider.isEmpty
+                                                  ? 'Organize changes and prepare draft PRs'
+                                                  : 'Review locally and prepare draft PRs')),
+                                        Tooltip(
+                                            message:
+                                                'Group edits locally as you save · /watch',
+                                            child: desk.SurfaceAction(
+                                                bare: true,
+                                                icon: const Icon(Icons.sync,
+                                                    size: 15),
+                                                onPressed: () {
+                                                  _composer.text = '/watch';
+                                                  _sendPrompt();
+                                                },
+                                                child: const Text(
+                                                    'Start live grouping'))),
+                                      ])))),
                     AnimatedContainer(
+                        key: const ValueKey('otto-chat-composer-surface'),
                         duration: MediaQuery.disableAnimationsOf(context)
                             ? Duration.zero
                             : const Duration(milliseconds: 120),
                         padding: const EdgeInsets.fromLTRB(12, 12, 12, 10),
                         decoration: BoxDecoration(
-                            color: const Color(0xff212326),
+                            color: const Color(0xff202227),
                             borderRadius: BorderRadius.circular(18),
                             border: Border.all(
                                 color: _focused
@@ -804,7 +1019,7 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                                       controller: _composer,
                                       focusNode: _composerFocus,
                                       readOnly: _isSendingPrompt,
-                                      minLines: 2,
+                                      minLines: widget.prompt.isEmpty ? 2 : 1,
                                       maxLines: 5,
                                       keyboardType: TextInputType.multiline,
                                       textInputAction: TextInputAction.newline,
@@ -831,42 +1046,70 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                                               child: const Icon(
                                                   Icons.add_rounded,
                                                   size: 19))),
-                                    Flexible(flex: 2, child: _picker()),
-                                    const SizedBox(width: 10),
-                                    if (compact && bounds.maxWidth >= 530)
-                                      Flexible(
-                                          child: Row(
-                                              mainAxisSize: MainAxisSize.min,
-                                              children: [
-                                            const Icon(
-                                                Icons.account_tree_outlined,
-                                                color: desk.quiet,
-                                                size: 14),
-                                            const SizedBox(width: 6),
-                                            Flexible(
-                                                child: Text(widget.branch,
-                                                    style: desk.face(12,
-                                                        color: desk.quiet),
-                                                    overflow:
-                                                        TextOverflow.ellipsis))
-                                          ])),
-                                    const Spacer(),
-                                    if (bounds.maxWidth >= 630)
-                                      Text('Shift + Enter for a new line',
-                                          style:
-                                              desk.face(11, color: desk.quiet)),
+                                    Expanded(
+                                        child: Row(children: [
+                                      Flexible(flex: 2, child: _picker()),
+                                      const SizedBox(width: 10),
+                                      if (compact && bounds.maxWidth >= 390)
+                                        Flexible(
+                                            child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                              const Text('·',
+                                                  style: TextStyle(
+                                                      color: desk.quiet)),
+                                              const SizedBox(width: 6),
+                                              Flexible(
+                                                  child: Text(widget.branch,
+                                                      style: desk.face(12,
+                                                          color: desk.quiet),
+                                                      overflow: TextOverflow
+                                                          .ellipsis))
+                                            ])),
+                                    ])),
+                                    ValueListenableBuilder<TextEditingValue>(
+                                      valueListenable: _composer,
+                                      builder: (_, draft, __) {
+                                        if (draft.text.isEmpty) {
+                                          return widget.prompt.isEmpty &&
+                                                  bounds.maxWidth >= 630
+                                              ? Text(
+                                                  'Shift + Enter for a new line',
+                                                  style: desk.face(11,
+                                                      color: desk.quiet))
+                                              : const SizedBox.shrink();
+                                        }
+                                        return Tooltip(
+                                          message: 'Select all (Ctrl+A)',
+                                          child: desk.SurfaceAction(
+                                            bare: true,
+                                            onPressed:
+                                                draft.composing.isCollapsed
+                                                    ? _selectDraft
+                                                    : null,
+                                            child: const Icon(
+                                                Icons.select_all_rounded,
+                                                size: 17),
+                                          ),
+                                        );
+                                      },
+                                    ),
                                     const SizedBox(width: 10),
                                     ValueListenableBuilder<TextEditingValue>(
                                         valueListenable: _composer,
                                         builder: (_, value, __) => Tooltip(
                                             message: _isSendingPrompt
                                                 ? 'Sending…'
-                                                : 'Send prompt',
+                                                : 'Enter to send · Shift+Enter for a new line',
                                             child: desk.SurfaceAction(
+                                                key: const ValueKey(
+                                                    'otto-chat-send'),
                                                 primary: true,
                                                 padding:
                                                     const EdgeInsets.all(8),
                                                 onPressed: _isSendingPrompt ||
+                                                        !value.composing
+                                                            .isCollapsed ||
                                                         value.text
                                                             .trim()
                                                             .isEmpty
@@ -876,8 +1119,7 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                                                     _isSendingPrompt
                                                         ? Icons
                                                             .more_horiz_rounded
-                                                        : Icons
-                                                            .arrow_upward_rounded,
+                                                        : Icons.arrow_upward_rounded,
                                                     size: 18))))
                                   ])),
                         ]))
@@ -889,31 +1131,14 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            const Text(
-              'SESSION',
-              style: TextStyle(
-                fontFamily: 'Inter',
-                fontSize: 10,
-                letterSpacing: 0.8,
-                fontWeight: FontWeight.w600,
-                color: _muted,
-              ),
-            ),
-            const SizedBox(height: 14),
-            _detail('Repository',
-                widget.repository.isEmpty ? 'Not selected' : widget.repository),
-            _detail('Branch',
-                widget.branch.isEmpty ? 'Not verified' : widget.branch),
-            _detail('Changed files', '${widget.changedFileCount}'),
             if (widget.scope case final scope?) ...[
-              const SizedBox(height: 16),
-              const Divider(color: _border),
-              const SizedBox(height: 12),
-              const Text('Commit selection',
+              const Text('COMMIT SELECTION',
                   style: TextStyle(
-                    color: _foreground,
+                    fontFamily: 'Inter',
+                    fontSize: 10,
+                    letterSpacing: 0.8,
                     fontWeight: FontWeight.w600,
-                    fontSize: 15,
+                    color: _muted,
                   )),
               const SizedBox(height: 8),
               _detail('Selected hunks', '${scope.hunkFingerprints.length}'),
@@ -931,12 +1156,12 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
                     color:
                         widget.scopeMatches ? _cyan : const Color(0xffffcc66)),
               ),
+              const SizedBox(height: 16),
+              const Divider(color: _border),
+              const SizedBox(height: 12),
             ],
-            const SizedBox(height: 16),
-            const Divider(color: _border),
-            const SizedBox(height: 12),
             const Text(
-              'LOCAL COMMITS',
+              'REVIEW & APPROVAL',
               style: TextStyle(
                 fontFamily: 'Inter',
                 fontSize: 10,
@@ -947,7 +1172,7 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
             ),
             const SizedBox(height: 8),
             const Text(
-              'Review the selected hunks before approving a local commit. Publishing requires a separate review.',
+              'Otto groups live working-tree changes and checks the reviewed snapshot. You approve each local commit; publishing gets its own destination review.',
               style: TextStyle(
                 fontFamily: 'Inter',
                 fontSize: 12,

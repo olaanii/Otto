@@ -43,7 +43,8 @@ class _IosShellScreenState extends ConsumerState<IosShellScreen> {
           ? IosCupertinoTheme.darkTheme
           : IosCupertinoTheme.lightTheme,
       child: CupertinoPageScaffold(
-        backgroundColor: IosColors.resolve(IosColors.systemGroupedBackground, context),
+        backgroundColor:
+            IosColors.resolve(IosColors.systemGroupedBackground, context),
         child: Column(
           children: [
             Expanded(
@@ -121,9 +122,11 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
             .toList();
 
     return CupertinoPageScaffold(
-      backgroundColor: IosColors.resolve(IosColors.systemGroupedBackground, context),
+      backgroundColor:
+          IosColors.resolve(IosColors.systemGroupedBackground, context),
       child: CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics()),
         slivers: [
           // Collapsible Large Title Navigation Bar
           IosSliverNavigationBar(
@@ -135,7 +138,7 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
               minSize: 32,
               onPressed: () => _openAiRefiner(context),
               child: Icon(
-                CupertinoIcons.sparkles,
+                CupertinoIcons.pencil,
                 size: 22,
                 color: IosColors.resolve(IosColors.systemIndigo, context),
               ),
@@ -158,11 +161,13 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                 groupValue: _filterSegment,
                 children: {
                   0: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     child: Text('All Changes (${allHunks.length})'),
                   ),
                   1: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     child: Text('Staged (${stagedHunks.length})'),
                   ),
                 },
@@ -177,14 +182,16 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
           if (allHunks.isNotEmpty)
             SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
                       '${stagedHunks.length} of ${allHunks.length} hunks selected',
                       style: IosTypography.footnote.copyWith(
-                        color: IosColors.resolve(IosColors.secondaryLabel, context),
+                        color: IosColors.resolve(
+                            IosColors.secondaryLabel, context),
                       ),
                     ),
                     CupertinoButton(
@@ -199,11 +206,14 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                         }
                       },
                       child: Text(
-                        stagedHunks.length == allHunks.length ? 'Deselect All' : 'Stage All',
+                        stagedHunks.length == allHunks.length
+                            ? 'Deselect All'
+                            : 'Stage All',
                         style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w600,
-                          color: IosColors.resolve(IosColors.systemIndigo, context),
+                          color: IosColors.resolve(
+                              IosColors.systemIndigo, context),
                         ),
                       ),
                     ),
@@ -229,7 +239,9 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                       ),
                       const SizedBox(height: 14),
                       Text(
-                        _filterSegment == 1 ? 'No Staged Hunks' : 'Working Tree Clean',
+                        _filterSegment == 1
+                            ? 'No Staged Hunks'
+                            : 'Working Tree Clean',
                         style: IosTypography.title3.copyWith(
                           color: IosColors.resolve(IosColors.label, context),
                         ),
@@ -241,7 +253,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                             : 'All changes have been sliced and committed to the stack.',
                         textAlign: TextAlign.center,
                         style: IosTypography.footnote.copyWith(
-                          color: IosColors.resolve(IosColors.secondaryLabel, context),
+                          color: IosColors.resolve(
+                              IosColors.secondaryLabel, context),
                         ),
                       ),
                     ],
@@ -255,7 +268,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
               delegate: SliverChildBuilderDelegate(
                 (context, fileIndex) {
                   final file = displayedFiles[fileIndex];
-                  return _buildFileDiffSection(file, diffState, diffNotifier, context);
+                  return _buildFileDiffSection(
+                      file, diffState, diffNotifier, context);
                 },
                 childCount: displayedFiles.length,
               ),
@@ -264,7 +278,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
           // Quick Commit Strip (Bottom Inset Toolbar)
           if (stagedHunks.isNotEmpty)
             SliverToBoxAdapter(
-              child: _buildQuickCommitBar(stagedHunks, workspaceNotifier, context),
+              child:
+                  _buildQuickCommitBar(stagedHunks, workspaceNotifier, context),
             ),
 
           const SliverToBoxAdapter(child: SizedBox(height: 32)),
@@ -284,7 +299,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
     return Container(
       margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
       decoration: BoxDecoration(
-        color: IosColors.resolve(IosColors.secondarySystemGroupedBackground, context),
+        color: IosColors.resolve(
+            IosColors.secondarySystemGroupedBackground, context),
         borderRadius: BorderRadius.circular(12),
         border: Border.all(
           color: IosColors.resolve(IosColors.separator, context),
@@ -337,7 +353,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: isStaged
-                      ? IosColors.resolve(IosColors.systemIndigo, context).withOpacity(0.06)
+                      ? IosColors.resolve(IosColors.systemIndigo, context)
+                          .withOpacity(0.06)
                       : CupertinoColors.transparent,
                   border: Border(
                     bottom: BorderSide(
@@ -357,8 +374,10 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                               : CupertinoIcons.circle,
                           size: 18,
                           color: isStaged
-                              ? IosColors.resolve(IosColors.systemIndigo, context)
-                              : IosColors.resolve(IosColors.tertiaryLabel, context),
+                              ? IosColors.resolve(
+                                  IosColors.systemIndigo, context)
+                              : IosColors.resolve(
+                                  IosColors.tertiaryLabel, context),
                         ),
                         const SizedBox(width: 8),
                         Text(
@@ -366,7 +385,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                           style: IosTypography.monoCode.copyWith(
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
-                            color: IosColors.resolve(IosColors.secondaryLabel, context),
+                            color: IosColors.resolve(
+                                IosColors.secondaryLabel, context),
                           ),
                         ),
                       ],
@@ -376,7 +396,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                     Container(
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
-                        color: IosColors.resolve(IosColors.systemFill, context).withOpacity(0.08),
+                        color: IosColors.resolve(IosColors.systemFill, context)
+                            .withOpacity(0.08),
                         borderRadius: BorderRadius.circular(6),
                       ),
                       child: Column(
@@ -394,7 +415,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                                   ? IosColors.systemGreen.color
                                   : isDel
                                       ? IosColors.systemRed.color
-                                      : IosColors.resolve(IosColors.secondaryLabel, context),
+                                      : IosColors.resolve(
+                                          IosColors.secondaryLabel, context),
                             ),
                           );
                         }).toList(),
@@ -419,10 +441,12 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
       margin: const EdgeInsets.all(16),
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: IosColors.resolve(IosColors.secondarySystemGroupedBackground, context),
+        color: IosColors.resolve(
+            IosColors.secondarySystemGroupedBackground, context),
         borderRadius: BorderRadius.circular(14),
         border: Border.all(
-          color: IosColors.resolve(IosColors.systemIndigo, context).withOpacity(0.4),
+          color: IosColors.resolve(IosColors.systemIndigo, context)
+              .withOpacity(0.4),
           width: 1,
         ),
         boxShadow: [
@@ -465,7 +489,7 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Icon(
-                      CupertinoIcons.sparkles,
+                      CupertinoIcons.pencil,
                       size: 13,
                       color: IosColors.resolve(IosColors.systemIndigo, context),
                     ),
@@ -475,7 +499,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                       style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: IosColors.resolve(IosColors.systemIndigo, context),
+                        color:
+                            IosColors.resolve(IosColors.systemIndigo, context),
                       ),
                     ),
                   ],
@@ -515,7 +540,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                     color: IosColors.resolve(IosColors.label, context),
                     fontSize: 13,
                   ),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                   decoration: BoxDecoration(
                     color: IosColors.resolve(IosColors.systemFill, context),
                     borderRadius: BorderRadius.circular(8),
@@ -524,7 +550,8 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
               ),
               const SizedBox(width: 8),
               CupertinoButton.filled(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
                 minSize: 34,
                 borderRadius: BorderRadius.circular(8),
                 onPressed: _isCommitting
@@ -541,14 +568,19 @@ class _IosDiffReviewViewState extends ConsumerState<_IosDiffReviewView> {
                             hunks: stagedHunks,
                           );
                           _summaryController.clear();
-                          ref.read(diffViewerProvider.notifier).clearSelection();
+                          ref
+                              .read(diffViewerProvider.notifier)
+                              .clearSelection();
                         } finally {
                           if (mounted) setState(() => _isCommitting = false);
                         }
                       },
                 child: _isCommitting
-                    ? const CupertinoActivityIndicator(radius: 6, color: CupertinoColors.white)
-                    : const Text('Commit', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700)),
+                    ? const CupertinoActivityIndicator(
+                        radius: 6, color: CupertinoColors.white)
+                    : const Text('Commit',
+                        style: TextStyle(
+                            fontSize: 12.5, fontWeight: FontWeight.w700)),
               ),
             ],
           ),
@@ -572,9 +604,11 @@ class _IosStackedPrsView extends ConsumerWidget {
     final commits = workspace.stackGraph.commits;
 
     return CupertinoPageScaffold(
-      backgroundColor: IosColors.resolve(IosColors.systemGroupedBackground, context),
+      backgroundColor:
+          IosColors.resolve(IosColors.systemGroupedBackground, context),
       child: CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics()),
         slivers: [
           // Collapsible Large Title Navigation Bar
           IosSliverNavigationBar(
@@ -594,7 +628,7 @@ class _IosStackedPrsView extends ConsumerWidget {
                   minSize: 32,
                   onPressed: () => _openAiRefiner(context),
                   child: Icon(
-                    CupertinoIcons.sparkles,
+                    CupertinoIcons.pencil,
                     size: 20,
                     color: IosColors.resolve(IosColors.systemIndigo, context),
                   ),
@@ -629,7 +663,8 @@ class _IosStackedPrsView extends ConsumerWidget {
                     'LINEAR ATOMIC STACK (${commits.length})',
                     style: IosTypography.caption2.copyWith(
                       fontWeight: FontWeight.w700,
-                      color: IosColors.resolve(IosColors.secondaryLabel, context),
+                      color:
+                          IosColors.resolve(IosColors.secondaryLabel, context),
                       letterSpacing: 0.5,
                     ),
                   ),
@@ -637,7 +672,8 @@ class _IosStackedPrsView extends ConsumerWidget {
                   Text(
                     'Swipe cards for actions',
                     style: IosTypography.caption2.copyWith(
-                      color: IosColors.resolve(IosColors.tertiaryLabel, context),
+                      color:
+                          IosColors.resolve(IosColors.tertiaryLabel, context),
                     ),
                   ),
                 ],
@@ -658,7 +694,8 @@ class _IosStackedPrsView extends ConsumerWidget {
                       Icon(
                         CupertinoIcons.square_stack_3d_up_slash,
                         size: 48,
-                        color: IosColors.resolve(IosColors.tertiaryLabel, context),
+                        color:
+                            IosColors.resolve(IosColors.tertiaryLabel, context),
                       ),
                       const SizedBox(height: 14),
                       Text(
@@ -672,7 +709,8 @@ class _IosStackedPrsView extends ConsumerWidget {
                         'Stage and slice git changes in Diff Review to construct atomic PRs.',
                         textAlign: TextAlign.center,
                         style: IosTypography.footnote.copyWith(
-                          color: IosColors.resolve(IosColors.secondaryLabel, context),
+                          color: IosColors.resolve(
+                              IosColors.secondaryLabel, context),
                         ),
                       ),
                     ],
@@ -735,9 +773,11 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
     final commitMap = {for (final c in workspace.stackGraph.commits) c.id: c};
 
     return CupertinoPageScaffold(
-      backgroundColor: IosColors.resolve(IosColors.systemGroupedBackground, context),
+      backgroundColor:
+          IosColors.resolve(IosColors.systemGroupedBackground, context),
       child: CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics()),
         slivers: [
           // Collapsible Large Title Navigation Bar
           IosSliverNavigationBar(
@@ -759,7 +799,8 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                       'Reset',
                       style: TextStyle(
                         fontSize: 14,
-                        color: IosColors.resolve(IosColors.systemOrange, context),
+                        color:
+                            IosColors.resolve(IosColors.systemOrange, context),
                       ),
                     ),
                   ),
@@ -767,9 +808,17 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                 CupertinoButton(
                   padding: EdgeInsets.zero,
                   minSize: 32,
-                  onPressed: (rebaseState.isDirty && rebaseState.isValid && !rebaseState.isRebasing)
+                  onPressed: (rebaseState.isDirty &&
+                          rebaseState.isValid &&
+                          !rebaseState.isRebasing)
                       ? () async {
                           HapticFeedback.mediumImpact();
+                          if (rebaseState.confirmationToken == null) {
+                            await rebaseNotifier.prepareTodoPlan();
+                          }
+                          if (!context.mounted ||
+                              rebaseNotifier.state.confirmationToken == null)
+                            return;
                           await rebaseNotifier.executeRebase();
                         }
                       : null,
@@ -781,8 +830,10 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
                             color: (rebaseState.isDirty && rebaseState.isValid)
-                                ? IosColors.resolve(IosColors.systemIndigo, context)
-                                : IosColors.resolve(IosColors.tertiaryLabel, context),
+                                ? IosColors.resolve(
+                                    IosColors.systemIndigo, context)
+                                : IosColors.resolve(
+                                    IosColors.tertiaryLabel, context),
                           ),
                         ),
                 ),
@@ -813,7 +864,8 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                 ),
                 child: Row(
                   children: [
-                    Icon(CupertinoIcons.exclamationmark_triangle_fill, color: IosColors.systemRed.color, size: 18),
+                    Icon(CupertinoIcons.exclamationmark_triangle_fill,
+                        color: IosColors.systemRed.color, size: 18),
                     const SizedBox(width: 10),
                     Expanded(
                       child: Text(
@@ -855,10 +907,12 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
 
                 return Container(
                   key: ValueKey(commit.id),
-                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: IosColors.resolve(IosColors.secondarySystemGroupedBackground, context),
+                    color: IosColors.resolve(
+                        IosColors.secondarySystemGroupedBackground, context),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
                       color: IosColors.resolve(IosColors.separator, context),
@@ -872,7 +926,8 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                         width: 24,
                         height: 24,
                         decoration: BoxDecoration(
-                          color: IosColors.resolve(IosColors.systemFill, context),
+                          color:
+                              IosColors.resolve(IosColors.systemFill, context),
                           shape: BoxShape.circle,
                         ),
                         child: Center(
@@ -880,7 +935,8 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                             '${index + 1}',
                             style: IosTypography.monoCodeBold.copyWith(
                               fontSize: 11,
-                              color: IosColors.resolve(IosColors.label, context),
+                              color:
+                                  IosColors.resolve(IosColors.label, context),
                             ),
                           ),
                         ),
@@ -898,14 +954,16 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: IosTypography.headline.copyWith(
                                 fontSize: 13.5,
-                                color: IosColors.resolve(IosColors.label, context),
+                                color:
+                                    IosColors.resolve(IosColors.label, context),
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
                               '${commit.branchName} • +${commit.additions} -${commit.deletions} LOC',
                               style: IosTypography.caption2.copyWith(
-                                color: IosColors.resolve(IosColors.secondaryLabel, context),
+                                color: IosColors.resolve(
+                                    IosColors.secondaryLabel, context),
                               ),
                             ),
                           ],
@@ -916,7 +974,8 @@ class _IosRebasePlaygroundView extends ConsumerWidget {
                       Icon(
                         CupertinoIcons.bars,
                         size: 18,
-                        color: IosColors.resolve(IosColors.tertiaryLabel, context),
+                        color:
+                            IosColors.resolve(IosColors.tertiaryLabel, context),
                       ),
                     ],
                   ),
@@ -947,9 +1006,11 @@ class _IosAiRefinerView extends ConsumerWidget {
     final llmNotifier = ref.read(llmSelectorProvider.notifier);
 
     return CupertinoPageScaffold(
-      backgroundColor: IosColors.resolve(IosColors.systemGroupedBackground, context),
+      backgroundColor:
+          IosColors.resolve(IosColors.systemGroupedBackground, context),
       child: CustomScrollView(
-        physics: const BouncingScrollPhysics(parent: AlwaysScrollableScrollPhysics()),
+        physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics()),
         slivers: [
           // Collapsible Large Title Navigation Bar
           IosSliverNavigationBar(
@@ -961,7 +1022,7 @@ class _IosAiRefinerView extends ConsumerWidget {
               minSize: 32,
               onPressed: () => _openAiRefiner(context),
               child: Icon(
-                CupertinoIcons.wand_stars,
+                CupertinoIcons.pencil,
                 size: 20,
                 color: IosColors.resolve(IosColors.systemIndigo, context),
               ),
@@ -989,10 +1050,12 @@ class _IosAiRefinerView extends ConsumerWidget {
               (context, index) {
                 final agent = workspace.activeAgents[index];
                 return Container(
-                  margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                  margin:
+                      const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
                   padding: const EdgeInsets.all(12),
                   decoration: BoxDecoration(
-                    color: IosColors.resolve(IosColors.secondarySystemGroupedBackground, context),
+                    color: IosColors.resolve(
+                        IosColors.secondarySystemGroupedBackground, context),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
                       color: IosColors.resolve(IosColors.separator, context),
@@ -1005,14 +1068,17 @@ class _IosAiRefinerView extends ConsumerWidget {
                         width: 32,
                         height: 32,
                         decoration: BoxDecoration(
-                          color: IosColors.resolve(IosColors.systemIndigo, context).withOpacity(0.12),
+                          color:
+                              IosColors.resolve(IosColors.systemIndigo, context)
+                                  .withOpacity(0.12),
                           shape: BoxShape.circle,
                         ),
                         child: Center(
                           child: Icon(
-                            CupertinoIcons.sparkles,
+                            CupertinoIcons.pencil,
                             size: 16,
-                            color: IosColors.resolve(IosColors.systemIndigo, context),
+                            color: IosColors.resolve(
+                                IosColors.systemIndigo, context),
                           ),
                         ),
                       ),
@@ -1025,16 +1091,20 @@ class _IosAiRefinerView extends ConsumerWidget {
                               agent.name,
                               style: IosTypography.headline.copyWith(
                                 fontSize: 14,
-                                color: IosColors.resolve(IosColors.label, context),
+                                color:
+                                    IosColors.resolve(IosColors.label, context),
                               ),
                             ),
                             const SizedBox(height: 2),
                             Text(
-                              agent.isActive ? 'Active in workspace' : 'Standby',
+                              agent.isActive
+                                  ? 'Active in workspace'
+                                  : 'Standby',
                               style: IosTypography.caption2.copyWith(
                                 color: agent.isActive
                                     ? IosColors.systemGreen.color
-                                    : IosColors.resolve(IosColors.tertiaryLabel, context),
+                                    : IosColors.resolve(
+                                        IosColors.tertiaryLabel, context),
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
@@ -1042,17 +1112,21 @@ class _IosAiRefinerView extends ConsumerWidget {
                         ),
                       ),
                       CupertinoButton(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 4),
                         minSize: 28,
                         borderRadius: BorderRadius.circular(8),
-                        color: IosColors.resolve(IosColors.systemIndigo, context).withOpacity(0.12),
+                        color:
+                            IosColors.resolve(IosColors.systemIndigo, context)
+                                .withOpacity(0.12),
                         onPressed: () => _openAiRefiner(context),
                         child: Text(
                           'Slice',
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
-                            color: IosColors.resolve(IosColors.systemIndigo, context),
+                            color: IosColors.resolve(
+                                IosColors.systemIndigo, context),
                           ),
                         ),
                       ),
@@ -1074,11 +1148,12 @@ class _IosAiRefinerView extends ConsumerWidget {
                 child: const Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(CupertinoIcons.sparkles, size: 18),
+                    Icon(CupertinoIcons.pencil, size: 18),
                     SizedBox(width: 8),
                     Text(
                       'Launch AI Stack Refiner Sheet',
-                      style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                      style:
+                          TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
                     ),
                   ],
                 ),

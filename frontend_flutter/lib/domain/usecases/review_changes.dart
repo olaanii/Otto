@@ -25,6 +25,12 @@ List<ReviewFinding> reviewAdditions(Iterable<DiffHunk> hunks) {
       RegExp(r'^(?:}\s*else\s+)?if\s*\(\s*[\w$]+(?:\.[\w$]+)*\s*=(?!=|>)');
   final mutable = RegExp(
       r'^(?:async\s+)?def\s+\w+\s*\([^()#\x22\x27]*=\s*(?:\[\s*\]|\{\s*\}|(?:list|dict|set)\(\))\s*[,)]');
+  final asyncLoop = RegExp(
+      r'^(?:await\s+)?[\w$]+(?:\??\.[\w$]+)*\??\.forEach\s*\(\s*\([^)]*\)\s*async\s*(?:\{|=>)');
+  final closeBody = RegExp(r'^defer\s+(\w+)\.Body\.Close\(\)');
+  final response = RegExp(
+      r'^(\w+)\s*,\s*(\w+)\s*:?=\s*[\w.]+\.(?:Do|Get|Post|PostForm|Head)\(');
+  final sleep = RegExp(r'^time\.Sleep\(\s*[1-9][\d_]*\s*\)');
   final result = <ReviewFinding>[];
   for (final hunk in hunks) {
     final path = hunk.filePath;
@@ -53,7 +59,28 @@ List<ReviewFinding> reviewAdditions(Iterable<DiffHunk> hunks) {
             ReviewFinding(path, lines[i].number, reason, suggestion, context));
       }
 
-      if (conflicts.hasMatch(text)) {
+      if (path.endsWith('.dart') && asyncLoop.hasMatch(text)) {
+        flag('Async forEach may finish before its work',
+            'Iterable.forEach ignores returned futures. Use a for loop with await for ordered work or await Future.wait for independent operations.');
+      } else if (path.endsWith('.go') && sleep.hasMatch(text)) {
+        flag('Bare sleep duration is in nanoseconds',
+            'Use an explicit unit such as time.Millisecond or time.Second to make the intended delay clear.');
+      } else if (path.endsWith('.go') && closeBody.hasMatch(text)) {
+        var prior = i - 1;
+        while (prior >= 0 &&
+            (lines[prior].text.trim().isEmpty ||
+                lines[prior].text.trimLeft().startsWith('//'))) {
+          prior--;
+        }
+        if (prior >= 0) {
+          final call = response.firstMatch(lines[prior].text.trim());
+          if (call != null &&
+              call.group(1) == closeBody.firstMatch(text)!.group(1)) {
+            flag('Response body accessed before checking the error',
+                'An HTTP request can return a nil response. Handle the error before deferring Body.Close().');
+          }
+        }
+      } else if (conflicts.hasMatch(text)) {
         flag('Possible unresolved merge marker',
             'Resolve both sides and remove the markers before committing.');
       } else if (focused.hasMatch(text)) {

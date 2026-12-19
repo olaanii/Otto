@@ -4,6 +4,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"path/filepath"
 	"strings"
 )
 
@@ -14,6 +15,30 @@ func focusOttoDesktopWindow() {
 
 // RegisterAgentHandshakeEndpoints registers /agents/authorize and confirmation routes.
 func (s *DaemonServer) RegisterAgentHandshakeEndpoints(mux *http.ServeMux) {
+	mux.HandleFunc("/api/agents/activity", s.wrapHandler(false, true, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			writeJSONError(w, http.StatusMethodNotAllowed, "POST required")
+			return
+		}
+		var event agentActivityEvent
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxAgentActiveFiles*maxAgentPathBytes+4096)).Decode(&event); err != nil {
+			writeJSONError(w, http.StatusBadRequest, "invalid or oversized agent activity")
+			return
+		}
+		if err := s.applyAgentActivity(event); err != nil {
+			writeJSONError(w, http.StatusForbidden, err.Error())
+			return
+		}
+		s.broadcastEvent("agent_activity", map[string]any{
+			"agentId":       strings.ToLower(strings.TrimSpace(event.SourceAgent)),
+			"workspacePath": filepath.Clean(strings.TrimSpace(event.Workspace)),
+			"files":         event.FilesTouched,
+			"status":        strings.ToLower(strings.TrimSpace(event.AgentAction)),
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "agentId": strings.ToLower(strings.TrimSpace(event.SourceAgent))})
+	}))
+
 	mux.HandleFunc("/agents/authorize", func(w http.ResponseWriter, r *http.Request) {
 		agentID := r.URL.Query().Get("agentId")
 		token := r.URL.Query().Get("token")
@@ -23,6 +48,8 @@ func (s *DaemonServer) RegisterAgentHandshakeEndpoints(mux *http.ServeMux) {
 			agentName = "Cursor"
 		} else if agentID == "vscode" {
 			agentName = "VS Code"
+		} else if agentID == "claude_code" {
+			agentName = "Claude Code"
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(renderAgentAuthPage(agentID, agentName, workspace, token)))
@@ -58,7 +85,29 @@ func (s *DaemonServer) RegisterAgentHandshakeEndpoints(mux *http.ServeMux) {
 		s.mu.Unlock()
 
 		if confirmed {
-			provisionOttoBridge(targetDir, s.activeBaseURL())
+			if body.AgentID == "claude_code" {
+				if err := provisionClaudeCodeActivityBridge(targetDir); err != nil {
+					s.mu.Lock()
+					for i := range s.state.IdeProfiles {
+						if s.state.IdeProfiles[i].ID == body.AgentID {
+							s.state.IdeProfiles[i].Connected = false
+							s.state.IdeProfiles[i].Status = "error"
+							s.state.IdeProfiles[i].HandshakeToken = ""
+							break
+						}
+					}
+					s.saveStateLocked()
+					s.mu.Unlock()
+					w.WriteHeader(http.StatusInternalServerError)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"ok": false, "connected": false,
+						"error": "Claude Code activity hooks could not be installed: " + err.Error(),
+					})
+					return
+				}
+			} else {
+				provisionOttoBridge(targetDir, s.activeBaseURL())
+			}
 			if body.OpenEditor {
 				launchLocalEditor(body.AgentID, targetDir)
 			} else if r.Referer() != "" {

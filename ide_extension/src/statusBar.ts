@@ -44,7 +44,7 @@ export class OttoStatusBar {
       const md = new vscode.MarkdownString();
       md.isTrusted = true;
       md.appendMarkdown(`**Otto: Working Tree Clean**\n\n`);
-      md.appendMarkdown(`- Auto-Pilot Daemon: **${daemonActive ? 'Active (Auto-slicing on save)' : 'Paused'}**\n`);
+      md.appendMarkdown(`- Background daemon: **${daemonActive ? 'Active' : 'Paused'}**\n`);
       if (userEmail) {
         md.appendMarkdown(`- Clerk Account: \`${userEmail}\`\n`);
       }
@@ -74,7 +74,7 @@ export class OttoStatusBar {
     }
 
     md.appendMarkdown(`\n---\n`);
-    md.appendMarkdown(`- Auto-Pilot Daemon: **${daemonActive ? 'Active' : 'Paused'}**\n`);
+    md.appendMarkdown(`- Background daemon: **${daemonActive ? 'Active' : 'Paused'}**\n`);
     md.appendMarkdown(`- Press **\`Ctrl+Shift+K\`** / **\`Cmd+Shift+K\`** to inspect diffs and push.\n\n`);
     md.appendMarkdown(`[⚡ Commit & Push Stack](command:otto.sliceAndCommit) | [Open HUD](command:otto.openHUD)`);
 

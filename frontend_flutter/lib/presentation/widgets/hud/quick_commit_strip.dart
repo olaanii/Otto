@@ -150,7 +150,7 @@ class _QuickCommitStripState extends ConsumerState<QuickCommitStrip> {
                     height: 14,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Icon(Icons.auto_awesome, size: 16),
+                : const Icon(Icons.edit_outlined, size: 16),
             tooltip: 'Auto-synthesize conventional commit with AI',
             onPressed: widget.stagedHunks.isNotEmpty && !_isGeneratingAi
                 ? _generateAiMessage

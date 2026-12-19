@@ -146,7 +146,7 @@ class _IosAiRefinerSheetState extends ConsumerState<IosAiRefinerSheet> {
             Row(
               children: [
                 Icon(
-                  CupertinoIcons.sparkles,
+                  CupertinoIcons.pencil,
                   color: IosColors.resolve(IosColors.systemIndigo, context),
                   size: 22,
                 ),
@@ -247,7 +247,7 @@ class _IosAiRefinerSheetState extends ConsumerState<IosAiRefinerSheet> {
                   : const Row(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
-                        Icon(CupertinoIcons.wand_stars, size: 18),
+                        Icon(CupertinoIcons.pencil, size: 18),
                         SizedBox(width: 8),
                         Text(
                           'Synthesize Atomic Commits',

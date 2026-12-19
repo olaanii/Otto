@@ -23,12 +23,15 @@ class EditorLink {
     required this.name,
     this.status = EditorLinkStatus.disconnected,
     this.detail,
+    this.activeFile,
   });
 
   final String id;
   final String name;
   final EditorLinkStatus status;
   final String? detail;
+  /// Workspace-relative editor context received from the connected local agent.
+  final String? activeFile;
 }
 
 class EditorProject {
@@ -231,7 +234,7 @@ class _EditorConnectionScreenState
               style:
                   TextStyle(color: _secondary, fontSize: 13, height: 19 / 13)),
           const SizedBox(height: 32),
-          if (widget.isLoading)
+          if (widget.isLoading && widget.editors.isEmpty)
             const Center(
                 child: Padding(
                     padding: EdgeInsets.all(24),
@@ -537,6 +540,31 @@ class _EditorCard extends StatelessWidget {
                     failed ? const Color(0xFFFF8A80) : const Color(0xFFB8B8B8),
                 fontSize: 12,
                 height: 17 / 12)),
+        if (connected && editor.activeFile?.isNotEmpty == true) ...[
+          const SizedBox(height: 5),
+          Tooltip(
+            message: 'Active file: ${editor.activeFile}',
+            child: Semantics(
+              label: 'Active file ${editor.activeFile}',
+              child: Row(children: [
+                const Icon(Icons.edit_outlined,
+                    size: 13, color: Color(0xFF75D39A)),
+                const SizedBox(width: 5),
+                Expanded(
+                  child: Text(
+                    editor.activeFile!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                        color: Color(0xFFB8B8B8),
+                        fontSize: 11,
+                        height: 15 / 11),
+                  ),
+                ),
+              ]),
+            ),
+          ),
+        ],
         const Spacer(),
         Wrap(spacing: 4, runSpacing: 0, children: [
           TextButton(

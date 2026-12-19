@@ -128,7 +128,7 @@ class DesktopShellScreen extends ConsumerWidget {
                                       height: 14,
                                       child: CircularProgressIndicator(strokeWidth: 2),
                                     )
-                                  : const Icon(Icons.auto_awesome, size: 15),
+                                  : const Icon(Icons.edit_outlined, size: 15),
                               label: Text(
                                 llmState.isRefining
                                     ? 'AI Analyzing Stack...'

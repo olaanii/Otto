@@ -88,7 +88,9 @@ class _WindowsSettingsWorkspaceState
           builder: (ctx) => desk.DialogKeys(
               child: Center(
                   child: Container(
-                      width: 392,
+                      width: MediaQuery.sizeOf(ctx).width - 32 < 392
+                          ? MediaQuery.sizeOf(ctx).width - 32
+                          : 392,
                       padding: const EdgeInsets.all(22),
                       decoration: BoxDecoration(
                           color: desk.panel,
@@ -158,7 +160,9 @@ class _WindowsSettingsWorkspaceState
         builder: (ctx) => desk.DialogKeys(
             child: Center(
                 child: Container(
-                    width: 320,
+                    width: MediaQuery.sizeOf(ctx).width - 32 < 320
+                        ? MediaQuery.sizeOf(ctx).width - 32
+                        : 320,
                     padding: const EdgeInsets.all(16),
                     decoration: BoxDecoration(
                         color: desk.panel,

@@ -46,6 +46,19 @@ Widget _harness(ValueChanged<LauncherSessionItem?> onSelected) => MaterialApp(
     );
 
 void main() {
+  testWidgets('Ctrl+A selects the entire session query', (tester) async {
+    await tester.pumpWidget(_harness((_) {}));
+    await tester.tap(find.text('Open search'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '東京 session');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyA);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    final controller =
+        tester.widget<TextField>(find.byType(TextField)).controller!;
+    expect(controller.selection.start, 0);
+    expect(controller.selection.end, controller.text.length);
+  });
   testWidgets('keyboard selects and opens a filtered result', (tester) async {
     LauncherSessionItem? selected;
     await tester.pumpWidget(_harness((value) => selected = value));

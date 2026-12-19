@@ -735,6 +735,10 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 		DryRunAlt          bool              `json:"dryRun"`
 		ForceWithLease     bool              `json:"force_with_lease"`
 		ExpectedRemoteSHAs map[string]string `json:"expected_remote_shas"`
+		ExpectedCommits    map[string]struct {
+			Branch string `json:"branch"`
+			SHA    string `json:"sha"`
+		} `json:"expected_commits"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&req)
@@ -746,8 +750,6 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	cfg := s.state.GitHubConfig
 	ghToken := s.getGitHubTokenLocked()
 	policy := normalizePolicy(s.state.Policy)
-	user := s.antigravity.User
-	userConnected := s.antigravity.Connected
 	s.mu.RUnlock()
 
 	latestExistingPr := 0
@@ -773,13 +775,13 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	}
 	var toPush []AtomicCommitUnit
 	var remainingStaged []AtomicCommitUnit
+	wantIDs := make(map[string]bool, len(requestedIDs))
 	if len(requestedIDs) > 0 && !req.PushAll {
-		want := make(map[string]bool, len(requestedIDs))
 		for _, id := range requestedIDs {
-			want[id] = true
+			wantIDs[id] = true
 		}
 		for _, u := range staged {
-			if want[u.ID] {
+			if wantIDs[u.ID] {
 				toPush = append(toPush, u)
 			} else {
 				remainingStaged = append(remainingStaged, u)
@@ -791,6 +793,10 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 
 	if len(toPush) == 0 {
 		writeJSONError(w, http.StatusBadRequest, "No matching staged commits selected to push")
+		return
+	}
+	if len(requestedIDs) > 0 && !req.PushAll && len(toPush) != len(wantIDs) {
+		writeJSONError(w, http.StatusConflict, "One or more selected commits are no longer staged. Refresh the publish plan.")
 		return
 	}
 
@@ -863,7 +869,6 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 			if base == "" {
 				base = policy.BaseBranch
 			}
-			remoteState, remoteCheckErr := inspectRemoteBranch(ctx, targetDir, remote, branch)
 			row := map[string]any{
 				"id":           u.ID,
 				"branch":       branch,
@@ -871,11 +876,17 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 				"remote":       remote,
 				"header":       u.ConventionalHeader,
 				"sha":          u.Sha,
-				"remoteStatus": remoteState.Status,
-				"remoteSha":    remoteState.RemoteSHA,
 			}
-			if remoteCheckErr != nil {
-				row["remoteCheckError"] = remoteCheckErr.Error()
+			if commit, reason := reviewedBranchCommit(ctx, targetDir, branch, u.Sha); reason != "" {
+				row["blockedReason"] = reason
+			} else {
+				row["sha"] = commit
+				remoteState, remoteCheckErr := inspectRemoteBranch(ctx, targetDir, remote, branch)
+				row["remoteStatus"] = remoteState.Status
+				row["remoteSha"] = remoteState.RemoteSHA
+				if remoteCheckErr != nil {
+					row["remoteCheckError"] = remoteCheckErr.Error()
+				}
 			}
 			planned = append(planned, row)
 		}
@@ -918,15 +929,47 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	}
 	// The stack path must obey the same scoped-commit safety gate as the
 	// individual commit endpoint, before it changes the checked-out branch.
+	reviewedCommits := make(map[string]string, len(toPush))
+	if len(req.ExpectedCommits) != len(toPush) {
+		writeJSONError(w, http.StatusConflict, "Publishing requires the exact branch and commit SHA from the reviewed plan. Refresh the preview and confirm it again.")
+		return
+	}
 	for _, unit := range toPush {
-		if unit.Sha == "" && (len(unit.Hunks) > 0 || len(unit.Files) > 0) {
-			writeJSONError(w, http.StatusConflict, "Publishing uncommitted stack slices is disabled until the daemon can create every branch commit atomically. No branch, index, or working-tree changes were made.")
+		branch := strings.TrimSpace(unit.BranchName)
+		if branch == "" {
+			branch = fmt.Sprintf("%s-%s", strings.TrimRight(policy.BranchPrefix, "/-"), unit.ID)
+		}
+		expected, ok := req.ExpectedCommits[unit.ID]
+		if !ok || strings.TrimSpace(expected.Branch) != branch {
+			writeJSONError(w, http.StatusConflict, "The selected branch or commit no longer matches the reviewed plan. Refresh the preview and confirm it again.")
+			return
+		}
+		commit, reason := reviewedBranchCommit(ctx, targetDir, branch, unit.Sha)
+		if reason != "" {
+			writeJSONError(w, http.StatusConflict, reason+" No branch, index, or working-tree changes were made.")
+			return
+		}
+		if !strings.EqualFold(strings.TrimSpace(expected.SHA), commit) {
+			writeJSONError(w, http.StatusConflict, "The reviewed commit changed after confirmation. Refresh the publish plan and confirm it again. No branch, index, or working-tree changes were made.")
+			return
+		}
+		reviewedCommits[unit.ID] = commit
+	}
+	for id := range req.ExpectedCommits {
+		selected := false
+		for _, unit := range toPush {
+			if unit.ID == id {
+				selected = true
+				break
+			}
+		}
+		if !selected {
+			writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("Reviewed commit %s is not selected for publishing", id))
 			return
 		}
 	}
 
 	origBranch, _ := gitExec.CurrentBranch(ctx)
-	pushedHunkIDs := make(map[string]bool)
 	pushedUnits := make([]AtomicCommitUnit, 0, len(toPush))
 	latestPr := latestExistingPr
 
@@ -946,59 +989,19 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 			"branch": headBranch, "phase": "pushing",
 		})
 
-		if err := gitCheckoutOrCreateBranch(ctx, targetDir, headBranch, parentBranch); err != nil {
-			code := http.StatusInternalServerError
-			if strings.Contains(strings.ToLower(err.Error()), "overwritten") || strings.Contains(strings.ToLower(err.Error()), "conflict") {
-				code = http.StatusConflict
-			}
-			unit.BranchName = headBranch
-			failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", err.Error(), code)
+		if branchTipSHA(ctx, targetDir, headBranch) != reviewedCommits[unit.ID] {
+			failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", "The local branch changed after review; refresh the publish plan.", http.StatusConflict)
 			return
 		}
+		unit.Sha = reviewedCommits[unit.ID]
 
-		if unit.Sha == "" {
-			if len(unit.Hunks) > 0 || len(unit.Files) > 0 {
-				if err := stageHunksInRepo(ctx, targetDir, unit.Hunks, unit.Files); err != nil {
-					failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", fmt.Sprintf("Failed to stage changes for %s: %v", headBranch, err), http.StatusInternalServerError)
-					return
-				}
-				msg := strings.TrimSpace(unit.FullMessage)
-				if msg == "" {
-					msg = strings.TrimSpace(unit.ConventionalHeader)
-				}
-				if msg == "" {
-					msg = fmt.Sprintf("%s(%s): %s", unit.Type, unit.Scope, unit.Title)
-				}
-				shortSHA, _, _, cCode, cErr := commitStagedInRepo(ctx, targetDir, msg, user, userConnected)
-				if cErr != nil {
-					if !errors.Is(cErr, git.ErrNothingToCommit) {
-						failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "failed", cErr.Error(), cCode)
-						return
-					}
-					if headSHA, shaErr := gitExec.HeadSHA(ctx); shaErr == nil {
-						if len(headSHA) >= 7 {
-							unit.Sha = headSHA[:7]
-						} else {
-							unit.Sha = headSHA
-						}
-					}
-				} else {
-					unit.Sha = shortSHA
-				}
-			} else if headSHA, shaErr := gitExec.HeadSHA(ctx); shaErr == nil {
-				if len(headSHA) >= 7 {
-					unit.Sha = headSHA[:7]
-				} else {
-					unit.Sha = headSHA
-				}
-			}
-		}
-
-		pushArgs := []string{"-C", targetDir, "push", "-u"}
+		// Push the reviewed object directly. Checking out a branch here can
+		// disrupt an editor or fail against unrelated uncommitted changes.
+		pushArgs := []string{"-C", targetDir, "push"}
 		if expected, ok := req.ExpectedRemoteSHAs[headBranch]; req.ForceWithLease && ok {
 			pushArgs = append(pushArgs, "--force-with-lease=refs/heads/"+headBranch+":"+expected)
 		}
-		pushArgs = append(pushArgs, remote, headBranch)
+		pushArgs = append(pushArgs, remote, reviewedCommits[unit.ID]+":refs/heads/"+headBranch)
 		pushOut, pushErr := hiddenCmdContext(ctx, "git", pushArgs...).CombinedOutput()
 		if pushErr != nil {
 			remoteState, remoteCheckErr := inspectRemoteBranch(ctx, targetDir, remote, headBranch)
@@ -1035,7 +1038,6 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 					unit.Status = "push_pending_pr"
 					unit.PushOutcome = "pr_failed"
 					unit.PushError = fmt.Sprintf("Branch %s was pushed, but PR #%d could not be retargeted: %v", headBranch, unit.PrNumber, err)
-					unit.Sha = branchTipSHA(ctx, targetDir, headBranch)
 					failStackPush(s, w, ctx, targetDir, gitExec, origBranch, remote, remainingStaged, toPush, index, unit, pushedUnits, "pr_failed", unit.PushError, http.StatusBadGateway)
 					return
 				}
@@ -1056,7 +1058,6 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 					unit.Status = "push_pending_pr"
 					unit.PushOutcome = "pr_failed"
 					unit.PushError = fmt.Sprintf("Branch %s was pushed, but its pull request is unresolved: %v", headBranch, prErr)
-					unit.Sha = branchTipSHA(ctx, targetDir, headBranch)
 					if found, checkErr := ghClient.FindOpenPRByHead(ctx, headBranch); checkErr != nil {
 						unit.PushOutcome = "unknown"
 						unit.PushError = fmt.Sprintf("Branch %s was pushed; pull-request status is unknown: %v; reconciliation failed: %v", headBranch, prErr, checkErr)
@@ -1099,18 +1100,7 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 			"branch": headBranch, "phase": "complete",
 		})
 
-		for _, h := range unit.Hunks {
-			if h.ID != "" {
-				pushedHunkIDs[h.ID] = true
-			}
-		}
 		pushedUnits = append(pushedUnits, unit)
-	}
-
-	if origBranch != "" && origBranch != "HEAD" {
-		if st, stErr := gitExec.Status(ctx); stErr == nil && st.IsClean {
-			_ = gitExec.Checkout(ctx, origBranch, false)
-		}
 	}
 
 	s.mu.Lock()
@@ -1119,17 +1109,6 @@ func (s *DaemonServer) handleGitPushStack(w http.ResponseWriter, r *http.Request
 	}
 	s.rememberActivePushedStackLocked()
 	s.state.StagedAtomicStack = remainingStaged
-	if len(remainingStaged) == 0 {
-		s.state.WorkingTreeHunks = []DiffHunk{}
-	} else {
-		filteredHunks := make([]DiffHunk, 0, len(s.state.WorkingTreeHunks))
-		for _, h := range s.state.WorkingTreeHunks {
-			if !pushedHunkIDs[h.ID] {
-				filteredHunks = append(filteredHunks, h)
-			}
-		}
-		s.state.WorkingTreeHunks = filteredHunks
-	}
 	if ghClient != nil {
 		s.state.GitHubConfig.LastSyncedAt = time.Now().UTC().Format(time.RFC3339)
 	}
@@ -1493,7 +1472,24 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			topLevel = strings.TrimSpace(string(out))
 		}
 
+		// An edited grouping can survive reopening the same repository only if
+		// its branch, commit, rules and complete working diff still match.
+		s.mu.RLock()
+		previousRepo := s.resolveTargetDirLocked()
+		policy := normalizePolicy(s.state.Policy)
+		s.mu.RUnlock()
+		currentPlanKey := ""
+		if workspaceStackKey(previousRepo) == workspaceStackKey(topLevel) {
+			if diff, _, _, _, _, err := s.analyzeWorkspace(r.Context(), topLevel, false, "", nil); err == nil && strings.TrimSpace(diff) != "" {
+				currentPlanKey = workingPlanKey(r.Context(), topLevel, diff, policy)
+			}
+		}
 		s.mu.Lock()
+		preserveEditedPlan := currentPlanKey != "" &&
+			workspaceStackKey(s.resolveTargetDirLocked()) == workspaceStackKey(topLevel) &&
+			policy == normalizePolicy(s.state.Policy) &&
+			s.state.AnalysisKey == currentPlanKey &&
+			s.state.SplitKey != "" && s.state.SplitKey == editedPlanKey(currentPlanKey, s.state.StagedAtomicStack)
 		s.switchPushedStackWorkspaceLocked(topLevel)
 
 		filtered := []string{topLevel}
@@ -1518,27 +1514,13 @@ func (s *DaemonServer) RegisterIntegrationEndpoints(mux *http.ServeMux) {
 			}
 		}
 
-		logOut, _ := hiddenCmd("git", "-C", topLevel, "log", "-n", "10", "--pretty=format:%h%x09%an%x09%s").Output()
-		var realCommits []AtomicCommitUnit
-		for _, l := range strings.Split(strings.TrimSpace(string(logOut)), "\n") {
-			parts := strings.Split(l, "\t")
-			if len(parts) >= 3 {
-				realCommits = append(realCommits, AtomicCommitUnit{
-					ID:                 parts[0],
-					Sha:                parts[0],
-					Type:               "feat",
-					Title:              parts[2],
-					Summary:            parts[2],
-					ConventionalHeader: parts[2],
-					Header:             parts[2],
-					BranchName:         activeBranch,
-					ParentBranch:       "main",
-					Status:             "pushed",
-				})
-			}
+		// Repository history is not an Otto publish plan. Workspace analysis
+		// will populate proposals from the current working tree separately.
+		if !preserveEditedPlan {
+			s.state.StagedAtomicStack = []AtomicCommitUnit{}
+			s.state.WorkingTreeHunks = []DiffHunk{}
+			s.state.AnalysisKey, s.state.SplitKey = "", ""
 		}
-		s.state.StagedAtomicStack = realCommits
-		s.state.AnalysisKey, s.state.SplitKey = "", ""
 
 		s.saveStateLocked()
 		recentCopy := append([]string{}, s.state.RecentWorkspaces...)
@@ -2585,6 +2567,7 @@ Respond ONLY with valid JSON:
 			BaseBranchAlt       string   `json:"baseBranch"`
 			DryRun              bool     `json:"dry_run"`
 			DryRunAlt           bool     `json:"dryRun"`
+			ConfirmationToken   string   `json:"confirmation_token"`
 		}
 		if r.Body != nil {
 			_ = json.NewDecoder(r.Body).Decode(&req)
@@ -2681,22 +2664,90 @@ Respond ONLY with valid JSON:
 			return
 		}
 
+		ctx := r.Context()
+		gitExec := git.NewExecutor(targetDir)
+		if !gitExec.IsGitRepo(ctx) {
+			writeJSONError(w, http.StatusConflict, "An available Git repository is required to preview or execute a rebase")
+			return
+		}
+		gitIdentity := map[string]any{}
+		{
+			status, statusErr := gitExec.Status(ctx)
+			if statusErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, fmt.Sprintf("Failed to inspect working tree before rebase: %v", statusErr))
+				return
+			}
+			if !status.IsClean {
+				writeJSONResponse(w, http.StatusConflict, map[string]any{
+					"ok":    false,
+					"error": "Working tree has uncommitted changes; commit or stash before rebasing",
+				})
+				return
+			}
+			head, headErr := gitExec.HeadSHA(ctx)
+			branch, branchErr := gitExec.CurrentBranch(ctx)
+			if headErr != nil || branchErr != nil {
+				writeJSONError(w, http.StatusConflict, "Could not verify the checked-out branch before rebase")
+				return
+			}
+			gitIdentity["head"] = head
+			gitIdentity["branch"] = branch
+			branchHeads := make(map[string]string)
+			for _, unit := range stack {
+				name := strings.TrimSpace(unit.BranchName)
+				if name == "" || branchHeads[name] != "" || !gitBranchExists(ctx, targetDir, name) {
+					continue
+				}
+				sha, refErr := gitExec.RefSHA(ctx, name)
+				if refErr != nil {
+					writeJSONError(w, http.StatusConflict, fmt.Sprintf("Could not verify branch %s before rebase", name))
+					return
+				}
+				branchHeads[name] = sha
+			}
+			gitIdentity["branch_heads"] = branchHeads
+		}
+		identity, identityErr := rebaseFingerprint(struct {
+			Repository string
+			Base       string
+			Order      []string
+			Stack      []AtomicCommitUnit
+			Steps      []git.RebaseStep
+			Git        map[string]any
+		}{targetDir, baseBranch, orderedIDs, stack, steps, gitIdentity})
+		if identityErr != nil {
+			writeJSONError(w, http.StatusInternalServerError, "Could not identify the rebase plan")
+			return
+		}
 		if dryRun {
+			token, expiresAt, tokenErr := s.issueRebaseApproval(identity)
+			if tokenErr != nil {
+				writeJSONError(w, http.StatusInternalServerError, "Could not prepare rebase approval")
+				return
+			}
 			writeJSONResponse(w, http.StatusOK, map[string]any{
-				"ok":                true,
-				"status":            "planned",
-				"dry_run":           true,
-				"conflicts":         conflicts,
-				"steps":             steps,
-				"commits":           stack,
-				"stagedAtomicStack": stack,
-				"stack":             stack,
+				"ok":                      true,
+				"status":                  "planned",
+				"dry_run":                 true,
+				"plan_identity":           identity,
+				"confirmation_token":      token,
+				"confirmation_expires_at": expiresAt.UTC().Format(time.RFC3339),
+				"conflicts":               conflicts,
+				"steps":                   steps,
+				"commits":                 stack,
+				"stagedAtomicStack":       stack,
+				"stack":                   stack,
+			})
+			return
+		}
+		if !s.consumeRebaseApproval(req.ConfirmationToken, identity) {
+			writeJSONResponse(w, http.StatusConflict, map[string]any{
+				"ok":    false,
+				"error": "Rebase approval is missing, expired, or no longer matches this plan. Preview the plan again before executing.",
 			})
 			return
 		}
 
-		ctx := r.Context()
-		gitExec := git.NewExecutor(targetDir)
 		if gitExec.IsGitRepo(ctx) {
 			status, stErr := gitExec.Status(ctx)
 			if stErr != nil {
@@ -2821,6 +2872,9 @@ Respond ONLY with valid JSON:
 				s.state.IdeProfiles[i].Status = "awaiting_confirmation"
 				s.state.IdeProfiles[i].HandshakeToken = token
 				s.state.IdeProfiles[i].PendingWorkspace = targetDir
+				s.state.IdeProfiles[i].CurrentPrompt = ""
+				s.state.IdeProfiles[i].ActiveFiles = nil
+				s.state.IdeProfiles[i].LastActiveAt = nil
 			}
 		}
 		s.saveStateLocked()
@@ -2837,18 +2891,30 @@ Respond ONLY with valid JSON:
 			AgentID string `json:"agentId"`
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		body.AgentID = strings.ToLower(strings.TrimSpace(body.AgentID))
+		bridgeWorkspace := ""
 		s.mu.Lock()
 		for i := range s.state.IdeProfiles {
 			if s.state.IdeProfiles[i].ID == body.AgentID {
+				bridgeWorkspace = s.state.IdeProfiles[i].PendingWorkspace
 				s.state.IdeProfiles[i].Connected, s.state.IdeProfiles[i].Status = false, "idle"
 				s.state.IdeProfiles[i].HandshakeToken = ""
 				s.state.IdeProfiles[i].PendingWorkspace = ""
+				s.state.IdeProfiles[i].CurrentPrompt = ""
+				s.state.IdeProfiles[i].ActiveFiles = nil
+				s.state.IdeProfiles[i].LastActiveAt = nil
 			}
 		}
 		s.saveStateLocked()
 		s.mu.Unlock()
+		var cleanupWarning string
+		if body.AgentID == "claude_code" {
+			if err := removeClaudeCodeActivityBridge(bridgeWorkspace); err != nil {
+				cleanupWarning = "Claude Code hook cleanup needs attention: " + err.Error()
+			}
+		}
 		s.broadcastEvent("agent_disconnected", map[string]any{"agentId": body.AgentID})
-		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "agentId": body.AgentID})
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "agentId": body.AgentID, "warning": cleanupWarning})
 	}))
 
 	// GET /api/agents/discovered-projects

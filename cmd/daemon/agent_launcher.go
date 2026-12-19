@@ -181,7 +181,7 @@ func buildAuthHandshakeURLWithBase(agentID, targetDir, token, baseURL string) st
 // isAllowedAgentID restricts agent handshakes to known IDE/agent identifiers.
 func isAllowedAgentID(agentID string) bool {
 	switch agentID {
-	case "antigravity", "cursor", "vscode":
+	case "antigravity", "claude_code", "cursor", "vscode":
 		return true
 	default:
 		return false
@@ -213,7 +213,7 @@ func launchLocalEditor(agentID, targetDir string) {
 func provisionOttoBridge(targetDir, baseURL string) {
 	ruleContent := "# Otto Atomic Git & Workflow Rules for Antigravity\n\n" +
 		"Daemon Address: " + baseURL + "\n" +
-		"Events: POST /api/antigravity/events\n" +
+		"Live activity: the first-party VS Code extension and authenticated Claude Code project hooks may report workspace-relative edited paths. Prompt text is not provided. Other agents must not call the activity endpoint until an authenticated connector exists.\n" +
 		"LOC Limit: <= 80 LOC per commit unit\n" +
 		"Plans: isolate in docs(plans) before implementation\n"
 
@@ -223,7 +223,7 @@ func provisionOttoBridge(targetDir, baseURL string) {
 			if fi, err := os.Stat(cleanDir); err == nil && fi.IsDir() {
 				rulesDir := filepath.Join(cleanDir, ".agents", "rules")
 				_ = os.MkdirAll(rulesDir, 0755)
-				_ = os.WriteFile(filepath.Join(rulesDir, "otto.md"), []byte(ruleContent), 0644)
+				_ = os.WriteFile(filepath.Join(rulesDir, "otto.md"), []byte(ruleContent), 0600)
 			}
 		}
 	}

@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:isolate';
 import '../../domain/models/diff_hunk.dart';
 import 'syntax_highlighter_isolate.dart';
@@ -19,6 +20,40 @@ class DiffTokenizeRequest {
 /// Ensures 120 FPS rendering on modern displays by keeping diff parsing off the main UI isolate.
 class DiffTokenizerIsolate {
   const DiffTokenizerIsolate._();
+
+  // Git quotes paths as C strings with octal UTF-8 bytes.
+  static String _path(String field, {bool prefixed = true}) {
+    var path = field.replaceFirst(RegExp(r'\t?\r?$'), '');
+    if (path.length >= 2 && path.startsWith('"') && path.endsWith('"')) {
+      final body = path.substring(1, path.length - 1);
+      final bytes = <int>[];
+      var offset = 0;
+      for (final match in RegExp(r'\\([0-3][0-7]{2}|.)').allMatches(body)) {
+        bytes.addAll(utf8.encode(body.substring(offset, match.start)));
+        final code = match[1]!;
+        const escapes = {
+          'a': 7,
+          'b': 8,
+          't': 9,
+          'n': 10,
+          'v': 11,
+          'f': 12,
+          'r': 13
+        };
+        bytes.add(code.length == 3
+            ? int.parse(code, radix: 8)
+            : escapes[code] ?? code.codeUnitAt(0));
+        offset = match.end;
+      }
+      bytes.addAll(utf8.encode(body.substring(offset)));
+      try {
+        path = utf8.decode(bytes);
+      } on FormatException {
+        return path;
+      }
+    }
+    return prefixed ? path.replaceFirst(RegExp(r'^[ab]/'), '') : path;
+  }
 
   /// Parse raw unified diff string in an isolated thread.
   static Future<List<FileDiff>> parseDiffAsync(
@@ -105,11 +140,28 @@ class DiffTokenizerIsolate {
       // Git diff file header
       if (line.startsWith('diff --git ')) {
         flushCurrentFile();
-        final parts = line.split(' ');
-        if (parts.length >= 4) {
-          currentOldPath = parts[2].replaceFirst(RegExp(r'^[a-z]/'), '');
-          currentNewPath = parts[3].replaceFirst(RegExp(r'^[a-z]/'), '');
+        final header = line.substring(11).trimRight();
+        final mid = header.length ~/ 2;
+        final split = header.length >= 5 &&
+                header[mid] == ' ' &&
+                header.substring(2, mid) == header.substring(mid + 3)
+            ? mid
+            : header.indexOf(RegExp(r' "?b/'));
+        if (split > 0) {
+          currentOldPath = _path(header.substring(0, split));
+          currentNewPath = _path(header.substring(split + 1));
         }
+        continue;
+      }
+
+      if (currentHunk == null && line.startsWith('rename from ')) {
+        currentOldPath = _path(line.substring(12), prefixed: false);
+        isRenamed = true;
+        continue;
+      }
+      if (currentHunk == null && line.startsWith('rename to ')) {
+        currentNewPath = _path(line.substring(10), prefixed: false);
+        isRenamed = true;
         continue;
       }
 
@@ -121,8 +173,7 @@ class DiffTokenizerIsolate {
         isDeleted = true;
         continue;
       }
-      if (line.startsWith('similarity index ') ||
-          line.startsWith('rename from ')) {
+      if (line.startsWith('similarity index ')) {
         isRenamed = true;
         continue;
       }
@@ -134,16 +185,15 @@ class DiffTokenizerIsolate {
 
       if (currentHunk == null && line.startsWith('--- ')) {
         if (!isNew) {
-          final p = line.substring(4).trim();
-          currentOldPath = p.replaceFirst(RegExp(r'^[a-z]/'), '');
+          currentOldPath = _path(line.substring(4));
+          if (isDeleted) currentNewPath = currentOldPath;
         }
         continue;
       }
 
       if (currentHunk == null && line.startsWith('+++ ')) {
         if (!isDeleted) {
-          final p = line.substring(4).trim();
-          currentNewPath = p.replaceFirst(RegExp(r'^[a-z]/'), '');
+          currentNewPath = _path(line.substring(4));
         }
         continue;
       }
