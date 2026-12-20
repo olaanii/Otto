@@ -42,7 +42,9 @@ class _Git implements IGitRepository {
           String? description,
           required String type,
           String? scope,
-          required List<DiffHunk> hunks}) =>
+          required List<DiffHunk> hunks,
+          List<String> metadataFiles = const [],
+          Map<String, String> metadataFileHashes = const {}}) =>
       throw UnimplementedError();
 
   @override
@@ -82,6 +84,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   _Workspace(super.initial);
 
   @override
+  String get activeRepositoryPath => state.repositoryPath;
+
+  @override
   bool applySplit(WorkspaceState before, String sourceId,
           List<AtomicCommitUnit> parts) =>
       false;
@@ -104,7 +109,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
           String? description,
           required String type,
           String? scope,
-          required List<DiffHunk> hunks}) async =>
+          required List<DiffHunk> hunks,
+          List<String> metadataFiles = const [],
+          Map<String, String> metadataFileHashes = const {}}) async =>
       null;
 
   @override

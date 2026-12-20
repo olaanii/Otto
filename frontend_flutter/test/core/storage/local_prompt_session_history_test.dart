@@ -158,6 +158,49 @@ void main() {
     expect(reopened.messages[1].text, 'Checks passed: 6 of 6.');
   });
 
+  test('records lifecycle messages and scope snapshots in event order',
+      () async {
+    final history = LocalPromptSessionHistory(
+      directoryProvider: () async => directory,
+    );
+    await history.add(session('chat', DateTime(2026, 1, 1)));
+    const scope = LocalPromptSelectedScopeSnapshot(
+      repositoryPath: r'C:\work\otto',
+      branch: 'main',
+      workingSnapshotFingerprint: 'snapshot',
+      sliceId: 'slice-43',
+      hunkFingerprints: ['hunk-1'],
+    );
+
+    await Future.wait([
+      history.recordLifecycleEvent(
+        'chat',
+        const AgentChatLifecycleEvent(
+          kind: AgentChatLifecycleKind.scopeSelected,
+          message:
+              LocalPromptMessage(role: 'assistant', text: 'Slice selected.'),
+          selectedScopeSnapshot: scope,
+        ),
+      ),
+      history.recordLifecycleEvent(
+        'chat',
+        const AgentChatLifecycleEvent(
+          kind: AgentChatLifecycleKind.checksStarted,
+          message:
+              LocalPromptMessage(role: 'assistant', text: 'Checks started.'),
+        ),
+      ),
+    ]);
+
+    final stored = (await history.load()).single;
+    expect(stored.messages.map((message) => message.text), [
+      session('chat', DateTime(2026, 1, 1)).prompt,
+      'Slice selected.',
+      'Checks started.',
+    ]);
+    expect(stored.selectedScopeSnapshot?.sliceId, 'slice-43');
+  });
+
   test('legacy diff arrays become compact, stable fingerprints', () {
     final raw = '["private source ${'a' * 1100000}"]';
     final restored = LocalPromptSelectedScopeSnapshot.fromJson({

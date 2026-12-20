@@ -7,11 +7,15 @@ import 'syntax_highlighter_isolate.dart';
 class DiffTokenizeRequest {
   final String rawUnifiedDiff;
   final List<dynamic> workingTreeHunks;
+  final Map<String, String> contentHashes;
+  final Map<String, String> gitObjectHashes;
   final bool shouldHighlightSyntax;
 
   const DiffTokenizeRequest({
     required this.rawUnifiedDiff,
     this.workingTreeHunks = const [],
+    this.contentHashes = const {},
+    this.gitObjectHashes = const {},
     this.shouldHighlightSyntax = true,
   });
 }
@@ -69,7 +73,8 @@ class DiffTokenizerIsolate {
     final rawLines = raw.split('\n');
     // Bind the rendered patch to the exact server selection from this analysis.
     final ids = <(String, String), String>{};
-    for (final item in request.workingTreeHunks.whereType<Map>()) {
+    for (final item
+        in request.workingTreeHunks.whereType<Map<dynamic, dynamic>>()) {
       final snippet = item['diffSnippet'];
       final path = item['filePath'];
       final id = item['id'];
@@ -88,6 +93,8 @@ class DiffTokenizerIsolate {
     var isDeleted = false;
     var isRenamed = false;
     var isBinary = false;
+    String? oldMode;
+    String? newMode;
     List<DiffHunk> currentHunks = [];
 
     DiffHunk? currentHunk;
@@ -122,6 +129,10 @@ class DiffTokenizerIsolate {
             isDeleted: isDeleted,
             isRenamed: isRenamed,
             isBinary: isBinary,
+            oldMode: oldMode,
+            newMode: newMode,
+            contentHash: request.contentHashes[filePath],
+            gitObjectHash: request.gitObjectHashes[filePath],
           ),
         );
         currentOldPath = null;
@@ -131,6 +142,8 @@ class DiffTokenizerIsolate {
         isDeleted = false;
         isRenamed = false;
         isBinary = false;
+        oldMode = null;
+        newMode = null;
       }
     }
 
@@ -167,10 +180,26 @@ class DiffTokenizerIsolate {
 
       if (line.startsWith('new file mode ')) {
         isNew = true;
+        newMode = line.substring('new file mode '.length).trim();
         continue;
       }
       if (line.startsWith('deleted file mode ')) {
         isDeleted = true;
+        oldMode = line.substring('deleted file mode '.length).trim();
+        continue;
+      }
+      if (line.startsWith('old mode ')) {
+        oldMode = line.substring('old mode '.length).trim();
+        continue;
+      }
+      if (line.startsWith('new mode ')) {
+        newMode = line.substring('new mode '.length).trim();
+        continue;
+      }
+      final indexMode = RegExp(r'^index \S+\.\.\S+ (\d+)$').firstMatch(line);
+      if (indexMode != null) {
+        oldMode ??= indexMode.group(1);
+        newMode ??= indexMode.group(1);
         continue;
       }
       if (line.startsWith('similarity index ')) {

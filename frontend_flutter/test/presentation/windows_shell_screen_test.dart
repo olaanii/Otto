@@ -85,6 +85,8 @@ class _FakeGitRepository implements IGitRepository {
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) {
     throw UnimplementedError();
   }
@@ -138,6 +140,9 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
     implements WorkspaceNotifier {
   _FakeWorkspaceNotifier(super.state);
 
+  @override
+  String get activeRepositoryPath => state.repositoryPath;
+
   void openProject(String path) {
     final parts = path
         .split(RegExp(r'[\\/]'))
@@ -179,6 +184,8 @@ class _FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async =>
       null;
 
@@ -718,7 +725,7 @@ void main() {
 
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Agent sessions'));
+      await tester.tap(find.text('Agent chat'));
       await tester.pumpAndSettle();
       expect(find.text('0 changed files'), findsNothing,
           reason: 'Workspace branch and diff totals stay out of the top bar.');
@@ -748,6 +755,11 @@ void main() {
       publishStatus('Parser passed');
       await tester.pumpAndSettle();
       expect(find.text('Plan checks · Parser passed'), findsOneWidget);
+      publishStatus('Grouping updated · 2 slices ready to review.');
+      await tester.pumpAndSettle();
+      expect(
+          find.text('Live plan · Grouping updated · 2 slices ready to review.'),
+          findsOneWidget);
       await tester.tap(find.text('View plan'));
       await tester.pumpAndSettle();
       expect(
@@ -770,7 +782,7 @@ void main() {
       expect(find.text('Plan checks · Parser passed'), findsNothing);
       await tester.tap(find.text('More'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Agent sessions'));
+      await tester.tap(find.text('Agent chat'));
       await tester.pumpAndSettle();
       expect(tester.widget<TextField>(composer).controller!.text, isEmpty);
       await tester.enterText(composer, 'beta question');

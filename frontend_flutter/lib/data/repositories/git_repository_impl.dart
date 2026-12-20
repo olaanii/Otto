@@ -141,6 +141,22 @@ class GitRepositoryImpl implements IGitRepository {
         uncommittedDiffs = await DiffTokenizerIsolate.parseDiffAsync(
           DiffTokenizeRequest(
               rawUnifiedDiff: rawDiff,
+              contentHashes: {
+                for (final rawFile
+                    in ((analysis['report'] as Map?)?['files'] as List? ??
+                        const []))
+                  if (rawFile is Map && rawFile['content_hash'] is String)
+                    (rawFile['new_path'] ?? rawFile['old_path']).toString():
+                        rawFile['content_hash'] as String,
+              },
+              gitObjectHashes: {
+                for (final rawFile
+                    in ((analysis['report'] as Map?)?['files'] as List? ??
+                        const []))
+                  if (rawFile is Map && rawFile['git_object_hash'] is String)
+                    (rawFile['new_path'] ?? rawFile['old_path']).toString():
+                        rawFile['git_object_hash'] as String,
+              },
               workingTreeHunks:
                   (analysis['workingTreeHunks'] as List?) ?? const []),
         );
@@ -186,6 +202,8 @@ class GitRepositoryImpl implements IGitRepository {
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async {
     try {
       final data = await restDataSource.createCommit(
@@ -194,6 +212,8 @@ class GitRepositoryImpl implements IGitRepository {
         type: type,
         scope: scope,
         hunks: hunks,
+        metadataFiles: metadataFiles,
+        metadataFileHashes: metadataFileHashes,
       );
       if (data['ok'] == false) {
         final msg = _nonEmptyString(data['error']) ??
@@ -210,8 +230,10 @@ class GitRepositoryImpl implements IGitRepository {
       normalized['description'] ??= description;
       normalized['type'] ??= type;
       if (scope != null) normalized['scope'] ??= scope;
-      normalized['changedFiles'] ??=
-          hunks.map((h) => h.filePath).toSet().toList();
+      normalized['changedFiles'] ??= {
+        ...hunks.map((h) => h.filePath),
+        ...metadataFiles,
+      }.toList();
       normalized['additions'] ??=
           hunks.fold<int>(0, (sum, h) => sum + h.additionsCount);
       normalized['deletions'] ??=

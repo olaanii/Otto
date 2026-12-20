@@ -206,6 +206,7 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 	}
 
 	// Real OpenAI-compatible mock server for test-connection, commit-message, refine-stack, and generate-stream
+	refinementPrompt := ""
 	openAISrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/models":
@@ -227,10 +228,13 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 			}
 			_ = json.NewDecoder(r.Body).Decode(&reqBody)
 			content := "Atomic commit verified via OpenAI stream"
-			if len(reqBody.Messages) > 0 && strings.Contains(reqBody.Messages[0].Content, "Conventional Commit") {
-				content = `{"type":"feat","scope":"auth","summary":"harden jwt pkce verifier","bullets":["Validate SHA-256 verifier entropy","Couple unit tests"]}`
-			} else if len(reqBody.Messages) > 0 && strings.Contains(reqBody.Messages[0].Content, "Principal Systems Architect") {
+			if len(reqBody.Messages) > 0 && strings.Contains(reqBody.Messages[0].Content, "Principal Systems Architect") {
+				if len(reqBody.Messages) > 1 {
+					refinementPrompt = reqBody.Messages[1].Content
+				}
 				content = `[{"type":"feat","scope":"auth","summary":"add jwt verifier","files":["src/auth/jwt.ts"],"rationale":["Enforce token signature verification"]}]`
+			} else if len(reqBody.Messages) > 0 && strings.Contains(reqBody.Messages[0].Content, "Conventional Commit") {
+				content = `{"type":"feat","scope":"auth","summary":"harden jwt pkce verifier","bullets":["Validate SHA-256 verifier entropy","Couple unit tests"]}`
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"id": "chatcmpl-1",
@@ -309,7 +313,7 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 	}
 
 	// 5. POST /api/ai/refine-stack returns BOTH "stack" and "refined_commits"
-	reqRefine := httptest.NewRequest(http.MethodPost, "/api/ai/refine-stack", bytes.NewReader([]byte(`{"provider_id":"openai","hunks":[{"id":"h1","filePath":"src/auth/jwt.ts","moduleScope":"auth","intent":"feat","additions":20,"deletions":2}]}`)))
+	reqRefine := httptest.NewRequest(http.MethodPost, "/api/ai/refine-stack", bytes.NewReader([]byte(`{"provider_id":"openai","hunks":[{"id":"h1","filePath":"src/auth/jwt.ts","moduleScope":"auth","intent":"feat","additions":20,"deletions":2,"diffSnippet":"func verifyToken() { return true }"}]}`)))
 	recRefine := httptest.NewRecorder()
 	mux.ServeHTTP(recRefine, reqRefine)
 	if recRefine.Code != http.StatusOK {
@@ -322,6 +326,9 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 	}
 	if _, ok := refResp["refined_commits"].([]any); !ok {
 		t.Errorf("Expected 'refined_commits' array in /api/ai/refine-stack response, got %v", refResp)
+	}
+	if !strings.Contains(refinementPrompt, "func verifyToken() { return true }") {
+		t.Errorf("Expected the AI grouping prompt to include bounded diff context, got %q (response: %v)", refinementPrompt, refResp)
 	}
 
 	// 6. POST /api/llm/generate-stream emits SSE tokens & done event
@@ -337,6 +344,40 @@ func TestIntegrationsLlmEndpoints(t *testing.T) {
 	streamOut := recStream.Body.String()
 	if !strings.Contains(streamOut, `"type":"token"`) || !strings.Contains(streamOut, `"type":"done"`) || !strings.Contains(streamOut, "OpenAI") {
 		t.Errorf("Unexpected SSE stream payload: %s", streamOut)
+	}
+}
+
+func TestUninstalledAntigravityIsNotOfferedAsConfiguredProvider(t *testing.T) {
+	server, mux := setupTestServer(t)
+	server.mu.Lock()
+	server.antigravity.Connected = true
+	server.antigravity.User = GoogleUserProfile{
+		Email: "google-user@example.test", AuthProvider: "google",
+	}
+	server.linkedAgents = []AgentAccountBinding{{
+		AgentID: "antigravity", Name: "Google Antigravity", Installed: false,
+	}}
+	server.mu.Unlock()
+
+	request := httptest.NewRequest(http.MethodGet, "/api/llm/providers", nil)
+	recorder := httptest.NewRecorder()
+	mux.ServeHTTP(recorder, request)
+	if recorder.Code != http.StatusOK {
+		t.Fatalf("GET /api/llm/providers returned %d: %s", recorder.Code, recorder.Body.String())
+	}
+	var response struct {
+		Providers []struct {
+			ID           string `json:"id"`
+			IsConfigured bool   `json:"isConfigured"`
+		} `json:"providers"`
+	}
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatal(err)
+	}
+	for _, provider := range response.Providers {
+		if provider.ID == "antigravity" && provider.IsConfigured {
+			t.Fatal("an uninstalled Antigravity CLI was reported as configured")
+		}
 	}
 }
 
@@ -650,6 +691,87 @@ func TestIntegrationsGitCommitSplitAndRebase(t *testing.T) {
 	// Ensure git rebase was aborted cleanly (no lingering REBASE_HEAD)
 	if _, statErr := os.Stat(filepath.Join(repoDir, ".git", "REBASE_HEAD")); !os.IsNotExist(statErr) {
 		t.Fatalf("expected REBASE_HEAD to be cleaned up by RebaseAbort")
+	}
+}
+
+func TestIntegrationsCommitMetadataOnlyBinaryFileKeepsUnselectedChanges(t *testing.T) {
+	server, mux := setupTestServer(t)
+	repoDir := initTestGitRepo(t, true)
+	asset := []byte{0, 1, 2, 3}
+	if err := os.WriteFile(filepath.Join(repoDir, "asset.bin"), asset, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repoDir, "notes.txt"), []byte("before\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "asset.bin", "notes.txt")
+	runGitTestCmd(t, repoDir, "commit", "-m", "chore: add assets")
+	asset = []byte{0, 9, 8, 7, 255}
+	if err := os.WriteFile(filepath.Join(repoDir, "asset.bin"), asset, 0644); err != nil {
+		t.Fatal(err)
+	}
+	assetHash := runGitTestCmd(t, repoDir, "hash-object", "--path=asset.bin", "asset.bin")
+	if err := os.WriteFile(filepath.Join(repoDir, "notes.txt"), []byte("after\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	server.antigravity.WorktreePath = repoDir
+	server.mu.Unlock()
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/analyze", nil))
+	if response.Code != http.StatusOK {
+		t.Fatalf("analyze failed (%d): %s", response.Code, response.Body.String())
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"message":            "chore: update binary asset",
+		"metadataFiles":      []string{"asset.bin"},
+		"metadataFileHashes": map[string]string{"asset.bin": assetHash},
+	})
+	response = httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(payload)))
+	if response.Code != http.StatusOK {
+		t.Fatalf("metadata-only commit failed (%d): %s", response.Code, response.Body.String())
+	}
+	if got := runGitTestCmd(t, repoDir, "show", "HEAD:asset.bin"); got != string(asset) {
+		t.Fatalf("binary asset commit = %v, want %v", []byte(got), asset)
+	}
+	if got := runGitTestCmd(t, repoDir, "show", "HEAD:notes.txt"); got != "before" {
+		t.Fatalf("unselected file entered the commit: %q", got)
+	}
+	if status := runGitTestCmd(t, repoDir, "status", "--porcelain"); !strings.Contains(status, "notes.txt") || strings.Contains(status, "asset.bin") {
+		t.Fatalf("expected only notes.txt to remain dirty, got %q", status)
+	}
+}
+
+func TestIntegrationsCommitMetadataOnlyRejectsFileChangedAfterReview(t *testing.T) {
+	server, mux := setupTestServer(t)
+	repoDir := initTestGitRepo(t, true)
+	assetPath := filepath.Join(repoDir, "asset.bin")
+	if err := os.WriteFile(assetPath, []byte{0, 1, 2, 3}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTestCmd(t, repoDir, "add", "asset.bin")
+	runGitTestCmd(t, repoDir, "commit", "-m", "chore: add binary")
+	reviewedHash := runGitTestCmd(t, repoDir, "rev-parse", "HEAD:asset.bin")
+	if err := os.WriteFile(assetPath, []byte{0, 9, 8, 7}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	server.mu.Lock()
+	server.antigravity.WorktreePath = repoDir
+	server.mu.Unlock()
+	before := runGitTestCmd(t, repoDir, "rev-parse", "HEAD")
+	payload, _ := json.Marshal(map[string]any{
+		"message":            "chore: update binary",
+		"metadataFiles":      []string{"asset.bin"},
+		"metadataFileHashes": map[string]string{"asset.bin": reviewedHash},
+	})
+	response := httptest.NewRecorder()
+	mux.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/api/git/commit", bytes.NewReader(payload)))
+	if response.Code != http.StatusConflict {
+		t.Fatalf("stale metadata commit status = %d, body=%s", response.Code, response.Body.String())
+	}
+	if got := runGitTestCmd(t, repoDir, "rev-parse", "HEAD"); got != before {
+		t.Fatalf("stale metadata commit moved HEAD from %s to %s", before, got)
 	}
 }
 

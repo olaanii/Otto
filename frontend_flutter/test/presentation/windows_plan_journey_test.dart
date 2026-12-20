@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import '../design_capture.dart';
 import 'package:flutter/material.dart';
@@ -6,14 +7,17 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/core/storage/local_prompt_session_history.dart';
 import 'package:otto_frontend/core/platform/slice_check_runner.dart';
+import 'package:otto_frontend/core/platform/related_tests.dart';
 import 'package:otto_frontend/domain/models/atomic_commit_unit.dart';
 import 'package:otto_frontend/domain/models/diff_hunk.dart';
 import 'package:otto_frontend/domain/usecases/review_changes.dart';
 import 'package:otto_frontend/domain/usecases/workspace_review_request.dart';
 import 'package:otto_frontend/domain/models/guardrail_policy.dart';
 import 'package:otto_frontend/domain/models/llm_provider_config.dart';
+import 'package:otto_frontend/domain/models/ide_agent_profile.dart';
 import 'package:otto_frontend/domain/repositories/i_llm_repository.dart';
 import 'package:otto_frontend/presentation/platform/windows/windows_plan_journey.dart';
+import 'package:otto_frontend/presentation/platform/windows/plan_checks.dart';
 import 'package:otto_frontend/presentation/providers/llm_selector_provider.dart';
 import 'package:otto_frontend/presentation/providers/workspace_provider.dart';
 
@@ -51,6 +55,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   int refreshCalls = 0;
 
   @override
+  String get activeRepositoryPath => state.repositoryPath;
+
+  @override
   bool applySplit(WorkspaceState before, String sourceId,
           List<AtomicCommitUnit> parts) =>
       false;
@@ -78,6 +85,8 @@ class _Workspace extends StateNotifier<WorkspaceState>
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async =>
       null;
 
@@ -108,6 +117,64 @@ class _FakeSliceCheckRunner extends SliceCheckRunner {
 }
 
 void main() {
+  test('workspace snapshot changes when a file changes binary classification',
+      () {
+    WorkspaceState snapshot({required bool isBinary}) => WorkspaceState(
+          repositoryPath: r'C:\\repo',
+          uncommittedDiffs: [
+            FileDiff(
+              filePath: 'assets/payload',
+              isNew: true,
+              isBinary: isBinary,
+              hunks: const [],
+            ),
+          ],
+        );
+
+    expect(
+      workingSnapshotSignature(snapshot(isBinary: true)),
+      isNot(workingSnapshotSignature(snapshot(isBinary: false))),
+    );
+  });
+
+  test('workspace snapshot changes when a file mode changes', () {
+    WorkspaceState snapshot({required String mode}) => WorkspaceState(
+          repositoryPath: r'C:\repo',
+          uncommittedDiffs: [
+            FileDiff(
+              filePath: 'scripts/run.sh',
+              oldMode: '100644',
+              newMode: mode,
+              hunks: const [],
+            ),
+          ],
+        );
+
+    expect(
+      workingSnapshotSignature(snapshot(mode: '100755')),
+      isNot(workingSnapshotSignature(snapshot(mode: '100644'))),
+    );
+  });
+
+  test('workspace snapshot changes when binary content changes', () {
+    WorkspaceState snapshot({required String contentHash}) => WorkspaceState(
+          repositoryPath: r'C:\repo',
+          uncommittedDiffs: [
+            FileDiff(
+              filePath: 'assets/payload',
+              isBinary: true,
+              contentHash: contentHash,
+              hunks: const [],
+            ),
+          ],
+        );
+
+    expect(
+      workingSnapshotSignature(snapshot(contentHash: 'before')),
+      isNot(workingSnapshotSignature(snapshot(contentHash: 'after'))),
+    );
+  });
+
   test('Workspace keeps unrelated chat out of commit planning', () {
     for (final text in ['h\ni', 'Café 東京', 'Why did this commit fail?']) {
       expect(WorkspaceReviewRequest.isPlanningInstruction(text), isFalse);
@@ -170,12 +237,19 @@ void main() {
 
   Widget app({
     String instructions = 'Group parser tests',
+    String repositoryPath = '.',
     int reviewRevision = 0,
     bool reopened = false,
     String? sessionId,
     LocalPromptSelectedScopeSnapshot? scope,
     ValueChanged<AgentChatLifecycleEvent>? onLifecycleEvent,
     ValueChanged<String?>? onPlanStatus,
+    PlanChecks? Function(String repository, String snapshot)?
+        restoreBackgroundChecks,
+    void Function(String repository, String snapshot, PlanChecks checks)?
+        retainBackgroundChecks,
+    void Function(String repository, String snapshot, PlanChecks checks)?
+        discardBackgroundChecks,
     SliceCheckRunner? checkRunner,
     Future<void> Function()? onReviewSlicingRules,
     VoidCallback? onApproved,
@@ -195,7 +269,7 @@ void main() {
           home: Scaffold(
             body: WindowsPlanJourney(
               key: key,
-              repositoryPath: '.',
+              repositoryPath: repositoryPath,
               initialInstructions: instructions,
               reviewRevision: reviewRevision,
               baseBranch: 'main',
@@ -205,6 +279,9 @@ void main() {
               selectedScopeSnapshot: scope,
               onLifecycleEvent: onLifecycleEvent,
               onPlanStatus: onPlanStatus,
+              restoreBackgroundChecks: restoreBackgroundChecks,
+              retainBackgroundChecks: retainBackgroundChecks,
+              discardBackgroundChecks: discardBackgroundChecks,
               checkRunner: checkRunner ?? const SliceCheckRunner(),
               onBackToStack: () => backToStackCalls++,
               onSelectedScopeChanged: (snapshot) => savedScope = snapshot,
@@ -256,6 +333,34 @@ void main() {
     await tester.tap(find.text('Select this slice'));
     await tester.pumpAndSettle();
     expect(savedScope!.hunkFingerprints, hasLength(6));
+  });
+
+  testWidgets('incomplete AI grouping falls back to a complete local proposal',
+      (tester) async {
+    final secondHunk = hunk.copyWith(
+      id: 'hunk-parser-test-second',
+      newStart: 20,
+      header: 'second parser case',
+      lines: [
+        DiffLine(
+            type: DiffLineType.addition, content: 'test("second", () {});'),
+      ],
+    );
+    workspace.state = workspace.state.copyWith(
+      uncommittedDiffs: [
+        file.copyWith(hunks: [hunk, secondHunk])
+      ],
+    );
+    // The AI response covers only the first of two submitted hunks.
+    await tester.pumpWidget(app());
+    await tester.tap(find.text('Refine with AI'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('1 commit slice proposed'), findsOneWidget);
+    expect(find.textContaining('complete local grouping'), findsOneWidget);
+    // The local proposal count includes both one-line submitted hunks.
+    expect(find.text('+2'), findsOneWidget);
+    expect(approveCalls, 0);
   });
 
   testWidgets('search opens an offscreen slice and keeps its actions visible',
@@ -461,6 +566,37 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('live regroup publishes a background update for saved edits',
+      (tester) async {
+    final statuses = <String?>[];
+    final lifecycle = <AgentChatLifecycleEvent>[];
+    await tester.pumpWidget(app(
+      instructions: '/watch',
+      onPlanStatus: statuses.add,
+      onLifecycleEvent: lifecycle.add,
+    ));
+    await tester.pumpAndSettle();
+    expect(statuses.last, 'Grouping updated · 1 slice ready to review.');
+    expect(lifecycle, isEmpty);
+
+    workspace.state = workspace.state.copyWith(uncommittedDiffs: [
+      file.copyWith(hunks: [hunk.copyWith(header: 'saved from IDE')]),
+    ]);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+
+    expect(statuses.length, greaterThan(1));
+    expect(statuses.last, 'Grouping updated · 1 slice ready to review.');
+    final liveUpdate = lifecycle.last;
+    expect(liveUpdate.kind, AgentChatLifecycleKind.analysisCompleted);
+    expect(
+        liveUpdate.message.text,
+        contains(
+            'Live grouping refreshed from the latest working tree (1 changed file): test: update parser'));
+    expect(find.text('1 commit slice proposed'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('requires checks for an included test file before commit',
       (tester) async {
     await tester.pumpWidget(app());
@@ -499,14 +635,20 @@ void main() {
     expect(events.last.selectedScopeSnapshot?.hunkFingerprints, hasLength(1));
   });
 
-  testWidgets('offers the named default-grouping path', (tester) async {
+  testWidgets('labels the AI default-grouping path clearly', (tester) async {
     final events = <AgentChatLifecycleEvent>[];
     await tester.pumpWidget(app(onLifecycleEvent: events.add));
-    expect(find.text('Use default grouping'), findsOneWidget);
-    await tester.tap(find.text('Use default grouping'));
+    expect(find.text('Use AI grouping defaults'), findsOneWidget);
+    await tester.ensureVisible(find.text('Use AI grouping defaults'));
+    await tester.tap(find.text('Use AI grouping defaults'));
     await tester.pumpAndSettle();
+    expect(find.text('1 commit slice proposed'), findsOneWidget);
+    await tester.ensureVisible(find.text('Review and draft PRs'));
     expect(events.first.kind, AgentChatLifecycleKind.analysisStarted);
-    expect(events.first.message.text, contains('default grouping'));
+    expect(
+        events.first.message.text,
+        contains(
+            'selected AI provider and Otto’s default grouping instructions'));
   });
 
   test('review only flags new lines and counts context but not deletions', () {
@@ -947,7 +1089,7 @@ void main() {
     expect(approveCalls, 0);
   });
 
-  testWidgets('review discloses excluded binary files and oversized proposals',
+  testWidgets('review includes metadata-only paths and oversized proposals',
       (tester) async {
     workspace.state = workspace.state.copyWith(
       guardrailPolicy: const GuardrailPolicy(maxLocPerCommit: 0),
@@ -974,21 +1116,26 @@ void main() {
         .widgetList<SelectableText>(find.byType(SelectableText))
         .firstWhere((text) => text.data?.startsWith('# ') == true)
         .data!;
-    expect(draft, contains('Excluded files without text hunks · asset.png'));
+    expect(draft, contains('`asset.png`'));
+    expect(draft, isNot(contains('Excluded files without text hunks')));
     expect(draft, contains('Commit exceeds LOC threshold'));
     await tester
         .ensureVisible(find.textContaining('1 blocked by slicing rules'));
     await tester.tap(find.textContaining('1 blocked by slicing rules'));
     await tester.pumpAndSettle();
-    expect(find.text('asset.png'), findsOneWidget);
-    expect(find.text('No text hunks to review'), findsOneWidget);
+    expect(find.text('asset.png'), findsNothing);
+    expect(find.text('No text hunks to review'), findsNothing);
     expect(
         find.textContaining('1 individual diff hunk exceeds'), findsOneWidget);
+    expect(
+        find.textContaining(
+            'The smallest limit that clears the line-count blockers in this plan is 1 LOC'),
+        findsOneWidget);
     await tester.tap(find.text('Open slicing rules'));
     await tester.pumpAndSettle();
     expect(reviewRulesCalls, 1);
     expect(find.text('Open slicing rules'), findsNothing);
-    expect(find.text('1 commit slice proposed'), findsOneWidget);
+    expect(find.text('2 commit slices proposed'), findsOneWidget);
     expect(approveCalls, 0);
   });
 
@@ -1038,6 +1185,65 @@ void main() {
     expect(find.text('Working tree · Parser passed'), findsNothing);
     expect(statuses.last, 'Working tree changed. Review the plan again.');
     expect(approveCalls, 0);
+  });
+
+  testWidgets('background checks survive switching chat sessions',
+      (tester) async {
+    final pending = Completer<SliceCheckResult>();
+    final retained = <String, PlanChecks>{};
+    var calls = 0;
+    final runner = _FakeSliceCheckRunner(
+      ({required repositoryPath, required changedFiles, cancellation}) {
+        calls++;
+        return pending.future;
+      },
+    );
+    PlanChecks? restore(String repository, String snapshot) =>
+        retained[snapshot];
+    void keep(String repository, String snapshot, PlanChecks checks) {
+      retained[snapshot] = checks;
+    }
+
+    void discard(String repository, String snapshot, PlanChecks checks) {
+      if (identical(retained[snapshot], checks)) retained.remove(snapshot);
+    }
+
+    Widget session(String id) => app(
+          instructions: '/review',
+          sessionId: id,
+          key: ValueKey(id),
+          checkRunner: runner,
+          restoreBackgroundChecks: restore,
+          retainBackgroundChecks: keep,
+          discardBackgroundChecks: discard,
+        );
+    await tester.pumpWidget(session('first-session'));
+    await tester.pumpAndSettle();
+    final run = find.text('Run selected checks (1)');
+    await tester.ensureVisible(run);
+    await tester.tap(run);
+    await tester.pump();
+    expect(calls, 1);
+    await tester.tap(find.text('Continue in background'));
+    await tester.pump();
+
+    await tester.pumpWidget(session('second-session'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(find.text('Continue in background'), findsOneWidget);
+    expect(find.text('Run selected checks (1)'), findsNothing);
+    expect(calls, 1);
+
+    pending.complete(const SliceCheckResult(
+      status: SliceCheckStatus.passed,
+      summary: 'Parser passed',
+      command: 'flutter test test/parser_test.dart',
+      output: 'ok',
+      checkedFiles: ['test/parser_test.dart'],
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text('Parser passed'), findsOneWidget);
+    expect(calls, 1);
   });
 
   testWidgets('separate plan commands retain their own results',
@@ -1145,6 +1351,31 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+  test('related Go package tests are discovered and matched', () {
+    final repository = Directory.systemTemp.createTempSync('otto-related-go-');
+    addTearDown(() => repository.deleteSync(recursive: true));
+    final goPackage = Directory('${repository.path}/cmd/daemon')
+      ..createSync(recursive: true);
+    File('${repository.path}/go.mod')
+        .writeAsStringSync('module example.com/otto\n');
+    File('${goPackage.path}/plan_review_related_test.go').writeAsStringSync(
+        'package api\n\nfunc TestRelated(t *testing.T) {}\n');
+    File('${goPackage.path}/scoped_commit_api.go')
+        .writeAsStringSync('package api\n\nfunc Changed() {}\n');
+    File('${goPackage.path}/scoped_commit_api_test.go').writeAsStringSync(
+        'package api\n\nfunc TestChanged(t *testing.T) {}\n');
+    expect(
+      relatedTests(repository.path, ['cmd/daemon/scoped_commit_api.go']),
+      contains('cmd/daemon/plan_review_related_test.go'),
+    );
+    expect(
+      matchingTargets(
+        ['cmd/daemon/scoped_commit_api_test.go'],
+        ['cmd/daemon/plan_review_related_test.go'],
+      ),
+      contains('cmd/daemon/plan_review_related_test.go'),
+    );
+  });
   testWidgets('partial plan checks never authorize an uncovered test file',
       (tester) async {
     final runner = _FakeSliceCheckRunner(
@@ -1387,7 +1618,7 @@ void main() {
   testWidgets(
       'LOC limit opens instruction editor and cancel restores violation',
       (tester) async {
-    workspace.updateGuardrailPolicy(const GuardrailPolicy(
+    await workspace.updateGuardrailPolicy(const GuardrailPolicy(
       maxLocPerCommit: 0,
     ));
     await tester.pumpWidget(app());
@@ -1399,8 +1630,9 @@ void main() {
     expect(find.text('1 / 0 changed lines'), findsOneWidget);
     expect(find.textContaining('1 line over the limit'), findsOneWidget);
     expect(find.text('Edit slicing instructions'), findsOneWidget);
-    if (captureDesigns)
+    if (captureDesigns) {
       await tester.ensureVisible(find.text('Edit slicing instructions'));
+    }
     await captureDesign(tester, '15');
     expect(approveCalls, 0);
     await tester.ensureVisible(find.text('Edit slicing instructions'));
@@ -1419,7 +1651,7 @@ void main() {
 
   testWidgets('file limit links to changed files and slicing rules',
       (tester) async {
-    workspace
+    await workspace
         .updateGuardrailPolicy(const GuardrailPolicy(maxFilesPerCommit: 0));
     await tester.pumpWidget(app());
     await proposeAndSelect(tester);
@@ -1518,6 +1750,31 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('live grouping stops when the active branch changes',
+      (tester) async {
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Live local grouping'));
+    await tester.pumpAndSettle();
+    final refreshCallsBeforeSwitch = workspace.refreshCalls;
+
+    workspace.state = workspace.state.copyWith(
+      currentBranch: 'feature/parallel-work',
+      verifiedBranch: 'feature/parallel-work',
+    );
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Branch changed · live grouping stopped'),
+        findsOneWidget);
+    expect(approveCalls, 0);
+
+    await tester.pump(const Duration(seconds: 10));
+    expect(workspace.refreshCalls, refreshCallsBeforeSwitch);
+    expect(approveCalls, 0);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('live grouping pairs tests locally and waits for idle edits',
       (tester) async {
     await tester.pumpWidget(app());
@@ -1562,6 +1819,43 @@ void main() {
     final stoppedRefreshCalls = workspace.refreshCalls;
     await tester.pump(const Duration(seconds: 10));
     expect(workspace.refreshCalls, stoppedRefreshCalls);
+    expect(approveCalls, 0);
+  });
+
+  testWidgets('live grouping shows connected agents working in this workspace',
+      (tester) async {
+    workspace.state = workspace.state.copyWith(activeAgents: const [
+      IdeAgentProfile(
+        id: 'claude_code',
+        name: 'Claude Code',
+        description: 'Local CLI agent',
+        colorHex: '#D97757',
+        iconKey: 'claude',
+        isActive: true,
+        status: 'working',
+        activeFiles: ['lib/parser.dart', 'test/parser_test.dart'],
+      ),
+      IdeAgentProfile(
+        id: 'vscode',
+        name: 'VS Code',
+        description: 'Local IDE agent',
+        colorHex: '#007ACC',
+        iconKey: 'vscode',
+        isActive: true,
+        status: 'watching_realtime',
+      ),
+    ]);
+
+    await tester.pumpWidget(app());
+    expect(find.textContaining('connected coding agent'), findsNothing);
+    await tester.tap(find.text('Live local grouping'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('1 connected coding agent is working'),
+        findsOneWidget);
+    expect(
+        find.textContaining('Claude Code · lib/parser.dart'), findsOneWidget);
+    expect(find.textContaining('VS Code'), findsNothing);
     expect(approveCalls, 0);
   });
 

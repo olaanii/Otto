@@ -94,6 +94,50 @@ void main() {
     expect(sent, ['Group my changes']);
   });
 
+  testWidgets('agent review cannot be sent without an attached diff',
+      (tester) async {
+    final providerRequests = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WindowsAgentChatWorkspace(
+          inline: true,
+          prompt: '',
+          repository: 'Otto',
+          branch: 'main',
+          changedFileCount: 4,
+          conversationContent: const SizedBox.shrink(),
+          onSendPrompt: (_) => fail('Agent review must not route locally.'),
+          chatProviders: const {'gemini': 'Gemini'},
+          initialDraft: const TextEditingValue(
+              text: 'Review the diff for correctness issues.'),
+          initialReviewQuestion: true,
+          transcript: const [
+            LocalPromptMessage(
+              role: 'assistant',
+              text: 'Prepare an agent review.',
+              action: 'chat:gemini',
+            ),
+          ],
+          onAskProvider: (prompt, provider, run) async {
+            providerRequests.add('$provider/$prompt');
+            return true;
+          },
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('otto-chat-send')));
+    await tester.pumpAndSettle();
+
+    expect(providerRequests, isEmpty);
+    expect(
+        find.text(
+            'Attach working changes before sending this review question.'),
+        findsOneWidget);
+    expect(
+        find.text('Review the diff for correctness issues.'), findsOneWidget);
+  });
+
   testWidgets(
       'local review works with a selected provider and preserves the next chat destination',
       (tester) async {

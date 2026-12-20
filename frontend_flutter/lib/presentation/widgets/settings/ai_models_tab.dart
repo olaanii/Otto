@@ -77,14 +77,15 @@ class AiModelsTab extends StatelessWidget {
               title: 'Google Antigravity CLI',
               notInstalledHint: 'agy CLI not found on PATH',
               description:
-                  'Uses your local agy installation for planning. Sign in through Google Antigravity.',
+                  'Uses your signed-in local agy CLI for chat and planning. Your Google account limits apply.',
               palette: palette,
               actions: [
                 SettingsDefaultButton(
                   label: 'Check version',
                   onPressed: isSaving
                       ? null
-                      : () => onTestConnection(mode: 'cli', providerId: 'antigravity'),
+                      : () => onTestConnection(
+                          mode: 'cli', providerId: 'antigravity'),
                   palette: palette,
                 ),
               ],
@@ -96,14 +97,15 @@ class AiModelsTab extends StatelessWidget {
               title: 'Claude Code CLI',
               notInstalledHint: 'install the claude CLI to enable',
               description:
-                  'For planning with Claude Code. For chat, configure your Anthropic API key.',
+                  'Uses your signed-in Claude Code CLI for chat and planning. Your Claude account limits apply.',
               palette: palette,
               actions: [
                 SettingsDefaultButton(
                   label: 'Check version',
                   onPressed: isSaving
                       ? null
-                      : () => onTestConnection(mode: 'cli', providerId: 'claude'),
+                      : () =>
+                          onTestConnection(mode: 'cli', providerId: 'claude'),
                   palette: palette,
                 ),
               ],
@@ -114,14 +116,16 @@ class AiModelsTab extends StatelessWidget {
               icon: Icons.memory_rounded,
               title: 'OpenAI Codex CLI',
               notInstalledHint: 'optional wrapper (npm i -g @openai/codex)',
-              description: 'Sign in to Codex with ChatGPT, then select ChatGPT via Codex in Agent chat.',
+              description:
+                  'Sign in to Codex with ChatGPT, then select ChatGPT via Codex in Agent chat.',
               palette: palette,
               actions: [
                 SettingsDefaultButton(
                   label: 'Check version',
                   onPressed: isSaving
                       ? null
-                      : () => onTestConnection(mode: 'cli', providerId: 'codex'),
+                      : () =>
+                          onTestConnection(mode: 'cli', providerId: 'codex'),
                   palette: palette,
                 ),
               ],
@@ -138,8 +142,8 @@ class AiModelsTab extends StatelessWidget {
                 providerId: 'gemini',
                 apiKey: geminiKeyController.text.trim(),
               ),
-              onSave: () =>
-                  onConfigureProvider('gemini', geminiKeyController.text.trim()),
+              onSave: () => onConfigureProvider(
+                  'gemini', geminiKeyController.text.trim()),
             ),
             const SizedBox(height: 12),
             _ByokCard(
@@ -153,8 +157,8 @@ class AiModelsTab extends StatelessWidget {
                 providerId: 'openai',
                 apiKey: openaiKeyController.text.trim(),
               ),
-              onSave: () =>
-                  onConfigureProvider('openai', openaiKeyController.text.trim()),
+              onSave: () => onConfigureProvider(
+                  'openai', openaiKeyController.text.trim()),
             ),
             const SizedBox(height: 12),
             _ByokCard(
@@ -213,43 +217,57 @@ class AiModelsTab extends StatelessWidget {
                     palette: palette,
                   ),
                   const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: SettingsTextField(
-                          controller: ollamaModelController,
-                          hintText: 'llama3:latest',
-                          height: 36,
-                          palette: palette,
-                        ),
-                      ),
+                  LayoutBuilder(builder: (context, constraints) {
+                    final model = SettingsTextField(
+                      controller: ollamaModelController,
+                      hintText: 'llama3:latest',
+                      height: 36,
+                      palette: palette,
+                    );
+                    final test = SettingsDefaultButton(
+                      label: 'Test',
+                      onPressed: isSaving
+                          ? null
+                          : () => onTestConnection(
+                                mode: 'byok',
+                                providerId: 'ollama',
+                                baseUrl: ollamaUrlController.text.trim(),
+                              ),
+                      palette: palette,
+                    );
+                    final save = SettingsPrimaryButton(
+                      label: 'Save Ollama',
+                      onPressed: isSaving
+                          ? null
+                          : () => onConfigureProvider(
+                                'ollama',
+                                'local',
+                                baseUrl: ollamaUrlController.text.trim(),
+                                model: ollamaModelController.text.trim(),
+                              ),
+                      palette: palette,
+                    );
+                    if (constraints.maxWidth < 520) {
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          model,
+                          const SizedBox(height: 8),
+                          Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              children: [test, save]),
+                        ],
+                      );
+                    }
+                    return Row(children: [
+                      Expanded(child: model),
                       const SizedBox(width: 8),
-                      SettingsDefaultButton(
-                        label: 'Test',
-                        onPressed: isSaving
-                            ? null
-                            : () => onTestConnection(
-                                  mode: 'byok',
-                                  providerId: 'ollama',
-                                  baseUrl: ollamaUrlController.text.trim(),
-                                ),
-                        palette: palette,
-                      ),
+                      test,
                       const SizedBox(width: 8),
-                      SettingsPrimaryButton(
-                        label: 'Save Ollama',
-                        onPressed: isSaving
-                            ? null
-                            : () => onConfigureProvider(
-                                  'ollama',
-                                  'local',
-                                  baseUrl: ollamaUrlController.text.trim(),
-                                  model: ollamaModelController.text.trim(),
-                                ),
-                        palette: palette,
-                      ),
-                    ],
-                  ),
+                      save,
+                    ]);
+                  }),
                 ],
               ),
             ),
@@ -274,6 +292,7 @@ class AiModelsTab extends StatelessWidget {
       ),
     );
   }
+
   Widget _buildCliCard({
     required String cliId,
     required IconData icon,
@@ -337,21 +356,30 @@ class _EngineSwitch extends StatelessWidget {
         borderRadius: BorderRadius.circular(8),
         border: Border.all(color: palette.border),
       ),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: Row(
+      child: LayoutBuilder(builder: (context, constraints) {
+        if (constraints.maxWidth < 900) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _segment(0, 'Local CLI subscriptions', compact: true),
+              const SizedBox(height: 2),
+              _segment(1, 'Bring your own key (BYOK)', compact: true),
+            ],
+          );
+        }
+        return Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            _segment(0, 'Local CLI subscriptions (\$0 cost)'),
+            _segment(0, 'Local CLI subscriptions'),
             const SizedBox(width: 2),
             _segment(1, 'Bring your own key (BYOK)'),
           ],
-        ),
-      ),
+        );
+      }),
     );
   }
 
-  Widget _segment(int index, String label) {
+  Widget _segment(int index, String label, {bool compact = false}) {
     final active = selectedMode == index;
     return InkWell(
       onTap: () => onChanged(index),
@@ -369,14 +397,26 @@ class _EngineSwitch extends StatelessWidget {
               Icon(Icons.check_rounded, size: 14, color: palette.accent),
               const SizedBox(width: 8),
             ],
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 13,
-                fontWeight: active ? FontWeight.w500 : FontWeight.w400,
-                color: active ? palette.textPrimary : palette.textSecondary,
+            if (compact)
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                    color: active ? palette.textPrimary : palette.textSecondary,
+                  ),
+                ),
+              )
+            else
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: active ? FontWeight.w500 : FontWeight.w400,
+                  color: active ? palette.textPrimary : palette.textSecondary,
+                ),
               ),
-            ),
           ],
         ),
       ),
@@ -408,72 +448,86 @@ class _CliCard extends StatelessWidget {
     return SettingsCard(
       padding: const EdgeInsets.all(14),
       palette: palette,
-      child: Row(
-        children: [
+      child: LayoutBuilder(builder: (context, constraints) {
+        final iconBox = Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: palette.buttonDefaultBg,
+            borderRadius: BorderRadius.circular(8),
+          ),
+          child: Icon(icon, size: 18, color: palette.textSecondary),
+        );
+        final status = Row(children: [
           Container(
-            width: 36,
-            height: 36,
+            width: 6,
+            height: 6,
             decoration: BoxDecoration(
-              color: palette.buttonDefaultBg,
-              borderRadius: BorderRadius.circular(8),
+              color: isInstalled ? palette.statusReady : palette.textTertiary,
+              shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 18, color: palette.textSecondary),
           ),
-          const SizedBox(width: 14),
+          const SizedBox(width: 6),
           Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w500,
-                    color: palette.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 3),
-                Row(
-                  children: [
-                    Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: isInstalled
-                            ? palette.statusReady
-                            : palette.textTertiary,
-                        shape: BoxShape.circle,
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    Flexible(
-                      child: Text(
-                        statusText,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: palette.textSecondary,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  description,
-                  style: TextStyle(
-                    fontSize: 12,
-                    height: 1.4,
-                    color: palette.textTertiary,
-                  ),
-                ),
-              ],
-            ),
+            child: Text(statusText,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12, color: palette.textSecondary)),
           ),
+        ]);
+        final descriptionText = Text(
+          description,
+          style:
+              TextStyle(fontSize: 12, height: 1.4, color: palette.textTertiary),
+        );
+        final details = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                fontSize: 14,
+                fontWeight: FontWeight.w500,
+                color: palette.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 3),
+            status,
+            const SizedBox(height: 3),
+            descriptionText,
+          ],
+        );
+        final actionWrap = Wrap(spacing: 8, runSpacing: 8, children: actions);
+        if (constraints.maxWidth < 520) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(children: [
+                iconBox,
+                const SizedBox(width: 10),
+                Expanded(
+                    child: Text(title,
+                        style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w500,
+                            color: palette.textPrimary))),
+              ]),
+              const SizedBox(height: 8),
+              status,
+              const SizedBox(height: 3),
+              descriptionText,
+              const SizedBox(height: 10),
+              Align(alignment: Alignment.centerRight, child: actionWrap),
+            ],
+          );
+        }
+        return Row(children: [
+          iconBox,
           const SizedBox(width: 14),
-          Wrap(spacing: 8, runSpacing: 8, children: actions),
-        ],
-      ),
+          Expanded(child: details),
+          const SizedBox(width: 14),
+          actionWrap,
+        ]);
+      }),
     );
   }
 }
@@ -502,45 +556,52 @@ class _ByokCard extends StatelessWidget {
     return SettingsCard(
       padding: const EdgeInsets.all(14),
       palette: palette,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            title,
-            style: TextStyle(
-              fontWeight: FontWeight.w500,
-              fontSize: 13,
-              color: palette.textPrimary,
+      child: LayoutBuilder(builder: (context, constraints) {
+        final compact = constraints.maxWidth < 520;
+        final field = SettingsTextField(
+          controller: controller,
+          hintText: hint,
+          obscureText: true,
+          height: 36,
+          palette: palette,
+        );
+        final test = SettingsDefaultButton(
+          label: 'Test',
+          onPressed: isSaving ? null : onTest,
+          palette: palette,
+        );
+        final save = SettingsPrimaryButton(
+          label: 'Save',
+          onPressed: isSaving ? null : onSave,
+          palette: palette,
+        );
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title,
+              style: TextStyle(
+                fontWeight: FontWeight.w500,
+                fontSize: 13,
+                color: palette.textPrimary,
+              ),
             ),
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                child: SettingsTextField(
-                  controller: controller,
-                  hintText: hint,
-                  obscureText: true,
-                  height: 36,
-                  palette: palette,
-                ),
-              ),
-              const SizedBox(width: 8),
-              SettingsDefaultButton(
-                label: 'Test',
-                onPressed: isSaving ? null : onTest,
-                palette: palette,
-              ),
-              const SizedBox(width: 8),
-              SettingsPrimaryButton(
-                label: 'Save',
-                onPressed: isSaving ? null : onSave,
-                palette: palette,
-              ),
-            ],
-          ),
-        ],
-      ),
+            const SizedBox(height: 10),
+            if (compact) ...[
+              field,
+              const SizedBox(height: 8),
+              Wrap(spacing: 8, runSpacing: 8, children: [test, save]),
+            ] else
+              Row(children: [
+                Expanded(child: field),
+                const SizedBox(width: 8),
+                test,
+                const SizedBox(width: 8),
+                save,
+              ]),
+          ],
+        );
+      }),
     );
   }
 }

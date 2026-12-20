@@ -98,6 +98,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     _maxFiles = policy.maxFilesPerCommit;
     _enforceConventional = policy.enforceConventionalCommits;
 
+    unawaited(_restoreLlmArchitectureMode());
     _fetchGithubStatus();
     _fetchLlmProviders();
     _refreshDaemonStatus();
@@ -155,6 +156,46 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
     } catch (_) {}
     if (mounted) {
       setState(() => _isLoadingLlmProviders = false);
+    }
+  }
+
+  Future<void> _restoreLlmArchitectureMode() async {
+    try {
+      final saved = await ref
+          .read(secureStorageProvider)
+          .read(DeviceSetting.aiConnectionMode.key);
+      if (!mounted) return;
+      final mode = switch (saved) {
+        'byok' => 1,
+        'cli' => 0,
+        _ => null,
+      };
+      if (mode != null) setState(() => _llmArchitectureMode = mode);
+    } catch (_) {
+      // Keep the local CLI default if this device cannot read preferences.
+    }
+  }
+
+  Future<void> _setLlmArchitectureMode(int mode) async {
+    if (mode == _llmArchitectureMode) return;
+    final previous = _llmArchitectureMode;
+    setState(() {
+      _llmArchitectureMode = mode;
+      _llmStatusMessage = null;
+    });
+    try {
+      await ref.read(secureStorageProvider).write(
+            DeviceSetting.aiConnectionMode.key,
+            mode == 1 ? 'byok' : 'cli',
+          );
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _llmArchitectureMode = previous;
+          _llmStatusMessage =
+              'AI connection preference could not be saved: $error';
+        });
+      }
     }
   }
 
@@ -795,7 +836,7 @@ class _SettingsDialogState extends ConsumerState<SettingsDialog> {
       default:
         return AiModelsTab(
           architectureMode: _llmArchitectureMode,
-          onModeChanged: (mode) => setState(() => _llmArchitectureMode = mode),
+          onModeChanged: _setLlmArchitectureMode,
           isSaving: _isSavingLlm,
           isLoadingProviders: _isLoadingLlmProviders,
           localClis: _localClis,

@@ -199,10 +199,12 @@ class LocalPromptSession {
   String get title {
     var source = prompt;
     if (prompt.trim().toLowerCase() == '/watch') {
-      final followUp = messages.where((message) =>
-          message.role == 'user' &&
-          message.text.trim().isNotEmpty &&
-          !message.text.trimLeft().startsWith('/')).firstOrNull;
+      final followUp = messages
+          .where((message) =>
+              message.role == 'user' &&
+              message.text.trim().isNotEmpty &&
+              !message.text.trimLeft().startsWith('/'))
+          .firstOrNull;
       if (followUp == null) {
         final time = createdAt.toLocal();
         String two(int value) => value.toString().padLeft(2, '0');
@@ -380,6 +382,51 @@ class LocalPromptSessionHistory {
           } else {
             updated.add(session);
           }
+        }
+        if (!found) {
+          throw StateError(
+              'The selected prompt session is no longer available.');
+        }
+        await _save(updated);
+        return updated;
+      });
+
+  /// Appends one planner event and its optional selected scope atomically.
+  /// Concurrent lifecycle events therefore keep their transcript order even
+  /// when one event also persists scope metadata.
+  Future<List<LocalPromptSession>> recordLifecycleEvent(
+    String sessionId,
+    AgentChatLifecycleEvent event,
+  ) =>
+      _update(() async {
+        final text = event.message.text.trim();
+        final current = await load();
+        var found = false;
+        final updated = <LocalPromptSession>[];
+        for (final session in current) {
+          if (session.id != sessionId) {
+            updated.add(session);
+            continue;
+          }
+          found = true;
+          updated.add(session.copyWith(
+            messages: text.isEmpty
+                ? session.messages
+                : [
+                    if (session.messages.isEmpty)
+                      LocalPromptMessage(text: session.prompt, role: 'user'),
+                    ...session.messages,
+                    LocalPromptMessage(
+                      text: text,
+                      role: event.message.role,
+                      createdAt: event.message.createdAt ?? DateTime.now(),
+                      action: event.message.action,
+                    ),
+                  ],
+            selectedScopeSnapshot: event.selectedScopeSnapshot,
+            clearSelectedScopeSnapshot: event.selectedScopeSnapshot == null &&
+                event.message.isPlanRequest,
+          ));
         }
         if (!found) {
           throw StateError(

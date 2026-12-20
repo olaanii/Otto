@@ -67,7 +67,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(selected, 'id3');
     expect(find.text('Passed'), findsOneWidget);
-    expect(find.text('Rule issue'), findsOneWidget);
+    expect(find.text('LOC 90 / 80'), findsOneWidget);
+    expect(
+      find.byTooltip('Commit exceeds LOC threshold (90 > 80 LOC)'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Incomplete  3'));
     await tester.pumpAndSettle();
     for (final label in ['Stopped', 'Timed out', 'Unavailable']) {

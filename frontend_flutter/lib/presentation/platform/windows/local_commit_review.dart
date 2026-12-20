@@ -10,6 +10,7 @@ Future<bool?> reviewLocalCommit(
   String? repository,
   required String? base,
   required List<DiffHunk> hunks,
+  List<String> changedFiles = const [],
   required SliceCheckResult? check,
   required bool live,
   required ValueNotifier<bool> invalidated,
@@ -19,6 +20,9 @@ Future<bool?> reviewLocalCommit(
     final count = files[hunk.filePath] ?? (0, 0);
     files[hunk.filePath] =
         (count.$1 + hunk.additionsCount, count.$2 + hunk.deletionsCount);
+  }
+  for (final path in changedFiles) {
+    files.putIfAbsent(path, () => (0, 0));
   }
   return showDialog<bool>(
     context: context,
@@ -146,8 +150,14 @@ Future<bool?> reviewLocalCommit(
 
 /// Render the exact proposal in memory. A new disk read could show edits that
 /// were never selected for this commit.
-Future<void> showSliceDiff(BuildContext context, List<DiffHunk> hunks) {
+Future<void> showSliceDiff(
+  BuildContext context,
+  List<DiffHunk> hunks, {
+  String title = 'Proposed changes',
+  List<String> changedFiles = const [],
+}) {
   final rows = <(String, String, String, Color)>[];
+  final hunksByFile = hunks.map((hunk) => hunk.filePath).toSet();
   for (final h in hunks) {
     rows.add(('', '', h.filePath, desk.accent));
     rows.add(('', '', h.header, desk.quiet));
@@ -173,6 +183,15 @@ Future<void> showSliceDiff(BuildContext context, List<DiffHunk> hunks) {
       ));
     }
   }
+  for (final path
+      in changedFiles.where((path) => !hunksByFile.contains(path))) {
+    rows.add((
+      '',
+      '',
+      '$path · Binary or metadata-only change; no text diff is available.',
+      desk.accent,
+    ));
+  }
   return showDialog<void>(
       context: context,
       builder: (dialog) => desk.DialogKeys(
@@ -190,7 +209,7 @@ Future<void> showSliceDiff(BuildContext context, List<DiffHunk> hunks) {
                   child: Column(children: [
                     Row(children: [
                       Expanded(
-                          child: Text('Proposed changes',
+                          child: Text(title,
                               style: desk.face(16, weight: FontWeight.w600))),
                       desk.SurfaceAction(
                           bare: true,

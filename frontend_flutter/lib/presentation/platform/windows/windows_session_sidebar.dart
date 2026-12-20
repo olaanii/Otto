@@ -49,6 +49,7 @@ class WindowsSessionSidebar extends StatefulWidget {
   final VoidCallback onOpenSettings;
   final ValueChanged<String>? onMoreAction;
   final VoidCallback? onAccountTap;
+  final Set<String> visibleShortcuts;
 
   const WindowsSessionSidebar({
     super.key,
@@ -64,6 +65,14 @@ class WindowsSessionSidebar extends StatefulWidget {
     required this.onOpenSettings,
     this.onMoreAction,
     this.onAccountTap,
+    this.visibleShortcuts = const {
+      'diffs',
+      'stacks',
+      'checks',
+      'publish',
+      'sync',
+      'agents'
+    },
   });
 
   @override
@@ -160,7 +169,8 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
                     'publish': 'Review & publish',
                     'sync': 'Sync & recovery',
                     'agents': 'Connected editors',
-                  }.entries)
+                  }.entries.where(
+                      (entry) => widget.visibleShortcuts.contains(entry.key)))
                     _workspaceShortcut(entry.key, entry.value),
                   if (widget.onMoreAction != null) _moreNavMenu(),
                   Padding(
@@ -360,51 +370,47 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
 
   Widget _workspaceShortcut(String route, String label) {
     final selected = !_searching && widget.activeNav == route;
-    return Semantics(
-      selected: selected,
-      button: true,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 7),
-        child: _SidebarAction(
-          onTap: () => widget.onMoreAction?.call(route),
-          selected: selected,
-          label: label,
-          child: Container(
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 12),
-            alignment: Alignment.centerLeft,
-            decoration: BoxDecoration(
-              color: selected ? const Color(0xff26343a) : Colors.transparent,
-              borderRadius: BorderRadius.circular(6),
-              border: selected
-                  ? const Border(
-                      left: BorderSide(color: OttoColors.accentCyan, width: 2))
-                  : null,
-            ),
-            child: Row(children: [
-              SvgPicture.asset(_workspaceIcon(route),
-                  width: 16,
-                  height: 16,
-                  colorFilter: ColorFilter.mode(
-                      selected ? OttoColors.accentCyan : OttoColors.textMuted,
-                      BlendMode.srcIn)),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: OttoTypography.inter(
-                    size: 12,
-                    weight: selected ? FontWeight.w600 : FontWeight.w400,
-                    color: selected
-                        ? OttoColors.textPrimary
-                        : OttoColors.textSecondary,
-                  ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 7),
+      child: _SidebarAction(
+        onTap: () => widget.onMoreAction?.call(route),
+        selected: selected,
+        label: label,
+        child: Container(
+          height: 32,
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          alignment: Alignment.centerLeft,
+          decoration: BoxDecoration(
+            color: selected ? const Color(0xff26343a) : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            border: selected
+                ? const Border(
+                    left: BorderSide(color: OttoColors.accentCyan, width: 2))
+                : null,
+          ),
+          child: Row(children: [
+            SvgPicture.asset(_workspaceIcon(route),
+                width: 16,
+                height: 16,
+                colorFilter: ColorFilter.mode(
+                    selected ? OttoColors.accentCyan : OttoColors.textMuted,
+                    BlendMode.srcIn)),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: OttoTypography.inter(
+                  size: 12,
+                  weight: selected ? FontWeight.w600 : FontWeight.w400,
+                  color: selected
+                      ? OttoColors.textPrimary
+                      : OttoColors.textSecondary,
                 ),
               ),
-            ]),
-          ),
+            ),
+          ]),
         ),
       ),
     );
@@ -429,7 +435,7 @@ class _WindowsSessionSidebarState extends State<WindowsSessionSidebar> {
           onSelected: widget.onMoreAction,
           child: Semantics(
             button: true,
-            label: 'More workspace views',
+            label: 'More actions',
             child: Container(
               height: 32,
               padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -483,7 +489,9 @@ class _SidebarMoreMenuState extends State<_SidebarMoreMenu> {
     if (box == null) return;
     final rect = box.localToGlobal(Offset.zero) & box.size;
     const panelWidth = 212.0;
-    const panelHeight = 170.0;
+    // Four compact actions and one divider. Keep the flyout aligned with the
+    // More row without reserving space for entries that are not present.
+    const panelHeight = 210.0;
     setState(() => _open = true);
     final route = await showGeneralDialog<String>(
       context: context,
@@ -516,7 +524,7 @@ class _SidebarMoreMenuState extends State<_SidebarMoreMenu> {
             width: panelWidth,
             child: _SidebarMenuPanel(
               entries: const [
-                ('sessions', 'Agent sessions', 'assets/icons/icon_term.svg'),
+                ('sessions', 'Agent chat', 'assets/icons/icon_term.svg'),
                 ('rebase', 'Rebase Playground', 'assets/icons/icon_layers.svg'),
                 ('', '', ''),
                 (
@@ -525,6 +533,12 @@ class _SidebarMoreMenuState extends State<_SidebarMoreMenu> {
                   'assets/icons/launcher_branch_figma.svg'
                 ),
                 ('open', 'Open Repository…', 'assets/icons/icon_folder.svg'),
+                ('', '', ''),
+                (
+                  'customize-sidebar',
+                  'Customize sidebar',
+                  'assets/icons/icon_gear.svg'
+                ),
               ],
             ),
           ),
@@ -539,7 +553,7 @@ class _SidebarMoreMenuState extends State<_SidebarMoreMenu> {
   Widget build(BuildContext context) => Semantics(
         button: true,
         expanded: _open,
-        label: 'More workspace views',
+        label: 'More actions',
         child: FocusableActionDetector(
           onShowFocusHighlight: (value) => setState(() => _focused = value),
           shortcuts: const {

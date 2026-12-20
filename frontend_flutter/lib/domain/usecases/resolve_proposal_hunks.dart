@@ -18,6 +18,8 @@ Map<String, List<DiffHunk>> resolveProposalHunks(
     }
   }
   final assigned = <String>{};
+  final filesByPath = {for (final file in submittedDiffs) file.filePath: file};
+  final assignedPaths = <String>{};
   final result = <String, List<DiffHunk>>{};
   for (final proposal in proposals) {
     if (result.containsKey(proposal.id)) {
@@ -25,7 +27,27 @@ Map<String, List<DiffHunk>> resolveProposalHunks(
           'The proposal contains duplicate slice identities.');
     }
     final references = proposal.proposedHunks;
-    if (references == null || references.isEmpty) {
+    if (references == null) {
+      throw const FormatException('The proposal does not identify its hunks.');
+    }
+    final paths = proposal.changedFiles.isNotEmpty
+        ? proposal.changedFiles.toSet()
+        : references.map((reference) => reference.filePath).toSet();
+    if (paths.isEmpty || paths.length != proposal.changedFiles.length && proposal.changedFiles.isNotEmpty) {
+      throw const FormatException('The proposal does not identify its changed files.');
+    }
+    for (final path in paths) {
+      if (!filesByPath.containsKey(path)) {
+        throw const FormatException('The proposal contains unknown or duplicate changed files.');
+      }
+    }
+    final hunkPaths = references.map((reference) => reference.filePath).toSet();
+    for (final path in paths.where((path) => !hunkPaths.contains(path))) {
+      if (filesByPath[path]!.hunks.isNotEmpty) {
+        throw const FormatException('The proposal omits hunks for a changed file.');
+      }
+    }
+    if (references.isEmpty && paths.any((path) => filesByPath[path]!.hunks.isNotEmpty)) {
       throw const FormatException('The proposal does not identify its hunks.');
     }
     final resolved = <DiffHunk>[];
@@ -33,15 +55,26 @@ Map<String, List<DiffHunk>> resolveProposalHunks(
       final hunk = byId[reference.id];
       if (hunk == null ||
           reference.filePath != hunk.filePath ||
+          !paths.contains(reference.filePath) ||
           !assigned.add(reference.id)) {
         throw const FormatException(
             'The proposal contains unknown, duplicate, or mismatched hunks.');
       }
       resolved.add(hunk);
     }
+    for (final path in paths) {
+      if (filesByPath[path]!.hunks.isEmpty && !assignedPaths.add(path)) {
+        throw const FormatException('The proposal assigns a changed file more than once.');
+      }
+    }
     result[proposal.id] = List.unmodifiable(resolved);
   }
-  if (assigned.length != byId.length) {
+  final metadataPaths = filesByPath.values
+      .where((file) => file.hunks.isEmpty)
+      .map((file) => file.filePath)
+      .toSet();
+  if (assigned.length != byId.length ||
+      !assignedPaths.containsAll(metadataPaths)) {
     throw const FormatException(
         'The proposal does not include every submitted hunk.');
   }

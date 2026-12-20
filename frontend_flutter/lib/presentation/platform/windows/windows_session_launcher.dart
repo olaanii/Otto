@@ -199,31 +199,11 @@ class _WindowsSessionLauncherState extends State<WindowsSessionLauncher> {
                               .copyWith(color: OttoColors.textSecondary)),
                       const SizedBox(height: 16),
                       if (all.isNotEmpty) ...[
-                        TextField(
+                        desk.SurfaceSearchField(
                           key: const ValueKey('repository-search'),
                           controller: _search,
+                          hint: 'Search repositories',
                           onChanged: (_) => setState(() => _showAll = false),
-                          style: OttoTypography.body,
-                          decoration: InputDecoration(
-                            hintText: 'Search repositories',
-                            prefixIcon: const Icon(Icons.search, size: 18),
-                            isDense: true,
-                            contentPadding:
-                                const EdgeInsets.symmetric(vertical: 13),
-                            filled: true,
-                            fillColor: OttoColors.surface,
-                            border: OutlineInputBorder(
-                              borderSide: BorderSide.none,
-                              borderRadius: BorderRadius.circular(8),
-                            ),
-                            suffixIcon: _search.text.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: 'Clear search',
-                                    onPressed: () => setState(_search.clear),
-                                    icon: const Icon(Icons.close, size: 16),
-                                  ),
-                          ),
                         ),
                         const SizedBox(height: 12),
                       ],

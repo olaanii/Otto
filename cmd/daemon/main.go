@@ -200,26 +200,28 @@ type localSession struct {
 }
 
 type DaemonServer struct {
-	mu                  sync.RWMutex
-	state               AppState
-	stateFile           string
-	vault               *SecretVault
-	rawLlmKeys          map[string]string
-	antigravity         AntigravitySession
-	clientsMu           sync.Mutex
-	sseClients          map[chan string]struct{}
-	nonce               string
-	uiSessionToken      string
-	sessions            map[string]localSession
-	activeSession       string
-	oauthPending        map[string]oauthChallenge
-	rateLimiter         *RateLimiter
-	httpClient          *http.Client
-	clerkMiddleware     *auth.ClerkMiddleware
-	listenPort          int
-	linkedAgents        []AgentAccountBinding
-	updater             *UpdateManager
-	rebaseApprovalStore rebaseApprovals
+	mu                     sync.RWMutex
+	state                  AppState
+	stateFile              string
+	vault                  *SecretVault
+	rawLlmKeys             map[string]string
+	antigravity            AntigravitySession
+	clientsMu              sync.Mutex
+	sseClients             map[chan string]struct{}
+	nonce                  string
+	uiSessionToken         string
+	sessions               map[string]localSession
+	activeSession          string
+	oauthPending           map[string]oauthChallenge
+	rateLimiter            *RateLimiter
+	httpClient             *http.Client
+	clerkMiddleware        *auth.ClerkMiddleware
+	listenPort             int
+	linkedAgents           []AgentAccountBinding
+	cliHarnessRunner       func(context.Context, string, string, string, string) (string, error)
+	cliHarnessStreamRunner func(context.Context, string, string, string, func(string) error) (string, error)
+	updater                *UpdateManager
+	rebaseApprovalStore    rebaseApprovals
 }
 
 func hiddenCmd(name string, args ...string) *exec.Cmd {
@@ -1360,13 +1362,10 @@ func (s *DaemonServer) applyConnectedUserLocked(email, name, provider, avatar st
 		AvatarURL:    avatar,
 	}
 	s.antigravity.ConnectedAt = time.Now().UTC().Format(time.RFC3339)
-	s.linkedAgents = DiscoverAgentAccounts(email)
+	s.linkedAgents = discoverConnectedAgentBindings(email, provider)
 
 	matchedByID := make(map[string]AgentAccountBinding, len(s.linkedAgents))
 	for _, b := range s.linkedAgents {
-		if b.EmailMatched || (b.AgentID == "antigravity" && strings.EqualFold(provider, "google")) {
-			b.Connected = b.Installed || b.AgentID == "antigravity"
-		}
 		matchedByID[b.AgentID] = b
 		if b.AgentID == "claude" && b.EmailMatched && b.Connected {
 			s.antigravity.ActiveAgent = "claude"
@@ -2118,9 +2117,52 @@ func (s *DaemonServer) analyzeWorkspace(ctx context.Context, targetDir string, s
 		hunks = fallbackHunks
 		report, _ = buildDiffReportFromHunks(hunks)
 	}
+	annotateDiffContentHashes(targetDir, report)
 
 	slices, metrics = runAntigravityAstSlicer(hunks, policy)
 	return diffText, report, hunks, slices, metrics, nil
+}
+
+// annotateDiffContentHashes binds binary and hunkless changes to their current
+// working-tree bytes so live snapshots notice edits that Git cannot render as text.
+func annotateDiffContentHashes(repo string, report *git.DiffReport) {
+	if report == nil {
+		return
+	}
+	root, err := filepath.Abs(repo)
+	if err != nil {
+		return
+	}
+	for _, file := range report.Files {
+		if file == nil || (!file.IsBinary && len(file.Hunks) != 0) || file.Status == git.FileStatusDeleted {
+			continue
+		}
+		name := file.NewPath
+		if name == "" {
+			name = file.OldPath
+		}
+		if name == "" || filepath.IsAbs(name) {
+			continue
+		}
+		full := filepath.Join(root, filepath.FromSlash(name))
+		rel, err := filepath.Rel(root, full)
+		if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			continue
+		}
+		f, err := os.Open(full)
+		if err != nil {
+			continue
+		}
+		h := sha256.New()
+		_, copyErr := io.Copy(h, f)
+		closeErr := f.Close()
+		if copyErr == nil && closeErr == nil {
+			file.ContentHash = fmt.Sprintf("%x", h.Sum(nil))
+		}
+		if output, hashErr := hiddenCmd("git", "-C", root, "hash-object", "--path="+filepath.ToSlash(name), full).Output(); hashErr == nil {
+			file.GitObjectHash = strings.TrimSpace(string(output))
+		}
+	}
 }
 
 // Only reuse an explicitly edited stack for the same complete working tree.
@@ -2586,7 +2628,9 @@ func (s *DaemonServer) SetupRouter() *http.ServeMux {
 			hasSess = true
 		}
 		if len(s.linkedAgents) == 0 && ag.Connected && ag.User.Email != "" {
-			s.linkedAgents = DiscoverAgentAccounts(ag.User.Email)
+			s.linkedAgents = discoverConnectedAgentBindings(ag.User.Email, ag.User.AuthProvider)
+		} else {
+			s.linkedAgents = connectAgentBindings(s.linkedAgents, ag.User.AuthProvider, ag.Connected)
 		}
 		linkedAgents := append([]AgentAccountBinding(nil), s.linkedAgents...)
 		s.mu.Unlock()

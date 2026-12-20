@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -75,9 +77,22 @@ func scopedFileHash(data []byte) string {
 // prepareScopedIndexes preflights selected exact tracked-file patches against
 // both HEAD and the existing staging area. A patch that depends on staged
 // changes or overlaps them fails rather than broadening the selection.
-func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk) (result scopedPreparedIndexes, err error) {
-	if len(hunks) == 0 {
-		return result, fmt.Errorf("no selected hunks")
+func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk, metadataFiles ...string) (result scopedPreparedIndexes, err error) {
+	return prepareScopedIndexesInternal(ctx, dir, hunks, metadataFiles, nil)
+}
+
+func prepareScopedIndexesWithSnapshots(ctx context.Context, dir string, hunks []DiffHunk, snapshots map[string]string) (result scopedPreparedIndexes, err error) {
+	metadataFiles := make([]string, 0, len(snapshots))
+	for path := range snapshots {
+		metadataFiles = append(metadataFiles, path)
+	}
+	sort.Strings(metadataFiles)
+	return prepareScopedIndexesInternal(ctx, dir, hunks, metadataFiles, snapshots)
+}
+
+func prepareScopedIndexesInternal(ctx context.Context, dir string, hunks []DiffHunk, metadataFiles []string, snapshots map[string]string) (result scopedPreparedIndexes, err error) {
+	if len(hunks) == 0 && len(metadataFiles) == 0 {
+		return result, fmt.Errorf("no selected hunks or metadata files")
 	}
 	head, err := scopedHead(ctx, dir)
 	if err != nil {
@@ -204,6 +219,24 @@ func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk) (re
 			}
 		}
 	}
+	for _, raw := range metadataFiles {
+		path, pathErr := cleanDiscardPath(raw)
+		if pathErr != nil || path == "" {
+			return result, fmt.Errorf("unsupported or unsafe metadata path %q", raw)
+		}
+		for _, temp := range []string{result.CommitIndex, result.ReconciledIndex} {
+			if err = scopedIndexCommand(ctx, dir, temp, "add", "-A", "--", filepath.FromSlash(path)); err != nil {
+				return result, fmt.Errorf("stage metadata-only file %q: %w", path, err)
+			}
+		}
+	}
+	if snapshots != nil {
+		for _, temp := range []string{result.CommitIndex, result.ReconciledIndex} {
+			if err = verifyScopedMetadataIndexSnapshots(ctx, dir, temp, snapshots); err != nil {
+				return result, err
+			}
+		}
+	}
 	prepared, err := os.ReadFile(result.ReconciledIndex)
 	if err != nil {
 		return result, err
@@ -220,4 +253,42 @@ func prepareScopedIndexes(ctx context.Context, dir string, hunks []DiffHunk) (re
 		return result, fmt.Errorf("checked-out branch changed during scoped commit preparation")
 	}
 	return result, nil
+}
+
+func verifyScopedMetadataIndexSnapshots(ctx context.Context, dir, indexPath string, snapshots map[string]string) error {
+	for rawPath, expectedHash := range snapshots {
+		path, pathErr := cleanDiscardPath(rawPath)
+		if pathErr != nil || path == "" {
+			return fmt.Errorf("unsupported or unsafe metadata snapshot path %q", rawPath)
+		}
+		cmd := scopedGitWriteIndexCmd(ctx, dir, indexPath, "ls-files", "--stage", "-z", "--", filepath.FromSlash(path))
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			return fmt.Errorf("verify staged metadata-only file %q: %s: %w", path, strings.TrimSpace(stderr.String()), err)
+		}
+		objectHash := ""
+		for _, record := range strings.Split(string(out), "\x00") {
+			if record == "" {
+				continue
+			}
+			fields := strings.SplitN(record, "\t", 2)
+			if len(fields) != 2 || fields[1] != path {
+				continue
+			}
+			metadata := strings.Fields(fields[0])
+			if len(metadata) != 3 || metadata[2] != "0" {
+				return fmt.Errorf("metadata-only file %q has an unresolved index entry", path)
+			}
+			if objectHash != "" {
+				return fmt.Errorf("metadata-only file %q has duplicate index entries", path)
+			}
+			objectHash = metadata[1]
+		}
+		if objectHash != expectedHash {
+			return fmt.Errorf("metadata-only file %q changed while preparing the commit", path)
+		}
+	}
+	return nil
 }

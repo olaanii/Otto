@@ -278,6 +278,12 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
           'Local review uses the whole working tree. Remove the attachment to continue.');
       return;
     }
+    if (_reviewQuestion && !localReview && _attachment == null) {
+      setState(() => _unsupportedRequest =
+          'Attach working changes before sending this review question.');
+      _composerFocus.requestFocus();
+      return;
+    }
     final publish = LocalPromptMessage.requestsPublication(prompt);
     if (publish) {
       const response =
@@ -336,9 +342,6 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
       if (sent) {
         _attachment = null;
         _composer.clear();
-      } else {
-        setState(() => _unsupportedRequest =
-            'Could not save that request. Your draft is still here.');
       }
     } on ChatFailure catch (error) {
       if (mounted) setState(() => _unsupportedRequest = error.message);
@@ -353,10 +356,12 @@ class _WindowsAgentChatWorkspaceState extends State<WindowsAgentChatWorkspace> {
             _unsupportedRequest = 'Access denied. Check your Otto session.');
     } on ServerException catch (error) {
       if (!mounted) return;
+      final serverMessage = error.message.trim();
       final reason = switch (error.statusCode) {
-        503 => 'Provider unavailable. Open Manage AI connections.',
+        503 when serverMessage.isNotEmpty => serverMessage,
         504 => 'Provider timed out. Retry or send a smaller diff.',
         424 => 'Check your ChatGPT sign-in in Codex CLI and retry.',
+        502 when serverMessage.isNotEmpty => serverMessage,
         _ => 'Provider request failed. Retry or choose another provider.',
       };
       setState(() => _unsupportedRequest = reason);

@@ -25,6 +25,7 @@ typedef _Row = ({
   _Filter outcome,
   String label,
   bool flagged,
+  String? ruleIssue,
 });
 
 bool _matches(_Row row, _Filter filter) =>
@@ -71,6 +72,7 @@ class _WindowsSliceChecksState extends State<WindowsSliceChecks> {
   }
 
   _Row _row(int index, AtomicCommitUnit commit) {
+    final issues = widget.policy.validateCommit(commit);
     final (outcome, label) = widget.runningId == commit.id
         ? (_Filter.running, 'Running')
         : switch (widget.results[commit.id]?.status) {
@@ -86,8 +88,22 @@ class _WindowsSliceChecksState extends State<WindowsSliceChecks> {
       commit: commit,
       outcome: outcome,
       label: label,
-      flagged: widget.policy.validateCommit(commit).isNotEmpty
+      flagged: issues.isNotEmpty,
+      ruleIssue: issues.firstOrNull,
     );
+  }
+
+  String _ruleIssueLabel(String message) {
+    final loc = RegExp(r'\((\d+) > (\d+) LOC\)').firstMatch(message);
+    if (loc != null) return 'LOC ${loc[1]} / ${loc[2]}';
+    final files = RegExp(r'\((\d+) > (\d+) files\)').firstMatch(message);
+    if (files != null) return 'Files ${files[1]} / ${files[2]}';
+    if (message.startsWith('Invalid conventional commit type')) {
+      return 'Invalid type';
+    }
+    if (message == 'Commit summary must not be empty') return 'Missing message';
+    if (message.startsWith('Commit summary exceeds')) return 'Message too long';
+    return 'Rule issue';
   }
 
   @override
@@ -276,10 +292,17 @@ class _WindowsSliceChecksState extends State<WindowsSliceChecks> {
                                     children: [
                                       Text(row.label,
                                           style: desk.face(12, color: color)),
-                                      if (row.flagged)
-                                        Text('Rule issue',
+                                      if (row.ruleIssue case final issue?)
+                                        Tooltip(
+                                          message: issue,
+                                          child: Text(
+                                            _ruleIssueLabel(issue),
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
                                             style: desk.face(11,
-                                                color: desk.ember)),
+                                                color: desk.ember),
+                                          ),
+                                        ),
                                     ]),
                               ]),
                             ),

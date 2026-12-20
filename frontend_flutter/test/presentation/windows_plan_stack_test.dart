@@ -14,6 +14,9 @@ class _Workspace extends StateNotifier<WorkspaceState>
   _Workspace(super.initial);
 
   @override
+  String get activeRepositoryPath => state.repositoryPath;
+
+  @override
   bool applySplit(WorkspaceState before, String sourceId,
           List<AtomicCommitUnit> parts) =>
       false;
@@ -37,6 +40,8 @@ class _Workspace extends StateNotifier<WorkspaceState>
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async =>
       null;
 
@@ -143,6 +148,22 @@ void main() {
     expect(find.text('Empty stack'), findsOneWidget);
     await captureDesign(tester, '05');
     expect(find.text('No pending slices'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(find.byType(OutlinedButton), findsNothing);
+    await tester.tap(find.text('View working changes'));
+    expect(opened, isTrue);
+  });
+
+  testWidgets('empty stack actions use Otto desktop controls', (tester) async {
+    var opened = false;
+    await tester.pumpWidget(app(
+      WorkspaceState(),
+      onViewWorkingChanges: () => opened = true,
+    ));
+
+    expect(find.text('No pending slices'), findsOneWidget);
+    expect(find.byType(FilledButton), findsNothing);
+    expect(find.byType(OutlinedButton), findsNothing);
     await tester.tap(find.text('View working changes'));
     expect(opened, isTrue);
   });

@@ -180,6 +180,8 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
   final Ref? _ref;
   final GuardrailPolicyStore? _guardrailPolicyStore;
 
+  String get activeRepositoryPath => state.repositoryPath;
+
   WorkspaceNotifier({
     required FetchWorkspaceStateUseCase fetchStateUseCase,
     required SliceDiffUseCase sliceDiffUseCase,
@@ -417,6 +419,8 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async {
     state = state.copyWith(isLoading: true, errorMessage: null);
     try {
@@ -426,6 +430,8 @@ class WorkspaceNotifier extends StateNotifier<WorkspaceState> {
         type: type,
         scope: scope,
         selectedHunks: hunks,
+        metadataFiles: metadataFiles,
+        metadataFileHashes: metadataFileHashes,
         policy: state.guardrailPolicy,
       );
       await refreshWorkspace();
@@ -492,19 +498,33 @@ final workspaceProvider =
     ref: ref,
   );
 
+  // Agent tools commonly report one save per file. Coalesce a short write
+  // burst into one Git snapshot so a multi-file edit does not start overlapping
+  // diff scans and stale workspace requests.
+  Timer? agentSaveRefresh;
+  ref.onDispose(() => agentSaveRefresh?.cancel());
+
   // Auto-refresh when SSE events arrive (named events or generic state JSON payloads)
   ref.listen<AsyncValue<SseEvent>>(gitEventsStreamProvider, (_, next) {
     next.whenData((event) {
       if (event.isAgentActivity) {
         final eventWorkspace = event.agentWorkspacePath;
-        final currentWorkspace = notifier.state.repositoryPath;
+        final currentWorkspace = notifier.activeRepositoryPath;
         if (eventWorkspace != null &&
             (currentWorkspace.trim().isEmpty ||
                 !paths.equals(eventWorkspace, currentWorkspace))) {
           return;
         }
         if (event.isAgentFileChange) {
-          unawaited(notifier.refreshWorkspace());
+          final workspaceAtEvent = notifier.activeRepositoryPath;
+          agentSaveRefresh?.cancel();
+          agentSaveRefresh = Timer(const Duration(milliseconds: 180), () {
+            if (!paths.equals(
+                notifier.activeRepositoryPath, workspaceAtEvent)) {
+              return;
+            }
+            unawaited(notifier.refreshWorkspace());
+          });
         } else {
           unawaited(notifier.refreshEditorStatus().catchError((_) => false));
         }

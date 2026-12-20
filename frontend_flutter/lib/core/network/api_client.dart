@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:dio/dio.dart';
 import '../constants/api_endpoints.dart';
 import '../errors/exceptions.dart';
@@ -46,7 +48,8 @@ class ApiClient {
             dio.options.baseUrl = ApiEndpoints.baseUrl;
           }
           final nonce = ApiEndpoints.daemonNonce;
-          if (nonce.isNotEmpty && !options.headers.containsKey('X-Otto-Nonce')) {
+          if (nonce.isNotEmpty &&
+              !options.headers.containsKey('X-Otto-Nonce')) {
             options.headers['X-Otto-Nonce'] = nonce;
           }
           handler.next(options);
@@ -148,11 +151,11 @@ class ApiClient {
           try {
             return await send();
           } on DioException catch (retryErr) {
-            throw _handleDioError(retryErr);
+            throw await _handleDioError(retryErr);
           }
         }
       }
-      throw _handleDioError(e);
+      throw await _handleDioError(e);
     }
   }
 
@@ -166,16 +169,28 @@ class ApiClient {
     if (refresher != null) {
       return refresher();
     }
-    return (await DaemonSupervisor.instance.refreshEndpointsFromLockfile()) != null;
+    return (await DaemonSupervisor.instance.refreshEndpointsFromLockfile()) !=
+        null;
   }
 
-  Exception _handleDioError(DioException error) {
+  Future<Exception> _handleDioError(DioException error) async {
     final statusCode = error.response?.statusCode;
-    final respData = error.response?.data;
-    final serverError = respData is Map
-        ? (respData['error'] ?? respData['message'] ?? respData['details'])?.toString()
-        : (respData is String && respData.trim().isNotEmpty ? respData.trim() : null);
-    final isVerboseDio = error.message?.contains('RequestOptions.validateStatus') == true;
+    Object? respData = error.response?.data;
+    if (respData is ResponseBody) {
+      final bytes =
+          (await respData.stream.toList()).expand((chunk) => chunk).toList();
+      try {
+        final decoded = jsonDecode(utf8.decode(bytes));
+        if (decoded is Map<String, dynamic>) respData = decoded;
+      } on FormatException {
+        // Leave non-JSON stream bodies opaque; provider diagnostics must not
+        // leak through a generic HTTP error message.
+        respData = null;
+      }
+    }
+    final serverError = _serverErrorMessage(respData);
+    final isVerboseDio =
+        error.message?.contains('RequestOptions.validateStatus') == true;
     final fallbackMsg = isVerboseDio
         ? (statusCode != null
             ? 'HTTP $statusCode: ${error.response?.statusMessage ?? 'Request could not be processed'}'
@@ -188,7 +203,8 @@ class ApiClient {
       case DioExceptionType.sendTimeout:
       case DioExceptionType.receiveTimeout:
       case DioExceptionType.connectionError:
-        return NetworkException('Daemon connection timeout or unreachable: $message');
+        return NetworkException(
+            'Daemon connection timeout or unreachable: $message');
       case DioExceptionType.badResponse:
         if (statusCode == 401 || statusCode == 403) {
           return ClerkAuthException(message, statusCode: statusCode);
@@ -199,13 +215,16 @@ class ApiClient {
               : null;
           final conflicts = rawConflicts is List
               ? rawConflicts
-                  .map((e) => e is Map ? (e['file'] ?? e['path'] ?? e).toString() : e.toString())
+                  .map((e) => e is Map
+                      ? (e['file'] ?? e['path'] ?? e).toString()
+                      : e.toString())
                   .where((s) => s.isNotEmpty)
                   .toList()
               : const <String>[];
           return GitOperationException(message, conflictingFiles: conflicts);
         }
-        return ServerException(message, statusCode: statusCode, responseData: respData);
+        return ServerException(message,
+            statusCode: statusCode, responseData: respData);
       case DioExceptionType.cancel:
         return const NetworkException('Request was cancelled');
       case DioExceptionType.badCertificate:
@@ -213,5 +232,29 @@ class ApiClient {
       default:
         return ServerException('Unexpected communication failure: $message');
     }
+  }
+
+  Map<String, dynamic>? _decodeJsonMap(String value) {
+    try {
+      final decoded = jsonDecode(value);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  String? _serverErrorMessage(Object? responseData) {
+    if (responseData is Map) {
+      final error = responseData['error'] ??
+          responseData['message'] ??
+          responseData['details'];
+      return error?.toString();
+    }
+    if (responseData is String && responseData.trim().isNotEmpty) {
+      final decoded = _decodeJsonMap(responseData);
+      final error = decoded == null ? null : decoded['error'];
+      return error?.toString() ?? responseData.trim();
+    }
+    return null;
   }
 }

@@ -23,7 +23,7 @@ void main() {
           commit: commit,
           sliceIndex: 1,
           totalSlices: 1,
-          onInspectSplitDiff: () {},
+          onViewSliceDiff: () {},
           onRunChecks: () => runCount++,
         ),
       ),
@@ -31,6 +31,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Not yet run for this slice.'), findsOneWidget);
+    expect(find.text('View slice diff'), findsOneWidget);
     expect(find.textContaining('6 passed'), findsNothing);
     await tester.tap(find.text('Run checks'));
     expect(runCount, 1);

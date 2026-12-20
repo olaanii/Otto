@@ -7,6 +7,12 @@ start. Send `/review` to inspect the plan and prepare drafts. Close the
 review to continue watching. Turn off **Live local grouping** to stop.
 The watcher uses the local working tree even with a provider selected.
 It never runs tests or commits changes on its own.
+When a connected IDE or CLI agent reports active work for this repository,
+the live grouping panel shows the agent name and up to two reported files.
+Connected agents that are idle do not add activity noise to the plan.
+When you switch to another Otto workspace view, a saved edit shows a live-plan
+status while Otto regroups; **View plan** returns to that session’s updated
+proposal. Checks remain marked as not run until you start them.
 Keep Otto open on the same repository while you work in another window.
 Switching branches stops the watcher. Start it again on the new branch.
 If an edit makes a proposal stale during inspection, review the change

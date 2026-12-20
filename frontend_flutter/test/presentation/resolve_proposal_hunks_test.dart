@@ -70,4 +70,21 @@ void main() {
             ]),
         throwsFormatException);
   });
+  test('resolves metadata-only paths without inventing hunk membership', () {
+    final metadata = FileDiff(filePath: 'assets/logo.png', hunks: [], isBinary: true);
+    final unit = AtomicCommitUnit(
+      id: 'binary', summary: 'update logo', branchName: 'main',
+      changedFiles: const ['assets/logo.png'], proposedHunks: const [],
+    );
+    expect(resolveProposalHunks([unit], [metadata])['binary'], isEmpty);
+  });
+  test('rejects a metadata-only proposal for an unknown file', () {
+    final unit = AtomicCommitUnit(
+      id: 'binary', summary: 'update logo', branchName: 'main',
+      changedFiles: const ['assets/missing.png'], proposedHunks: const [],
+    );
+    expect(() => resolveProposalHunks([unit], [
+      FileDiff(filePath: 'assets/logo.png', hunks: [], isBinary: true)
+    ]), throwsFormatException);
+  });
 }

@@ -25,6 +25,9 @@ import 'package:otto_frontend/presentation/providers/workspace_provider.dart';
 
 class FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
     implements WorkspaceNotifier {
+  @override
+  String get activeRepositoryPath => state.repositoryPath;
+
   FakeWorkspaceNotifier([WorkspaceState? state])
       : super(
           state ??
@@ -141,6 +144,8 @@ class FakeWorkspaceNotifier extends StateNotifier<WorkspaceState>
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async {
     return null;
   }
@@ -347,8 +352,10 @@ void main() {
         child: const WindowsShellScreen(),
       ));
       await tester.pumpAndSettle();
-      expect(find.text(project.verifiedBranch), findsOneWidget);
-      expect(find.text('Slice checks not run'), findsOneWidget);
+      // The expanded sidebar owns navigation/context; the title bar no longer
+      // repeats the active branch beside it.
+      expect(find.text(project.verifiedBranch), findsNothing);
+      expect(find.text('Commit stack'), findsOneWidget);
       await tester.tap(find.text('New'));
       await tester.pumpAndSettle();
       // Repository identity appears once in the workspace bar; equivalent
@@ -378,9 +385,9 @@ void main() {
       expect(find.text('Stack'), findsNWidgets(2));
       expect(find.byType(SegmentedButton<bool>), findsOneWidget);
       expect(find.text('DAG'), findsOneWidget);
-      expect(find.text('Commit'), findsOneWidget);
-      expect(find.text('Inspect split diff'), findsOneWidget);
-      expect(find.text('Run checks'), findsOneWidget);
+      expect(find.text('Commit stack'), findsOneWidget);
+      expect(find.text('Working changes'), findsOneWidget);
+      expect(find.text('Checks'), findsOneWidget);
 
       // Assert zero exceptions / overflows occurred
       expect(tester.takeException(), isNull);
@@ -427,8 +434,8 @@ void main() {
       expect(find.textContaining('feat/stack-model'), findsWidgets);
       expect(find.textContaining('#241'), findsOneWidget);
 
-      // Switch to Working changes subview via Inspect split diff
-      await tester.tap(find.text('Inspect split diff'));
+      // The sidebar is the primary navigation for workspace destinations.
+      await tester.tap(find.text('Working changes').last);
       await tester.pumpAndSettle();
 
       // Verify Working changes content rendered (Clean empty state)
@@ -453,6 +460,40 @@ void main() {
       await tester.pumpAndSettle();
 
       expect(find.text('Working tree clean'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('workspace shortcuts do not add unnamed button semantics',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 800);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      await tester.pumpWidget(createTestApp(child: const WindowsShellScreen()));
+      await tester.pumpAndSettle();
+
+      final unnamedSelectedButton = find.byWidgetPredicate((widget) =>
+          widget is Semantics &&
+          widget.properties.button == true &&
+          widget.properties.selected != null &&
+          (widget.properties.label == null ||
+              widget.properties.label!.trim().isEmpty));
+      expect(unnamedSelectedButton, findsNothing);
+      for (final label in const [
+        'Working changes',
+        'Commit stack',
+        'Connected editors',
+      ]) {
+        expect(
+          find.byWidgetPredicate((widget) =>
+              widget is Semantics &&
+              widget.properties.button == true &&
+              widget.properties.selected != null &&
+              widget.properties.label == label),
+          findsOneWidget,
+        );
+      }
       expect(tester.takeException(), isNull);
     });
 

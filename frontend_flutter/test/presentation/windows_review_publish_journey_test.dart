@@ -22,6 +22,9 @@ class _Storage extends SecureStorageService {
 class _Workspace extends StateNotifier<WorkspaceState>
     implements WorkspaceNotifier {
   _Workspace(super.initial);
+
+  @override
+  String get activeRepositoryPath => state.repositoryPath;
   int refreshCount = 0;
   @override
   bool applySplit(WorkspaceState before, String sourceId,
@@ -47,6 +50,8 @@ class _Workspace extends StateNotifier<WorkspaceState>
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async =>
       null;
   @override

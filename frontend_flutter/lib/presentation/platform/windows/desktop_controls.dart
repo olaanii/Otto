@@ -133,6 +133,115 @@ class _ActionState extends State<SurfaceAction> {
   }
 }
 
+/// Compact search field with Otto's own desktop styling and clear action.
+class SurfaceSearchField extends StatefulWidget {
+  const SurfaceSearchField({
+    super.key,
+    required this.controller,
+    required this.hint,
+    this.onChanged,
+    this.clearTooltip = 'Clear search',
+  });
+
+  final TextEditingController controller;
+  final String hint;
+  final ValueChanged<String>? onChanged;
+  final String clearTooltip;
+
+  @override
+  State<SurfaceSearchField> createState() => _SurfaceSearchFieldState();
+}
+
+class _SurfaceSearchFieldState extends State<SurfaceSearchField> {
+  final FocusNode _focusNode = FocusNode();
+  bool _focused = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode.addListener(_focusChanged);
+    widget.controller.addListener(_textChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant SurfaceSearchField oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller.removeListener(_textChanged);
+      widget.controller.addListener(_textChanged);
+    }
+  }
+
+  void _focusChanged() {
+    if (mounted) setState(() => _focused = _focusNode.hasFocus);
+  }
+
+  void _textChanged() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _focusNode.removeListener(_focusChanged);
+    widget.controller.removeListener(_textChanged);
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Container(
+        height: 42,
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        decoration: BoxDecoration(
+          color: const Color(0xff282a2e),
+          borderRadius: BorderRadius.circular(9),
+          border:
+              Border.all(color: _focused ? accent : const Color(0xff343639)),
+        ),
+        child: Row(children: [
+          const Icon(Icons.search_rounded, size: 17, color: quiet),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Stack(alignment: Alignment.centerLeft, children: [
+              if (widget.controller.text.isEmpty)
+                IgnorePointer(
+                  child: Text(widget.hint,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: face(13, color: quiet)),
+                ),
+              EditableText(
+                controller: widget.controller,
+                focusNode: _focusNode,
+                style: face(13),
+                cursorColor: accent,
+                backgroundCursorColor: quiet,
+                selectionColor: accent.withValues(alpha: .28),
+                maxLines: 1,
+                textInputAction: TextInputAction.search,
+                onChanged: widget.onChanged,
+              ),
+            ]),
+          ),
+          if (widget.controller.text.isNotEmpty) ...[
+            const SizedBox(width: 6),
+            Tooltip(
+              message: widget.clearTooltip,
+              child: SurfaceAction(
+                bare: true,
+                padding: const EdgeInsets.all(5),
+                onPressed: () {
+                  widget.controller.clear();
+                  widget.onChanged?.call('');
+                },
+                child: const Icon(Icons.close_rounded, size: 15, color: quiet),
+              ),
+            ),
+          ],
+        ]),
+      );
+}
+
 typedef Choice = ({String id, String label, IconData icon});
 
 class ChoiceMenu extends StatelessWidget {

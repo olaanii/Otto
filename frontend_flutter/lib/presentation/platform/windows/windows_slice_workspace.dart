@@ -15,7 +15,7 @@ class OttoCommitInspector extends StatefulWidget {
   final int totalSlices;
   final int maxLoc;
   final GuardrailPolicy policy;
-  final VoidCallback onInspectSplitDiff;
+  final VoidCallback onViewSliceDiff;
   final SliceCheckResult? checkResult;
   final List<FileDiff> currentDiffs;
   final bool isRunningChecks;
@@ -31,7 +31,7 @@ class OttoCommitInspector extends StatefulWidget {
     required this.totalSlices,
     this.maxLoc = 80,
     this.policy = const GuardrailPolicy(),
-    required this.onInspectSplitDiff,
+    required this.onViewSliceDiff,
     required this.onRunChecks,
     this.checkResult,
     this.currentDiffs = const [],
@@ -46,7 +46,6 @@ class OttoCommitInspector extends StatefulWidget {
 }
 
 class _OttoCommitInspectorState extends State<OttoCommitInspector> {
-
   @override
   Widget build(BuildContext context) {
     final c = widget.commit;
@@ -317,18 +316,25 @@ class _OttoCommitInspectorState extends State<OttoCommitInspector> {
                   fill: desk.accent,
                   onPressed: widget.isRunningChecks
                       ? widget.onStopChecks
-                      : widget.canRunChecks ? widget.onRunChecks : null,
+                      : widget.canRunChecks
+                          ? widget.onRunChecks
+                          : null,
                   icon: Icon(widget.isRunningChecks
-                      ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                      ? Icons.stop_rounded
+                      : Icons.play_arrow_rounded),
                   child: Text(widget.isRunningChecks
-                      ? widget.onStopChecks == null ? 'Running checks…' : 'Stop checks'
-                      : widget.checkResult == null ? 'Run checks' : 'Rerun checks'),
+                      ? widget.onStopChecks == null
+                          ? 'Running checks…'
+                          : 'Stop checks'
+                      : widget.checkResult == null
+                          ? 'Run checks'
+                          : 'Rerun checks'),
                 ),
                 const SizedBox(height: 8),
                 desk.SurfaceAction(
-                  onPressed: widget.onInspectSplitDiff,
+                  onPressed: widget.onViewSliceDiff,
                   icon: const Icon(Icons.difference_outlined),
-                  child: const Text('Inspect split diff'),
+                  child: const Text('View slice diff'),
                 ),
               ],
             ),

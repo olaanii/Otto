@@ -29,6 +29,25 @@ void main() {
     expect(files.last.oldPath, 'old name');
     expect(files.last.filePath, 'new name');
   });
+
+  test('attaches daemon content fingerprints to metadata-only diffs', () {
+    final file = DiffTokenizerIsolate.parseDiffSync(const DiffTokenizeRequest(
+      rawUnifiedDiff: 'diff --git a/assets/logo.png b/assets/logo.png\n'
+          'Binary files a/assets/logo.png and b/assets/logo.png differ\n',
+      contentHashes: {'assets/logo.png': 'sha256-current'},
+    )).single;
+    expect(file.contentHash, 'sha256-current');
+  });
+
+  test('captures file mode changes even when there are no text hunks', () {
+    final file = DiffTokenizerIsolate.parseDiffSync(const DiffTokenizeRequest(
+      rawUnifiedDiff: 'diff --git a/scripts/run.sh b/scripts/run.sh\n'
+          'old mode 100644\nnew mode 100755\n',
+    )).single;
+    expect(file.oldMode, '100644');
+    expect(file.newMode, '100755');
+    expect(file.hunks, isEmpty);
+  });
   group('DiffTokenizerIsolate Tests', () {
     const rawDiffSample = '''
 diff --git a/lib/core/constants.dart b/lib/core/constants.dart

@@ -7,7 +7,9 @@ enum DeviceSetting {
   theme,
   motion,
   text,
-  planUpdates;
+  planUpdates,
+  sidebarShortcuts,
+  aiConnectionMode;
 
   String get key => 'otto.ui.v1.$name';
 }
@@ -17,9 +19,18 @@ class DeviceDefaults {
       {this.theme = ThemeMode.dark,
       this.motion = false,
       this.text = false,
-      this.planUpdates = true});
+      this.planUpdates = true,
+      this.sidebarShortcuts = const {
+        'diffs',
+        'stacks',
+        'checks',
+        'publish',
+        'sync',
+        'agents'
+      }});
   final ThemeMode theme;
   final bool motion, text, planUpdates;
+  final Set<String> sidebarShortcuts;
 
   static Future<DeviceDefaults> load(SecureStorageService store) async {
     Future<String?> read(DeviceSetting option) async {
@@ -37,6 +48,11 @@ class DeviceDefaults {
       motion: await read(DeviceSetting.motion) == 'true',
       text: await read(DeviceSetting.text) == 'true',
       planUpdates: await read(DeviceSetting.planUpdates) != 'false',
+      sidebarShortcuts: (await read(DeviceSetting.sidebarShortcuts))
+              ?.split(',')
+              .where((value) => value.isNotEmpty)
+              .toSet() ??
+          const {'diffs', 'stacks', 'checks', 'publish', 'sync', 'agents'},
     );
   }
 }
@@ -50,11 +66,17 @@ final largeTextProvider =
     StateProvider<bool>((ref) => ref.watch(deviceDefaultsProvider).text);
 final planUpdatesProvider =
     StateProvider<bool>((ref) => ref.watch(deviceDefaultsProvider).planUpdates);
+final sidebarShortcutsProvider = StateProvider<Set<String>>(
+    (ref) => ref.watch(deviceDefaultsProvider).sidebarShortcuts);
 
 StateProvider<bool> flagFor(DeviceSetting option) => switch (option) {
       DeviceSetting.motion => reducedMotionProvider,
       DeviceSetting.text => largeTextProvider,
       DeviceSetting.planUpdates => planUpdatesProvider,
+      DeviceSetting.sidebarShortcuts =>
+        throw ArgumentError('Use saveSidebarShortcuts'),
+      DeviceSetting.aiConnectionMode =>
+        throw ArgumentError('Use the AI connection mode selector'),
       DeviceSetting.theme => throw ArgumentError('Use the theme picker'),
     };
 
@@ -71,4 +93,11 @@ Future<void> saveFlag(WidgetRef ref, DeviceSetting option, bool value) async {
   } finally {
     if (pending.mounted) pending.state = {...pending.state}..remove(option);
   }
+}
+
+Future<void> saveSidebarShortcuts(WidgetRef ref, Set<String> value) async {
+  final next = Set<String>.unmodifiable(value);
+  await ref.read(secureStorageProvider).write(
+      DeviceSetting.sidebarShortcuts.key, (next.toList()..sort()).join(','));
+  ref.read(sidebarShortcutsProvider.notifier).state = next;
 }

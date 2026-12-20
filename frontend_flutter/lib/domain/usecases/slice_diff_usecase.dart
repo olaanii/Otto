@@ -15,17 +15,23 @@ class SliceDiffUseCase {
     required String type,
     String? scope,
     required List<DiffHunk> selectedHunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
     GuardrailPolicy policy = const GuardrailPolicy(),
   }) async {
-    if (selectedHunks.isEmpty) {
-      throw const GuardrailViolationFailure('No diff hunks selected for commit');
+    if (selectedHunks.isEmpty && metadataFiles.isEmpty) {
+      throw const GuardrailViolationFailure(
+          'No diff hunks selected for commit');
     }
 
     final totalLines = selectedHunks.fold(
       0,
       (sum, h) => sum + h.additionsCount + h.deletionsCount,
     );
-    final touchedFiles = selectedHunks.map((h) => h.filePath).toSet().toList();
+    final touchedFiles = {
+      ...selectedHunks.map((h) => h.filePath),
+      ...metadataFiles,
+    }.toList();
 
     final candidate = AtomicCommitUnit(
       summary: summary,
@@ -53,6 +59,8 @@ class SliceDiffUseCase {
       type: type,
       scope: scope,
       hunks: selectedHunks,
+      metadataFiles: metadataFiles,
+      metadataFileHashes: metadataFileHashes,
     );
   }
 }

@@ -1,4 +1,5 @@
 import { Composition } from "remotion";
+import { LightDemo } from "./LightDemo";
 import { launch, onboard, clips, defaults, type Loop } from "./theme";
 import { Launch } from "./compositions/Launch";
 import { Onboard } from "./compositions/Onboard";
@@ -13,6 +14,8 @@ const crops = Array.from(
 );
 export const Root = () => (
   <>
+    <Composition id="OttoLight" component={LightDemo} defaultProps={{detail:false}} width={1000} height={578} fps={30} durationInFrames={360} />
+    <Composition id="OttoRules" component={LightDemo} defaultProps={{detail:true}} width={1000} height={578} fps={30} durationInFrames={216} />
     {(
       [
         ["OttoLaunch", 1920, 1080],

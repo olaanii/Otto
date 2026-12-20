@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { OttoDaemonClient } from './daemonClient';
+import { clearAgentActivityOnDeactivate } from './agentActivity';
 import { OttoStatusBar } from './statusBar';
 import { OttoHudPanel } from './hudPanel';
 import { DaemonEvent, WorkspaceState } from './types';
@@ -260,7 +261,7 @@ function setupEventSubscription() {
   }
 }
 
-export function deactivate() {
+export async function deactivate() {
   if (sseUnsubscribe) {
     sseUnsubscribe();
     sseUnsubscribe = null;
@@ -272,6 +273,11 @@ export function deactivate() {
   if (activityTimer) {
     clearTimeout(activityTimer);
     activityTimer = null;
+  }
+  const workspacePath = lastActivityWorkspacePath;
+  lastActivityWorkspacePath = null;
+  if (workspacePath && daemonClient) {
+    await clearAgentActivityOnDeactivate(daemonClient, workspacePath);
   }
   if (statusBar) {
     statusBar.dispose();

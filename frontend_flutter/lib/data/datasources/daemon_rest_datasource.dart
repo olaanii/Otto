@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:dio/dio.dart';
 
 import '../../core/constants/api_endpoints.dart';
 import '../../core/errors/exceptions.dart';
@@ -20,6 +21,8 @@ abstract class IDaemonRestDataSource {
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   });
   Future<List<Map<String, dynamic>>> splitCommit({
     required String commitId,
@@ -241,6 +244,8 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   }) async {
     final scopePart = (scope != null && scope.isNotEmpty) ? '($scope)' : '';
     final header = '$type$scopePart: $summary';
@@ -258,6 +263,8 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
         'message': fullMessage,
         'hunkIds': hunks.map((h) => h.id).toList(),
         'hunks': hunks.map((h) => h.toJson()).toList(),
+        'metadataFiles': metadataFiles,
+        'metadataFileHashes': metadataFileHashes,
       },
     );
     return response.data ?? <String, dynamic>{};
@@ -426,6 +433,7 @@ class DaemonRestDataSource implements IDaemonRestDataSource {
             .toList(),
         'hunks': diffs.expand((d) => d.hunks).map((h) => h.toJson()).toList(),
       },
+      options: Options(receiveTimeout: const Duration(seconds: 185)),
     );
     return extractMapList(
       response.data,

@@ -71,6 +71,7 @@ void main() {
     expect(find.text('Search'), findsOneWidget);
     expect(find.text('WORKSPACE'), findsNothing);
     expect(find.text('Agent sessions'), findsNothing);
+    expect(find.text('Agent chat'), findsNothing);
     expect(find.text('Working changes'), findsOneWidget);
     expect(
       tester.getTopLeft(find.text('Working changes')).dx,
@@ -87,21 +88,45 @@ void main() {
     expect(openedSettings, isTrue);
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
-    expect(find.text('Agent sessions'), findsOneWidget);
+    expect(find.text('Agent sessions'), findsNothing);
+    expect(find.text('Agent chat'), findsOneWidget);
     expect(find.text('Rebase Playground'), findsOneWidget);
+    expect(find.text('Switch branch…'), findsOneWidget);
+    expect(find.text('Open Repository…'), findsOneWidget);
+    expect(find.text('Customize sidebar'), findsOneWidget);
     expect(
-      tester.getTopLeft(find.text('Agent sessions')).dx,
+      tester.getTopLeft(find.text('Agent chat')).dx,
       greaterThan(tester.getTopLeft(find.text('More')).dx),
       reason: 'More opens a floating menu to the right of its sidebar row.',
     );
     expect(
-      tester.getTopLeft(find.text('Agent sessions')).dy,
+      tester.getTopLeft(find.text('Agent chat')).dy,
       closeTo(tester.getTopLeft(find.text('More')).dy, 12),
       reason: 'The menu aligns with More instead of opening below the list.',
     );
-    await tester.tap(find.text('Agent sessions'));
+    await tester.tap(find.text('Customize sidebar'));
     await tester.pumpAndSettle();
-    expect(moreRoute, 'sessions');
+    expect(moreRoute, 'customize-sidebar');
+  });
+
+  testWidgets('WindowsSessionSidebar can hide shortcuts without changing order',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: WindowsSessionSidebar(
+          userName: 'olani',
+          onNewSession: () {},
+          onOpenSettings: () {},
+          visibleShortcuts: const {'diffs', 'agents'},
+        ),
+      ),
+    ));
+    expect(find.text('Working changes'), findsOneWidget);
+    expect(find.text('Connected editors'), findsOneWidget);
+    expect(find.text('Commit stack'), findsNothing);
+    expect(find.text('Checks'), findsNothing);
+    expect(find.text('Review & publish'), findsNothing);
+    expect(find.text('Sync & recovery'), findsNothing);
   });
 
   testWidgets('WindowsSessionSidebar groups and selects sessions',
@@ -239,7 +264,7 @@ void main() {
       selection: const TextSelection.collapsed(offset: 2),
     ));
     await tester.pumpAndSettle();
-    expect(tester.widget<TextField>(search).controller!.text, 'ZZ');
+    expect(tester.widget<EditableText>(editable).controller.text, 'ZZ');
     expect(tester.widget<EditableText>(editable).focusNode.hasFocus, isTrue);
     expect(tester.getTopLeft(search), initialPosition);
 
@@ -251,6 +276,7 @@ void main() {
     await tester.tap(find.byTooltip('Clear search'));
     await tester.pumpAndSettle();
     expect(find.text('alpha'), findsOneWidget);
+    expect(tester.widget<EditableText>(editable).controller.text, isEmpty);
     expect(tester.getTopLeft(search), initialPosition);
   });
 
@@ -431,7 +457,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsOneWidget);
-    expect(find.text('New stack session'), findsOneWidget);
+    // The page title is suppressed while the expanded sidebar already marks
+    // the New destination.
+    expect(find.text('New stack session'), findsNothing);
     await tester.tap(find.text('More'));
     await tester.pumpAndSettle();
     expect(find.text('Rebase Playground'), findsOneWidget);
@@ -442,7 +470,7 @@ void main() {
     expect(find.byType(WindowsSessionSidebar), findsOneWidget);
     expect(find.byType(WindowsSessionLauncher), findsNothing);
     expect(find.text('Stack'), findsNWidgets(2));
-    expect(find.text('Commit'), findsOneWidget);
+    expect(find.text('Commit stack'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

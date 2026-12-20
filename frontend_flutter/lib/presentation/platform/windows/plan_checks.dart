@@ -16,6 +16,8 @@ class PlanChecks extends ChangeNotifier {
   final outcomes = <String, SliceCheckStatus>{};
   final requested = <String>{};
   String? progress;
+  bool _receivedOutput = false;
+  bool get receivedOutput => _receivedOutput;
   final _elapsed = Stopwatch();
   Duration get elapsed => _elapsed.elapsed;
   Set<String>? selection;
@@ -45,6 +47,7 @@ class PlanChecks extends ChangeNotifier {
   Future<void> run(Set<String> files) async {
     if (_disposed || running || stale || files.isEmpty) return;
     progress = null;
+    _receivedOutput = false;
     var currentCheck = '';
     final token = SliceCheckCancellation(onProgress: (index, total, command) {
       if (_disposed || stale || !running) return;
@@ -53,6 +56,7 @@ class PlanChecks extends ChangeNotifier {
       notifyListeners();
     }, onOutput: (detail) {
       if (_disposed || stale || !running || currentCheck.isEmpty) return;
+      _receivedOutput = true;
       progress = '$currentCheck · $detail';
       notifyListeners();
     });

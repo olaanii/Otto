@@ -69,6 +69,64 @@ func resolveScopedCommitSelection(liveHunks []DiffHunk, requestedIDs, requestedF
 	return selected, selectedIDs, nil
 }
 
+func validateScopedMetadataFiles(
+	report *git.DiffReport,
+	requested []string,
+	expectedHashes map[string]string,
+) ([]string, map[string]string, error) {
+	result := make([]string, 0, len(requested))
+	snapshots := make(map[string]string, len(requested))
+	seen := make(map[string]bool, len(requested))
+	for _, raw := range requested {
+		path, err := cleanDiscardPath(raw)
+		if err != nil || path == "" || seen[path] {
+			return nil, nil, fmt.Errorf("invalid or duplicate metadata-only file %q", raw)
+		}
+		seen[path] = true
+		expectedHash, hasSnapshot := expectedHashes[path]
+		if !hasSnapshot {
+			return nil, nil, fmt.Errorf("metadata-only file %q is missing its reviewed snapshot", path)
+		}
+		found := false
+		if report != nil {
+			for _, file := range report.Files {
+				livePath := filepath.ToSlash(file.NewPath)
+				if livePath == "" {
+					livePath = filepath.ToSlash(file.OldPath)
+				}
+				if livePath == path && len(file.Hunks) == 0 {
+					found = true
+					if file.Status == git.FileStatusDeleted {
+						if expectedHash != "" {
+							return nil, nil, fmt.Errorf("deleted metadata-only file %q changed after review", path)
+						}
+					} else if file.GitObjectHash == "" || expectedHash != file.GitObjectHash {
+						return nil, nil, fmt.Errorf("metadata-only file %q changed after review", path)
+					}
+					snapshots[path] = expectedHash
+					if file.OldPath != "" {
+						oldPath, oldErr := cleanDiscardPath(file.OldPath)
+						if oldErr != nil {
+							return nil, nil, fmt.Errorf("invalid old path for metadata-only rename %q", path)
+						}
+						if oldPath != path && !seen[oldPath] {
+							seen[oldPath] = true
+							result = append(result, oldPath)
+							snapshots[oldPath] = ""
+						}
+					}
+					break
+				}
+			}
+		}
+		if !found {
+			return nil, nil, fmt.Errorf("metadata-only file %q is stale or contains text hunks", path)
+		}
+		result = append(result, path)
+	}
+	return result, snapshots, nil
+}
+
 func recoverScopedCommitIfNeeded(ctx context.Context, repo string) error {
 	indexOut, err := scopedGitCmd(ctx, repo, "rev-parse", "--path-format=absolute", "--git-path", "index").Output()
 	if err != nil {

@@ -60,10 +60,9 @@ List<AtomicCommitUnit> groupLocalChanges(
 
   bool test(FileDiff file) => _isTest(path(file));
   final matches =
-      matchingTestSources(files.where((f) => f.hunks.isNotEmpty).map(path));
+      matchingTestSources(files.map(path));
   final groups = <String, List<FileDiff>>{};
   for (final file in files) {
-    if (file.hunks.isEmpty) continue;
     final name = matches[path(file)] ?? path(file);
     final slash = name.lastIndexOf('/');
     final key = slash < 0 ? name : name.substring(0, slash + 1);
@@ -204,7 +203,7 @@ List<AtomicCommitUnit> groupLocalChanges(
   // Shortest distinguishing path keeps repeated names readable in the PR menu.
   final locations = <String, Set<String>>{};
   String location(FileDiff file) => matches[path(file)] ?? path(file);
-  for (final file in files.where((f) => f.hunks.isNotEmpty)) {
+  for (final file in files) {
     (locations[stem(file)] ??= {}).add(location(file));
   }
   String displayName(FileDiff file) {

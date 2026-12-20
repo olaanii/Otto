@@ -66,6 +66,58 @@ func TestPrepareScopedIndexesLeavesRealIndexUntouched(t *testing.T) {
 	}
 }
 
+func TestPrepareScopedIndexesIncludesOnlySelectedMetadataFile(t *testing.T) {
+	dir := initTestGitRepo(t, true)
+	selected := filepath.Join(dir, "asset.bin")
+	unselected := filepath.Join(dir, "other.bin")
+	if err := os.WriteFile(selected, []byte{0, 1, 2, 255}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(unselected, []byte{9, 8, 7}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	prepared, err := prepareScopedIndexes(context.Background(), dir, nil, "asset.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(prepared.CommitIndex)
+	defer os.Remove(prepared.ReconciledIndex)
+	for _, index := range []string{prepared.CommitIndex, prepared.ReconciledIndex} {
+		cmd := hiddenCmdContext(context.Background(), "git", "-C", dir, "diff", "--cached", "--name-only")
+		cmd.Env = append(os.Environ(), "GIT_INDEX_FILE="+index)
+		out, runErr := cmd.CombinedOutput()
+		if runErr != nil {
+			t.Fatalf("list prepared index: %s: %v", out, runErr)
+		}
+		if got := strings.TrimSpace(string(out)); got != "asset.bin" {
+			t.Fatalf("unexpected prepared files %q", got)
+		}
+	}
+	if got := runGitTestCmd(t, dir, "diff", "--cached", "--name-only"); strings.TrimSpace(got) != "" {
+		t.Fatalf("real index changed: %s", got)
+	}
+}
+
+func TestPrepareScopedIndexesRejectsMetadataBlobChangedAfterReview(t *testing.T) {
+	dir := initTestGitRepo(t, true)
+	asset := filepath.Join(dir, "asset.bin")
+	if err := os.WriteFile(asset, []byte{0, 1, 2, 3}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	reviewedHash := runGitTestCmd(t, dir, "hash-object", "--path=asset.bin", "asset.bin")
+	if err := os.WriteFile(asset, []byte{0, 9, 8, 7}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepareScopedIndexesWithSnapshots(context.Background(), dir, nil, map[string]string{
+		"asset.bin": reviewedHash,
+	}); err == nil || !strings.Contains(err.Error(), "changed while preparing") {
+		t.Fatalf("expected changed reviewed blob to be rejected, got %v", err)
+	}
+	if got := strings.TrimSpace(runGitTestCmd(t, dir, "diff", "--cached", "--name-only")); got != "" {
+		t.Fatalf("real index changed after rejected metadata snapshot: %s", got)
+	}
+}
+
 func TestScopedCommitIgnoresInheritedGitRepositorySelectors(t *testing.T) {
 	dir := initTestGitRepo(t, true)
 	other := initTestGitRepo(t, true)

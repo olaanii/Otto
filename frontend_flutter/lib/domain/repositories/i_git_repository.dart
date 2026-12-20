@@ -27,6 +27,8 @@ abstract class IGitRepository {
     required String type,
     String? scope,
     required List<DiffHunk> hunks,
+    List<String> metadataFiles = const [],
+    Map<String, String> metadataFileHashes = const {},
   });
 
   /// Splits an existing large commit into multiple smaller atomic commits.

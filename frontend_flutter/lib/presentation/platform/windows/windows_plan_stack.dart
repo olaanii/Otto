@@ -5,6 +5,7 @@ import '../../../domain/models/atomic_commit_unit.dart';
 import '../../../domain/models/diff_hunk.dart';
 import '../../../domain/models/stack_dependency_graph.dart';
 import '../../providers/workspace_provider.dart';
+import 'desktop_controls.dart' as desk;
 import 'windows_fluent_theme.dart';
 
 /// Review view for the current local stack.
@@ -566,7 +567,7 @@ class _StackEditOutcome extends StatelessWidget {
                 FilledButton(
                   key: const ValueKey('back-to-stack'),
                   onPressed: onBackToStack,
-                  child: Text('Review updated stack'),
+                  child: const Text('Review updated stack'),
                 ),
                 OutlinedButton(
                   key: const ValueKey('run-split-checks'),
@@ -1160,7 +1161,7 @@ class _StackEmpty extends StatelessWidget {
             : 'Empty stack';
     final body = errorMessage ??
         (checksFirst
-            ? "Create a commit slice from working changes, then select it to run checks."
+            ? 'Create a commit slice from working changes, then select it to run checks.'
             : (hasChanges
                 ? 'Review your changed files to create the first slice.'
                 : 'This stack shows proposed changes. Completed commits are in your local Git history.'));
@@ -1182,9 +1183,11 @@ class _StackEmpty extends StatelessWidget {
             errorMessage == null &&
             onViewWorkingChanges != null) ...[
           const SizedBox(height: 16),
-          FilledButton(
-              onPressed: onViewWorkingChanges,
-              child: const Text('View working changes')),
+          desk.SurfaceAction(
+            primary: true,
+            onPressed: onViewWorkingChanges,
+            child: const Text('View working changes'),
+          ),
         ],
         if (hasChanges && onViewWorkingChanges != null) ...[
           const SizedBox(height: 16),
@@ -1205,18 +1208,16 @@ class _StackEmpty extends StatelessWidget {
           ),
           const SizedBox(height: 14),
           Wrap(spacing: 12, runSpacing: 8, children: [
-            FilledButton(
+            desk.SurfaceAction(
+              primary: true,
               onPressed: onViewWorkingChanges,
-              style: FilledButton.styleFrom(
-                backgroundColor: OttoColors.accentCyan,
-                foregroundColor: OttoColors.textOnAccent,
-              ),
               child: const Text('View working changes'),
             ),
             if (onSuggestSplit != null && errorMessage == null)
-              OutlinedButton(
-                  onPressed: onSuggestSplit,
-                  child: const Text('Ask Otto to suggest a split')),
+              desk.SurfaceAction(
+                onPressed: onSuggestSplit,
+                child: const Text('Ask Otto to suggest a split'),
+              ),
           ]),
         ],
       ],

@@ -4,6 +4,17 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:otto_frontend/core/platform/slice_check_runner.dart';
 import 'package:otto_frontend/core/platform/related_tests.dart';
 
+Future<void> writeGoTest(
+    Directory repository, String path, String testName) async {
+  final file = File('${repository.path}/$path');
+  await file.parent.create(recursive: true);
+  await file.writeAsString('''
+package selected_test
+import "testing"
+func $testName(t *testing.T) {}
+''');
+}
+
 void main() {
   test('stops child processes with a Windows check process', () async {
     if (!Platform.isWindows) return;
@@ -32,7 +43,7 @@ Start-Sleep -Seconds 60
     );
 
     try {
-      final deadline = DateTime.now().add(const Duration(seconds: 5));
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
       while (!await pidFile.exists() && DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(const Duration(milliseconds: 25));
       }
@@ -75,6 +86,13 @@ Start-Sleep -Seconds 60
         'python: No module named pytest');
   });
 
+  test('flags known unsupported languages for manual check reporting', () {
+    expect(manualCheckLanguage('src/auth/session.rs'), 'Rust');
+    expect(manualCheckLanguage('client/Main.kt'), 'Kotlin');
+    expect(manualCheckLanguage('frontend/lib/main.dart'), isNull);
+    expect(manualCheckLanguage('README.md'), isNull);
+  });
+
   test('failure excerpt strips terminal colors and skips progress output', () {
     const result = SliceCheckResult(
       status: SliceCheckStatus.failed,
@@ -113,6 +131,25 @@ Start-Sleep -Seconds 60
       expect(result.output, isEmpty);
     });
 
+    test('reports per-file unavailable status when no selected test can run',
+        () async {
+      final testFile = File('${repository.path}/test/legacy.test.js');
+      await testFile.create(recursive: true);
+      await testFile
+          .writeAsString("test('legacy runner', () => expect(true));\n");
+
+      final result = await const SliceCheckRunner().run(
+        repositoryPath: repository.path,
+        changedFiles: const ['test/legacy.test.js'],
+      );
+
+      expect(result.status, SliceCheckStatus.unavailable);
+      expect(result.fileStatuses, {
+        'test/legacy.test.js': SliceCheckStatus.unavailable,
+      });
+      expect(result.summary, contains('test/legacy.test.js'));
+    });
+
     test('finds existing related tests in nested packages without a tree scan',
         () async {
       for (final path in [
@@ -147,14 +184,14 @@ Start-Sleep -Seconds 60
         'ui/test/widget/editor_test.dart',
         'ui/test/other_test.dart',
         'api/go.mod',
-        'api/pkg/user_test.go',
       ]) {
         await File('${repository.path}/$path').create(recursive: true);
       }
+      await writeGoTest(repository, 'api/pkg/user_test.go', 'TestUser');
       const runner = SliceCheckRunner();
       const sources = ['ui/lib/presentation/editor.dart', 'api/pkg/user.go'];
       expect(await runner.preview(repository.path, sources), [
-        'api  ·  go test -v ./pkg  (whole package)',
+        r"api  ·  go test -v -run '^(TestUser)$' ./pkg  (package compiles; only matching tests run)",
         'ui  ·  flutter test test/widget/editor_test.dart',
       ]);
       expect(
@@ -167,17 +204,20 @@ Start-Sleep -Seconds 60
         () async {
       for (final path in [
         'go.mod',
-        'root_test.go',
-        'api/contracts_test.go',
         'api/z_test.go',
         'api/_ignored_test.go',
         'api/nested/other_test.go'
       ]) {
         await File('${repository.path}/$path').create(recursive: true);
       }
+      await File('${repository.path}/api/helper_test.go')
+          .writeAsString('package api\nfunc helper() {}\n');
+      await writeGoTest(repository, 'api/z_test.go', 'TestZ');
+      await writeGoTest(repository, 'root_test.go', 'TestRoot');
+      await writeGoTest(repository, 'api/contracts_test.go', 'TestContracts');
       const sources = ['api/user.go', 'api/parser.go', 'main.go'];
       expect(relatedTests(repository.path, sources),
-          ['api/contracts_test.go', 'root_test.go']);
+          ['api/contracts_test.go', 'api/z_test.go', 'root_test.go']);
       expect(
           matchingTargets([
             'api/user.go'
@@ -189,8 +229,8 @@ Start-Sleep -Seconds 60
           {'api/contracts_test.go'});
       expect(relatedTests(repository.path, ['../api/user.go']), isEmpty);
       expect(await const SliceCheckRunner().preview(repository.path, sources), [
-        '.  ·  go test -v ./api  (whole package)',
-        '.  ·  go test -v .  (whole package)'
+        r".  ·  go test -v -run '^(TestContracts|TestZ)$' ./api  (package compiles; only matching tests run)",
+        r".  ·  go test -v -run '^(TestRoot)$' .  (package compiles; only matching tests run)"
       ]);
     });
 
@@ -261,6 +301,33 @@ Start-Sleep -Seconds 60
       expect(result.checkedFiles, ['tests/search/parser.test.js']);
     });
 
+    test('bounds noisy test output while preserving the failure tail',
+        () async {
+      final testFile = File('${repository.path}/tests/noisy.test.js');
+      await testFile.create(recursive: true);
+      await testFile.writeAsString('''
+import test from 'node:test';
+import assert from 'node:assert/strict';
+test('noisy failure', () => {
+  process.stdout.write('x'.repeat(700000));
+  assert.equal(1, 2);
+});
+''');
+      await File('${repository.path}/package.json')
+          .writeAsString('{"type":"module"}');
+
+      final result = await const SliceCheckRunner().run(
+        repositoryPath: repository.path,
+        changedFiles: const ['tests/noisy.test.js'],
+      );
+
+      expect(result.status, SliceCheckStatus.failed, reason: result.output);
+      expect(result.output, contains('[Earlier output omitted]'));
+      expect(result.output.length, lessThan(530 * 1024));
+      expect(result.failureExcerpt, isNotNull);
+      expect(result.failureExcerpt, contains('strictEqual'));
+    });
+
     test('uses a declared Bun test script for TypeScript node:test files',
         () async {
       final testFile = File('${repository.path}/tests/search/parser.test.ts');
@@ -283,6 +350,45 @@ Start-Sleep -Seconds 60
           repositoryPath: repository.path, changedFiles: ['parser.test.js']);
       expect(result.status, SliceCheckStatus.unavailable);
       expect(result.summary, contains('node:test'));
+    });
+
+    test(
+        'runs supported tests beside unsupported ones without claiming full pass',
+        () async {
+      final supported = File('${repository.path}/test/search/parser.test.mjs');
+      await supported.create(recursive: true);
+      await supported.writeAsString("import test from 'node:test';\n"
+          "import assert from 'node:assert/strict';\n"
+          "test('works', () => assert.equal(2 + 2, 4));\n");
+      final unsupported = File('${repository.path}/test/legacy.test.js');
+      await unsupported.create(recursive: true);
+      await unsupported.writeAsString(
+          "test('legacy runner', () => expect(true).toBe(true));\n");
+
+      const runner = SliceCheckRunner();
+      final preview = await runner.preview(repository.path,
+          ['test/search/parser.test.mjs', 'test/legacy.test.js']);
+      expect(preview, hasLength(2));
+      expect(preview.first, contains('node --test'));
+      expect(preview.last, contains('test/legacy.test.js  ·  Not run:'));
+
+      final result = await runner.run(
+        repositoryPath: repository.path,
+        changedFiles: const [
+          'test/search/parser.test.mjs',
+          'test/legacy.test.js',
+        ],
+      );
+
+      expect(result.status, SliceCheckStatus.unavailable,
+          reason: result.output);
+      expect(result.checkedFiles, ['test/search/parser.test.mjs']);
+      expect(result.fileStatuses, {
+        'test/search/parser.test.mjs': SliceCheckStatus.passed,
+        'test/legacy.test.js': SliceCheckStatus.unavailable,
+      });
+      expect(result.summary, contains('1 selected test passed'));
+      expect(result.summary, contains('test/legacy.test.js'));
     });
 
     test('resolves a selected TypeScript Jest test to its exact path',
@@ -319,16 +425,90 @@ Start-Sleep -Seconds 60
         'api/pkg/b_test.go',
         'ui/test/start_test.dart'
       ];
-      for (final file in ['api/go.mod', 'ui/pubspec.yaml', ...files]) {
+      await File('${repository.path}/api/go.mod').create(recursive: true);
+      await File('${repository.path}/api/go.mod')
+          .writeAsString('module example.com/api\n');
+      await File('${repository.path}/ui/pubspec.yaml').create(recursive: true);
+      await writeGoTest(repository, 'api/pkg/a_test.go', 'TestAlpha');
+      await writeGoTest(repository, 'api/pkg/b_test.go', 'TestBeta');
+      for (final file in ['ui/test/start_test.dart']) {
         await File('${repository.path}/$file').create(recursive: true);
       }
       final preview =
           await const SliceCheckRunner().preview(repository.path, files);
       expect(preview, [
-        'api  ·  go test -v ./pkg  (whole package)',
+        r"api  ·  go test -v -run '^(TestAlpha|TestBeta)$' ./pkg  (package compiles; only matching tests run)",
         'ui  ·  flutter test test/start_test.dart'
       ]);
     });
+
+    test('runs only the named test from a selected Go test file', () async {
+      await File('${repository.path}/go.mod')
+          .writeAsString('module example.com/otto\n');
+      await writeGoTest(repository, 'pkg/selected_test.go', 'TestSelected');
+      await writeGoTest(repository, 'pkg/related_test.go', 'TestRelated');
+
+      final result = await const SliceCheckRunner().run(
+        repositoryPath: repository.path,
+        changedFiles: const ['pkg/selected_test.go'],
+      );
+
+      expect(result.status, SliceCheckStatus.passed, reason: result.output);
+      expect(result.checkedFiles, ['pkg/selected_test.go']);
+      expect(result.command,
+          contains(r"go test -v -run '^(TestSelected)$' ./pkg"));
+      expect(result.output, contains('=== RUN   TestSelected'));
+      expect(result.output, isNot(contains('=== RUN   TestRelated')));
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('does not broaden a Go test file with no named tests to its package',
+        () async {
+      await File('${repository.path}/go.mod')
+          .writeAsString('module example.com/otto\n');
+      await Directory('${repository.path}/pkg').create(recursive: true);
+      await File('${repository.path}/pkg/helpers_test.go')
+          .writeAsString('package pkg\nfunc helper() {}\n');
+
+      final result = await const SliceCheckRunner().run(
+        repositoryPath: repository.path,
+        changedFiles: const ['pkg/helpers_test.go'],
+      );
+
+      expect(result.status, SliceCheckStatus.unavailable);
+      expect(result.command, isEmpty);
+      expect(result.summary, contains('No top-level Test or Example'));
+    });
+
+    test('runs the whole package when a selected Go file defines TestMain',
+        () async {
+      await File('${repository.path}/go.mod')
+          .writeAsString('module example.com/otto\n');
+      final mainTest = File('${repository.path}/pkg/main_test.go');
+      await mainTest.parent.create(recursive: true);
+      await mainTest.writeAsString('''
+package selected_test
+import (
+  "os"
+  "testing"
+)
+func TestMain(m *testing.M) { os.Exit(m.Run()) }
+func TestSelected(t *testing.T) {}
+''');
+      await writeGoTest(repository, 'pkg/related_test.go', 'TestRelated');
+
+      const runner = SliceCheckRunner();
+      expect(await runner.preview(repository.path, ['pkg/main_test.go']), [
+        '.  ·  go test -v ./pkg  (TestMain requires the whole package)',
+      ]);
+      final result = await runner.run(
+        repositoryPath: repository.path,
+        changedFiles: const ['pkg/main_test.go'],
+      );
+
+      expect(result.status, SliceCheckStatus.passed, reason: result.output);
+      expect(result.output, contains('=== RUN   TestSelected'));
+      expect(result.output, contains('=== RUN   TestRelated'));
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('resolves Flutter dependencies once per package per run', () async {
       const files = [

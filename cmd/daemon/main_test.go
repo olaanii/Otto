@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/otto-git/otto/internal/git"
 )
 
 func setupTestServer(t *testing.T) (*DaemonServer, *http.ServeMux) {
@@ -61,6 +63,36 @@ func initTestGitRepo(t *testing.T, withCommit bool) string {
 		runGitTestCmd(t, dir, "commit", "-m", "chore: initial commit")
 	}
 	return dir
+}
+
+func TestAnnotateDiffContentHashesTracksBinaryEdits(t *testing.T) {
+	repo := initTestGitRepo(t, true)
+	asset := filepath.Join(repo, "image.bin")
+	if err := os.WriteFile(asset, []byte{0, 1, 2, 3}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	report := &git.DiffReport{Files: []*git.FileDiff{{
+		NewPath: "image.bin", IsBinary: true,
+	}}}
+	annotateDiffContentHashes(repo, report)
+	first := report.Files[0].ContentHash
+	if first == "" {
+		t.Fatal("expected a content hash")
+	}
+	firstObject := report.Files[0].GitObjectHash
+	if firstObject == "" || firstObject != runGitTestCmd(t, repo, "hash-object", "--path=image.bin", "image.bin") {
+		t.Fatalf("Git object hash = %q, want the hash-object identity for the file", firstObject)
+	}
+	if err := os.WriteFile(asset, []byte{0, 1, 2, 4}, 0644); err != nil {
+		t.Fatal(err)
+	}
+	annotateDiffContentHashes(repo, report)
+	if report.Files[0].ContentHash == first {
+		t.Fatal("binary content edit did not change the fingerprint")
+	}
+	if report.Files[0].GitObjectHash == firstObject {
+		t.Fatal("binary content edit did not change the Git object identity")
+	}
 }
 
 func TestAntigravityAstSlicerGuardrails(t *testing.T) {

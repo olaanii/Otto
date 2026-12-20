@@ -242,7 +242,14 @@ void main() {
           '"workspacePath":"C:\\\\projects\\\\alpha",'
           '"files":["lib/chat.dart"]}}',
     ));
-    await Future<void>.delayed(const Duration(milliseconds: 30));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    git.events.add(const SseEvent(
+      event: 'agent_activity',
+      data: '{"type":"agent_activity","payload":{"status":"saved",'
+          '"workspacePath":"C:\\\\projects\\\\alpha",'
+          '"files":["lib/editor.dart"]}}',
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 250));
     expect(git.fetchCount, fetchesBeforeActivity + 1);
     expect(
       api.requestedPaths
@@ -251,5 +258,17 @@ void main() {
       editorStatusRequestsBeforeSave,
     );
     expect(notifier.state.activeAgents.map((agent) => agent.id), ['vscode']);
+
+    git.events.add(const SseEvent(
+      event: 'agent_activity',
+      data: '{"type":"agent_activity","payload":{"status":"saved",'
+          '"workspacePath":"C:\\\\projects\\\\alpha",'
+          '"files":["lib/chat.dart"]}}',
+    ));
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    notifier.prepareForWorkspaceSwitch(r'C:\projects\beta');
+    await Future<void>.delayed(const Duration(milliseconds: 250));
+    expect(git.fetchCount, fetchesBeforeActivity + 1,
+        reason: 'a queued save refresh must not run against a new repository');
   });
 }

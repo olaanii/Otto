@@ -267,6 +267,10 @@ class FileDiff {
   final bool isDeleted;
   final bool isRenamed;
   final bool isBinary;
+  final String? oldMode;
+  final String? newMode;
+  final String? contentHash;
+  final String? gitObjectHash;
 
   const FileDiff({
     required this.filePath,
@@ -276,6 +280,10 @@ class FileDiff {
     this.isDeleted = false,
     this.isRenamed = false,
     this.isBinary = false,
+    this.oldMode,
+    this.newMode,
+    this.contentHash,
+    this.gitObjectHash,
   });
 
   int get additions => hunks.fold(0, (sum, hunk) => sum + hunk.additionsCount);
@@ -289,6 +297,10 @@ class FileDiff {
     bool? isDeleted,
     bool? isRenamed,
     bool? isBinary,
+    String? oldMode,
+    String? newMode,
+    String? contentHash,
+    String? gitObjectHash,
   }) {
     return FileDiff(
       filePath: filePath ?? this.filePath,
@@ -298,6 +310,10 @@ class FileDiff {
       isDeleted: isDeleted ?? this.isDeleted,
       isRenamed: isRenamed ?? this.isRenamed,
       isBinary: isBinary ?? this.isBinary,
+      oldMode: oldMode ?? this.oldMode,
+      newMode: newMode ?? this.newMode,
+      contentHash: contentHash ?? this.contentHash,
+      gitObjectHash: gitObjectHash ?? this.gitObjectHash,
     );
   }
 }

@@ -10,6 +10,18 @@ import 'package:otto_frontend/presentation/providers/auth_state_provider.dart';
 import 'package:otto_frontend/presentation/providers/llm_selector_provider.dart';
 import 'package:otto_frontend/presentation/providers/workspace_provider.dart';
 import 'package:otto_frontend/presentation/screens/settings_dialog.dart';
+import 'package:otto_frontend/core/storage/secure_storage_service.dart';
+import 'package:otto_frontend/presentation/providers/app_preferences_provider.dart';
+
+class _MemorySecureStorage extends SecureStorageService {
+  final values = <String, String>{};
+
+  @override
+  Future<String?> read(String key) async => values[key];
+
+  @override
+  Future<void> write(String key, String value) async => values[key] = value;
+}
 
 class _FakeApiClient implements ApiClient {
   @override
@@ -92,6 +104,7 @@ class _FakeLlmNotifier extends StateNotifier<LlmSelectorState>
 void main() {
   Widget buildHarness({
     required _FakeWorkspaceNotifier workspaceNotifier,
+    SecureStorageService? storage,
     AuthState authState = const AuthState(),
     int initialSection = 0,
     int initialTab = 0,
@@ -101,6 +114,7 @@ void main() {
   }) {
     return ProviderScope(
       overrides: [
+        if (storage != null) secureStorageProvider.overrideWithValue(storage),
         apiClientProvider.overrideWithValue(_FakeApiClient()),
         workspaceProvider.overrideWith((_) => workspaceNotifier),
         authStateProvider.overrideWith((_) => _FakeAuthNotifier(authState)),
@@ -174,6 +188,52 @@ void main() {
 
     expect(find.text('Google AI Studio (Gemini)'), findsOneWidget);
     expect(find.text('Local Ollama endpoint'), findsOneWidget);
+  });
+
+  testWidgets('AI connection cards reflow without overflow in a narrow window',
+      (tester) async {
+    setDesktopViewport(tester, const Size(480, 720));
+    await tester.pumpWidget(buildHarness(
+      workspaceNotifier: _FakeWorkspaceNotifier(),
+      initialTab: 3,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Google Antigravity CLI'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.tap(find.text('Bring your own key (BYOK)'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Google AI Studio (Gemini)'), findsOneWidget);
+    expect(find.text('Local Ollama endpoint'), findsOneWidget);
+    expect(find.text('Save Ollama'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('AI connection mode is restored when settings reopens',
+      (tester) async {
+    setDesktopViewport(tester);
+    final storage = _MemorySecureStorage();
+    await tester.pumpWidget(buildHarness(
+      workspaceNotifier: _FakeWorkspaceNotifier(),
+      storage: storage,
+      initialTab: 3,
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Bring your own key (BYOK)'));
+    await tester.pumpAndSettle();
+    expect(storage.values[DeviceSetting.aiConnectionMode.key], 'byok');
+
+    await tester.pumpWidget(buildHarness(
+      workspaceNotifier: _FakeWorkspaceNotifier(),
+      storage: storage,
+      initialTab: 3,
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Google AI Studio (Gemini)'), findsOneWidget);
+    expect(find.text('Google Antigravity CLI'), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

@@ -22,6 +22,22 @@ FileDiff changed(String path, {int lines = 1}) => FileDiff(
     );
 
 void main() {
+  test('keeps binary files with no text hunks in local commit proposals', () {
+    final binary = FileDiff(
+      filePath: 'public/assets/icon.webp',
+      hunks: const [],
+      isBinary: true,
+    );
+    final plan = groupLocalChanges(
+      [binary],
+      'main',
+      const GuardrailPolicy(),
+    );
+    expect(plan.single.changedFiles, ['public/assets/icon.webp']);
+    expect(plan.single.proposedHunks, isEmpty);
+    expect(resolveProposalHunks(plan, [binary])[plan.single.id], isEmpty);
+  });
+
   test('balances ordered hunks on each side of a blocked edit', () {
     const sizes = [40, 40, 6, 94, 35, 35, 10, 5];
     final file = changed('docs/guide.md').copyWith(hunks: [

@@ -41,6 +41,7 @@ import 'windows_launcher_composer.dart';
 import 'windows_session_launcher.dart';
 import 'windows_session_sidebar.dart';
 import 'windows_plan_journey.dart';
+import 'plan_checks.dart';
 import 'windows_agent_chat_workspace.dart';
 import 'windows_plan_stack.dart';
 import 'windows_slice_checks.dart';
@@ -179,6 +180,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   int _selectedBranchIndex = 0;
   int _selectedWorkingCommitIndex = 0;
   final _checkResults = <String, SliceCheckResult>{};
+  final Map<(String, String), PlanChecks> _backgroundPlanChecks = {};
   String? _checkedSnapshot;
   String? _runningSlice;
   SliceCheckCancellation? _checkRun;
@@ -559,6 +561,39 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     return agentDraftWorkspaceKey(first) == agentDraftWorkspaceKey(second);
   }
 
+  (String, String) _backgroundPlanCheckKey(
+          String repository, String snapshot) =>
+      (agentDraftWorkspaceKey(repository), snapshot);
+
+  PlanChecks? _restoreBackgroundPlanChecks(String repository, String snapshot) {
+    final key = _backgroundPlanCheckKey(repository, snapshot);
+    final checks = _backgroundPlanChecks[key];
+    if (checks?.stale == true && checks?.running != true) {
+      _backgroundPlanChecks.remove(key)?.dispose();
+      return null;
+    }
+    return checks;
+  }
+
+  void _retainBackgroundPlanChecks(
+      String repository, String snapshot, PlanChecks checks) {
+    final key = _backgroundPlanCheckKey(repository, snapshot);
+    final previous = _backgroundPlanChecks[key];
+    if (previous != null && !identical(previous, checks)) {
+      if (previous.running) return;
+      previous.dispose();
+    }
+    _backgroundPlanChecks[key] = checks;
+  }
+
+  void _discardBackgroundPlanChecks(
+      String repository, String snapshot, PlanChecks checks) {
+    final key = _backgroundPlanCheckKey(repository, snapshot);
+    if (identical(_backgroundPlanChecks[key], checks)) {
+      _backgroundPlanChecks.remove(key);
+    }
+  }
+
   Future<void> _openPromptSession(LauncherSessionItem item) async {
     if (item.id == _selectedSessionId &&
         !_isSessionLauncher &&
@@ -616,17 +651,26 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
   }
 
   Future<void> _persistSelectedScopeSnapshot(
-    LocalPromptSelectedScopeSnapshot? snapshot,
-  ) async {
-    final sessionId = _selectedSessionId;
+    LocalPromptSelectedScopeSnapshot? snapshot, {
+    required String? sessionId,
+  }) async {
     if (sessionId == null) return;
-    setState(() => _selectedScopeSnapshot = snapshot);
+    if (mounted && _selectedSessionId == sessionId) {
+      setState(() => _selectedScopeSnapshot = snapshot);
+    }
     try {
       final sessions = await _promptSessionStore.updateSelectedScopeSnapshot(
         sessionId,
         snapshot,
       );
-      if (mounted) setState(() => _promptSessions = sessions);
+      if (mounted) {
+        setState(() {
+          _promptSessions = sessions;
+          if (_selectedSessionId == sessionId) {
+            _selectedScopeSnapshot = snapshot;
+          }
+        });
+      }
     } catch (error) {
       if (mounted) {
         _showFluentInfoBar(
@@ -638,20 +682,23 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     }
   }
 
-  Future<void> _appendTranscriptMessage(LocalPromptMessage message) async {
-    final sessionId = _selectedSessionId;
+  Future<void> _recordAgentLifecycleEvent(
+    AgentChatLifecycleEvent event, {
+    required String? sessionId,
+  }) async {
     if (sessionId == null) return;
     try {
-      final sessions = await _promptSessionStore.appendMessage(
+      final sessions = await _promptSessionStore.recordLifecycleEvent(
         sessionId,
-        message,
+        event,
       );
-      if (!mounted) return;
+      if (!mounted || _selectedSessionId != sessionId) return;
       final selected = sessions.where((session) => session.id == sessionId);
-      if (selected.isEmpty || _selectedSessionId != sessionId) return;
+      if (selected.isEmpty) return;
       setState(() {
         _promptSessions = sessions;
         _conversationTranscript = selected.first.messages;
+        _selectedScopeSnapshot = selected.first.selectedScopeSnapshot;
       });
     } catch (error) {
       if (mounted) {
@@ -661,13 +708,6 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
         );
       }
     }
-  }
-
-  Future<void> _recordAgentLifecycleEvent(AgentChatLifecycleEvent event) async {
-    if (event.selectedScopeSnapshot != null) {
-      await _persistSelectedScopeSnapshot(event.selectedScopeSnapshot);
-    }
-    await _appendTranscriptMessage(event.message);
   }
 
   void _openPublishReviewFromChat() {
@@ -729,6 +769,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     _checkRun?.cancel();
     WindowManagerService.instance.setQuitConfirmation(null);
     _planStatus.dispose();
+    for (final checks in _backgroundPlanChecks.values) {
+      checks.dispose();
+    }
+    _backgroundPlanChecks.clear();
     _summaryController.dispose();
     _scopeController.dispose();
     super.dispose();
@@ -1371,6 +1415,129 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
     });
   }
 
+  Future<void> _showSidebarCustomization() async {
+    const shortcuts = <(String, String, String)>[
+      ('diffs', 'Working changes', 'Browse and stage local file edits.'),
+      ('stacks', 'Commit stack', 'Review logical commit groups.'),
+      ('checks', 'Checks', 'Run and inspect local checks.'),
+      ('publish', 'Review & publish', 'Prepare draft pull requests.'),
+      ('sync', 'Sync & recovery', 'Review sync and recovery actions.'),
+      ('agents', 'Connected editors', 'See local IDE and CLI connections.'),
+    ];
+    final initial = ref.read(sidebarShortcutsProvider);
+    final selected = Set<String>.of(initial);
+    final result = await showDialog<Set<String>>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: .58),
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) => Dialog(
+          backgroundColor: const Color(0xff202124),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: Color(0xff3a3a3a)),
+          ),
+          child: SizedBox(
+            width: 430,
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 18, 20, 14),
+              child: Column(mainAxisSize: MainAxisSize.min, children: [
+                Row(children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Customize sidebar',
+                            style: OttoTypography.inter(
+                                size: 17,
+                                weight: FontWeight.w600,
+                                color: OttoColors.textPrimary)),
+                        const SizedBox(height: 4),
+                        Text('Choose the shortcuts shown under Search.',
+                            style: OttoTypography.inter(
+                                size: 12, color: OttoColors.textMuted)),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.pop(dialogContext),
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+                ]),
+                const SizedBox(height: 10),
+                for (final item in shortcuts)
+                  InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => setDialogState(() {
+                      if (!selected.remove(item.$1)) selected.add(item.$1);
+                    }),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 8, vertical: 8),
+                      child: Row(children: [
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Checkbox(
+                            value: selected.contains(item.$1),
+                            onChanged: (value) => setDialogState(() {
+                              if (value == true) {
+                                selected.add(item.$1);
+                              } else {
+                                selected.remove(item.$1);
+                              }
+                            }),
+                            activeColor: OttoColors.accentCyan,
+                            checkColor: OttoColors.windowBg,
+                            side: const BorderSide(color: OttoColors.textMuted),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(item.$2,
+                                  style: OttoTypography.inter(
+                                      size: 13, color: OttoColors.textPrimary)),
+                              Text(item.$3,
+                                  style: OttoTypography.inter(
+                                      size: 11, color: OttoColors.textMuted)),
+                            ],
+                          ),
+                        ),
+                      ]),
+                    ),
+                  ),
+                const SizedBox(height: 12),
+                Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+                  TextButton(
+                    onPressed: () => Navigator.pop(dialogContext),
+                    child: const Text('Cancel'),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton(
+                    onPressed: () => Navigator.pop(dialogContext, selected),
+                    child: const Text('Save'),
+                  ),
+                ]),
+              ]),
+            ),
+          ),
+        ),
+      ),
+    );
+    if (result == null || !mounted) return;
+    try {
+      await saveSidebarShortcuts(ref, result);
+    } catch (error) {
+      if (mounted) {
+        _showFluentInfoBar(
+            message: 'Could not save sidebar shortcuts: $error', isError: true);
+      }
+    }
+  }
+
   void _handleNavigationAction(String action) {
     switch (action) {
       case 'launcher':
@@ -1426,6 +1593,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
           _selectedTabIndex = 4;
           _showBranchSwitchOutcome = false;
         });
+      case 'customize-sidebar':
+        unawaited(_showSidebarCustomization());
     }
   }
 
@@ -2165,14 +2334,18 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     'anthropic',
                     'gemini',
                     'openrouter',
+                    'ollama',
                     'lmstudio',
-                    'ollama'
+                    'claude',
+                    'antigravity',
                   }.contains(provider.id))
                 provider.id: switch (provider.id) {
                   'openai' => 'OpenAI · API key',
                   'anthropic' => 'Claude · API key',
                   'gemini' => 'Gemini · API key',
                   'openrouter' => 'OpenRouter · API key',
+                  'claude' => 'Claude Code · local CLI',
+                  'antigravity' => 'Google Antigravity · local CLI',
                   _ => provider.name,
                 },
           },
@@ -2187,6 +2360,9 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             },
             repositoryPath: workspace.repositoryPath,
             initialInstructions: _planInstructions,
+            restoreBackgroundChecks: _restoreBackgroundPlanChecks,
+            retainBackgroundChecks: _retainBackgroundPlanChecks,
+            discardBackgroundChecks: _discardBackgroundPlanChecks,
             reviewRevision: _reviewRevision,
             watchRevision: _watchRevision,
             baseBranch: _selectedBaseBranch ??
@@ -2202,10 +2378,10 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             promptSessionId: _selectedSessionId,
             selectedScopeSnapshot: _selectedScopeSnapshot,
             onSelectedScopeChanged: (snapshot) => unawaited(
-              _persistSelectedScopeSnapshot(snapshot),
+              _persistSelectedScopeSnapshot(snapshot, sessionId: chatKey.$2),
             ),
             onLifecycleEvent: (event) => unawaited(
-              _recordAgentLifecycleEvent(event),
+              _recordAgentLifecycleEvent(event, sessionId: chatKey.$2),
             ),
             onBackToStack: () => _navigateToWorkspaceView(0, subView: 0),
             onKeepWorking: () => _navigateToWorkspaceView(0, subView: 1),
@@ -2215,7 +2391,17 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                 builder: (_) => const SettingsDialog(initialTab: 1),
               );
             },
+            onOpenPublishReview: () => _handleNavigationAction('publish'),
             onApproveCommit: ({required commit, required hunks}) async {
+              final metadataFiles = commit.changedFiles
+                  .where((path) => hunks.every((h) => h.filePath != path))
+                  .toSet();
+              final metadataFileHashes = {
+                for (final file in workspace.uncommittedDiffs)
+                  if (metadataFiles.contains(file.filePath))
+                    file.filePath:
+                        file.isDeleted ? '' : file.gitObjectHash ?? '',
+              };
               final created = await ref
                   .read(workspaceProvider.notifier)
                   .commitSelectedHunks(
@@ -2223,6 +2409,8 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                     type: commit.type,
                     scope: commit.scope,
                     hunks: hunks,
+                    metadataFiles: metadataFiles.toList(),
+                    metadataFileHashes: metadataFileHashes,
                   );
               if (created == null) {
                 final error = ref.read(workspaceProvider).commitError;
@@ -2260,6 +2448,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             onSelectSession: (s) => unawaited(_openPromptSession(s)),
             onOpenSettings: () => _handleNavigationAction('settings'),
             onAccountTap: () => _handleNavigationAction('settings'),
+            visibleShortcuts: ref.watch(sidebarShortcutsProvider),
             onMoreAction: _handleNavigationAction,
           ),
         Expanded(
@@ -2326,6 +2515,11 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                                   if (status == null || status.$1 != chatKey) {
                                     return const SizedBox.shrink();
                                   }
+                                  final title = status.$2
+                                              .startsWith('Grouping') ||
+                                          status.$2.startsWith('Saved edits')
+                                      ? 'Live plan'
+                                      : 'Plan checks';
                                   return Material(
                                     color: OttoColors.windowBg,
                                     child: Padding(
@@ -2335,8 +2529,7 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                                         Expanded(
                                           child: Semantics(
                                             liveRegion: true,
-                                            child: Text(
-                                                'Plan checks · ${status.$2}',
+                                            child: Text('$title · ${status.$2}',
                                                 maxLines: 2,
                                                 overflow:
                                                     TextOverflow.ellipsis),
@@ -2419,9 +2612,12 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
                                       ),
                                     4 => WindowsSettingsWorkspace(
                                         onOpenRules: () {
-                                          _navigateToWorkspaceView(0);
-                                          setState(
-                                              () => _showRulesPanel = true);
+                                          showDialog<void>(
+                                            context: context,
+                                            builder: (_) =>
+                                                const SettingsDialog(
+                                                    initialTab: 1),
+                                          );
                                         },
                                         onOpenEditors: () =>
                                             _handleNavigationAction('agents'),
@@ -2769,15 +2965,23 @@ class _WindowsShellScreenState extends ConsumerState<WindowsShellScreen> {
             sliceIndex: effectiveCommitIndex + 1,
             totalSlices: commits.length,
             maxLoc: workspace.guardrailPolicy.maxLocPerCommit,
-            onInspectSplitDiff: () => setState(() {
-              final files = selectedCommit?.changedFiles.toSet() ?? <String>{};
-              final index =
-                  diffs.indexWhere((file) => files.contains(file.filePath));
-              if (index >= 0) _selectedWorkingCommitIndex = index;
-              _stackedPrSubView = 1;
-              _isSplitDiff = true;
-              _showRulesPanel = false;
-            }),
+            onViewSliceDiff: () {
+              final hunks = selectedCommit?.includedHunks;
+              if (hunks == null || hunks.isEmpty) {
+                _showFluentInfoBar(
+                  message:
+                      'This slice has no stored diff details. Refresh the stack and try again.',
+                  isError: true,
+                );
+                return;
+              }
+              unawaited(showSliceDiff(
+                context,
+                hunks,
+                title: 'Slice diff · ${selectedCommit!.summary}',
+                changedFiles: selectedCommit.changedFiles,
+              ));
+            },
             checkResult: matches ? _checkResults[selectedCommit?.id] : null,
             currentDiffs: workspace.uncommittedDiffs,
             isRunningChecks: checking,

@@ -63,16 +63,18 @@ type Hunk struct {
 
 // FileDiff represents changes for an individual file.
 type FileDiff struct {
-	OldPath   string     `json:"old_path"`
-	NewPath   string     `json:"new_path"`
-	Status    FileStatus `json:"status"`
-	IsBinary  bool       `json:"is_binary"`
-	Additions int        `json:"additions"`
-	Deletions int        `json:"deletions"`
-	LOC       int        `json:"loc"`
-	Scope     string     `json:"scope"`
-	Intent    Intent     `json:"intent"`
-	Hunks     []Hunk     `json:"hunks"`
+	OldPath       string     `json:"old_path"`
+	NewPath       string     `json:"new_path"`
+	Status        FileStatus `json:"status"`
+	IsBinary      bool       `json:"is_binary"`
+	ContentHash   string     `json:"content_hash,omitempty"`
+	GitObjectHash string     `json:"git_object_hash,omitempty"`
+	Additions     int        `json:"additions"`
+	Deletions     int        `json:"deletions"`
+	LOC           int        `json:"loc"`
+	Scope         string     `json:"scope"`
+	Intent        Intent     `json:"intent"`
+	Hunks         []Hunk     `json:"hunks"`
 }
 
 // DiffReport contains overall parsed diff metrics and structured files.

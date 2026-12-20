@@ -19,6 +19,10 @@ typedef DraftView = ({String? scope, bool markdown, bool detailed});
 typedef _DraftChange = ({String title, Set<String> paths});
 final _partSuffix = RegExp(r' \(part ([0-9]+) of ([0-9]+)\)$');
 
+List<String> _manualCheckPaths(Iterable<String> paths) =>
+    paths.where((path) => manualCheckLanguage(path) != null).toSet().toList()
+      ..sort();
+
 // Collapse only consecutive, equally titled parts of the same file. Preserve
 // the exact order and boundaries of edits, reorders and multi-file commits.
 List<_DraftChange> _compactChanges(List<_DraftChange> changes) {
@@ -70,6 +74,7 @@ class PlanReview extends StatefulWidget {
     required this.omittedFiles,
     this.canAsk = false,
     this.onReviewSlicingRules,
+    this.onOpenPublishReview,
     this.refreshLive,
     this.previousView,
   });
@@ -85,6 +90,7 @@ class PlanReview extends StatefulWidget {
   final List<String> omittedFiles;
   final bool canAsk;
   final Future<void> Function()? onReviewSlicingRules;
+  final VoidCallback? onOpenPublishReview;
   final ValueChanged<DraftView>? refreshLive;
   final DraftView? previousView;
 
@@ -104,8 +110,13 @@ class _PlanReviewState extends State<PlanReview> {
     final sources =
         matchingTestSources(changed.map((f) => f.replaceAll('\\', '/')));
     for (final commit in widget.commits) {
-      final paths = widget.membership[commit.id]!.map((h) {
-        final original = h.filePath.replaceAll('\\', '/');
+      final paths = {
+        ...commit.changedFiles,
+        ...(widget.membership[commit.id] ?? const <DiffHunk>[])
+            .map((hunk) => hunk.filePath),
+      }.map((value) {
+        final h = value.replaceAll('\\', '/');
+        final original = h;
         final path = sources[original] ?? original;
         final end = path.lastIndexOf('/');
         return end < 0 ? '.' : path.substring(0, end);
@@ -147,17 +158,28 @@ class _PlanReviewState extends State<PlanReview> {
           widget.policy.maxLocPerCommit)
       .length;
 
+  int get minimumLocLimitForLineBlockers => widget.commits
+      .where((commit) => (blockers[commit.id] ?? const <String>[])
+          .any((reason) => reason.startsWith('Commit exceeds LOC threshold')))
+      .fold<int>(widget.policy.maxLocPerCommit,
+          (limit, commit) => commit.totalLoc > limit ? commit.totalLoc : limit);
+
   List<String> validate(AtomicCommitUnit commit) {
     final hunks = widget.membership[commit.id]!;
     return widget.policy.validateCommit(commit.copyWith(
-      changedFiles: hunks.map((h) => h.filePath).toSet().toList(),
+      changedFiles: {
+        ...commit.changedFiles,
+        ...hunks.map((h) => h.filePath),
+      }.toList(),
       additions: hunks.fold<int>(0, (n, h) => n + h.additionsCount),
       deletions: hunks.fold<int>(0, (n, h) => n + h.deletionsCount),
     ));
   }
 
-  late final changed =
-      widget.membership.values.expand((h) => h).map((h) => h.filePath).toSet();
+  late final changed = {
+    ...widget.membership.values.expand((h) => h).map((h) => h.filePath),
+    ...widget.commits.expand((commit) => commit.changedFiles),
+  };
   late final targets = changed.where(isSupportedTest).toSet().toList()..sort();
   late final Set<String> enabled;
 
@@ -182,11 +204,7 @@ class _PlanReviewState extends State<PlanReview> {
     // A saved path is eligible only if this snapshot still offers it.
     enabled = saved?.intersection(targets.toSet()) ?? targets.toSet();
     final root = widget.repository;
-    final coveredPackages = targets.map(goPackage).whereType<String>().toSet();
-    final sources = changed
-        .difference(targets.toSet())
-        .where((path) => !coveredPackages.contains(goPackage(path)))
-        .toList();
+    final sources = changed.difference(targets.toSet()).toList();
     if (sources.isEmpty) return;
     discoverRelatedTests(root, sources).then((matches) {
       if (!mounted || matches.isEmpty) return;
@@ -248,8 +266,11 @@ class _PlanReviewState extends State<PlanReview> {
 
   Set<String> get draftTargets {
     final files = draftCommits
-        .expand((c) => widget.membership[c.id]!)
-        .map((h) => h.filePath)
+        .expand((c) => [
+              ...c.changedFiles,
+              ...(widget.membership[c.id] ?? const <DiffHunk>[])
+                  .map((h) => h.filePath),
+            ])
         .toSet();
     return matchingTargets(files, targets);
   }
@@ -258,15 +279,46 @@ class _PlanReviewState extends State<PlanReview> {
         for (final commit in draftCommits)
           (
             title: commit.conventionalTitle,
-            paths: widget.membership[commit.id]!.map((h) => h.filePath).toSet()
+            paths: {
+              ...commit.changedFiles,
+              ...(widget.membership[commit.id] ?? const <DiffHunk>[])
+                  .map((h) => h.filePath),
+            }
           ),
       ];
+
+  String agentReviewQuestion() {
+    final commits = draftCommits;
+    final files = commits
+        .expand((commit) => [
+              ...commit.changedFiles,
+              ...(widget.membership[commit.id] ?? const <DiffHunk>[])
+                  .map((hunk) => hunk.filePath),
+            ])
+        .toSet()
+        .toList()
+      ..sort();
+    return [
+      'Review the current working-tree diff in this Otto repository for likely correctness bugs, behavioral regressions, security issues, and missing tests.',
+      'Focus on these proposed commit groups:',
+      for (final commit in commits) '- ${commit.conventionalTitle}',
+      if (files.isNotEmpty) 'Changed files in scope: ${files.join(', ')}.',
+      'Before sending this question to an AI provider, attach a reviewed working-changes diff in Otto so the provider receives the code. Keep the attachment within the file scope above when possible.',
+      'Return only actionable findings with severity, file and line, concise evidence, and a minimal fix. State assumptions and ask for missing context.',
+      'Do not edit files, run commands, stage, commit, or publish. This is a review request only.',
+    ].join('\n');
+  }
 
   String draft([List<_DraftChange>? rows]) {
     final folder = draftFolder;
     final commits = draftCommits;
-    final hunks = commits.expand((c) => widget.membership[c.id]!);
-    final files = hunks.map((h) => h.filePath).toSet();
+    final hunks =
+        commits.expand((c) => widget.membership[c.id] ?? const <DiffHunk>[]);
+    final Set<String> files = {
+      ...hunks.map((h) => h.filePath),
+      ...commits.expand((commit) => commit.changedFiles),
+    };
+    final manualChecks = _manualCheckPaths(files);
     final issues = selected == null ? findings : reviewAdditions(hunks);
     final checks = result;
     final outcomes = widget.checks.outcomes;
@@ -303,6 +355,8 @@ class _PlanReviewState extends State<PlanReview> {
           '- ${c.conventionalTitle} · $reason',
       if (selected == null && widget.omittedFiles.isNotEmpty)
         '- Excluded files without text hunks · ${widget.omittedFiles.join(', ')}',
+      if (manualChecks.isNotEmpty)
+        '- Manual checks required; Otto has no built-in runner for ${manualChecks.map((path) => '`$path`').join(', ')}.',
       if (issues.isEmpty) 'No matching warning patterns in added lines.',
       for (final issue in issues) '- ${issue.label}',
       '',
@@ -398,6 +452,7 @@ class _PlanReviewState extends State<PlanReview> {
     final related = targets
         .where((file) => !changed.contains(file) && !enabled.contains(file))
         .toList();
+    final manualChecks = _manualCheckPaths(changed);
 
     final checks = result;
     final left =
@@ -423,8 +478,12 @@ class _PlanReviewState extends State<PlanReview> {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(unavoidablyLargeHunks > 0
-                        ? '$unavoidablyLargeHunks individual diff ${unavoidablyLargeHunks == 1 ? 'hunk exceeds' : 'hunks exceed'} the ${widget.policy.maxLocPerCommit}-line limit. Otto will not invent split points. If your team permits larger commits, adjust the LOC limit.'
-                        : 'These groups exceed the current commit guardrails. If your team permits different limits, adjust the slicing rules.'),
+                        ? '$unavoidablyLargeHunks individual diff ${unavoidablyLargeHunks == 1 ? 'hunk exceeds' : 'hunks exceed'} the ${widget.policy.maxLocPerCommit}-line limit. Otto keeps each hunk intact.'
+                        : 'These groups exceed the current commit guardrails.'),
+                    if (minimumLocLimitForLineBlockers >
+                        widget.policy.maxLocPerCommit)
+                      Text(
+                          'The smallest limit that clears the line-count blockers in this plan is $minimumLocLimitForLineBlockers LOC. Change it only if your team permits larger commits; file-count blockers may remain.'),
                     if (widget.onReviewSlicingRules != null)
                       desk.SurfaceAction(
                         bare: true,
@@ -460,7 +519,7 @@ class _PlanReviewState extends State<PlanReview> {
           'Fast local checks can miss semantic bugs and flag harmless patterns. Review the diff and run relevant tests. Scans include merge markers, breakpoints, empty catches and common Dart, Go, JS/TS and Python mistakes.'),
       if (widget.canAsk)
         questionButton(
-          'Review the diff I attach for likely correctness bugs, behavioral regressions, security issues, and missing tests. Return only actionable findings with severity, file and line, concise evidence, and a minimal fix. State assumptions and ask for missing context. Do not edit files, run commands, stage, commit, or publish.',
+          agentReviewQuestion(),
           label: 'Prepare agent review',
         ),
       for (final issue in findings)
@@ -478,11 +537,29 @@ class _PlanReviewState extends State<PlanReview> {
         ),
       const desk.Hairline(height: 26),
       const _Heading(Icons.terminal_rounded, 'Working tree checks'),
+      if (manualChecks.isNotEmpty)
+        desk.Fold(
+          warning: true,
+          title: Text(
+              'Manual checks needed · ${manualChecks.length} source ${manualChecks.length == 1 ? 'file' : 'files'}'),
+          subtitle: const Text(
+              'Otto has no built-in test runner for these languages. Automated results do not cover them.'),
+          children: [
+            for (final path in manualChecks)
+              desk.Detail(
+                title: Text(path),
+                subtitle: Text(
+                    '${manualCheckLanguage(path)} changes need manual verification.'),
+              ),
+          ],
+        ),
       if (targets.isEmpty)
-        const Text('No matching Flutter, Go or Python test files found.')
+        Text(manualChecks.isNotEmpty
+            ? 'No supported test targets were found for these changes. No automated checks are selected.'
+            : 'No matching supported test targets were found. No automated checks are selected.')
       else ...[
         const Text(
-            'Runs selected Flutter, Python, Node and Jest tests and Go packages on this computer. Python checks use pytest. Stops at the first failure.'),
+            'Runs selected Flutter, Python, Node and Jest tests, and selected tests from Go packages on this computer. Python checks use pytest. Stops at the first failure.'),
         if (targets.length > 4)
           Align(
             alignment: Alignment.centerLeft,
@@ -591,8 +668,8 @@ class _PlanReviewState extends State<PlanReview> {
                 title: Text(file),
                 subtitle: file.endsWith('_test.go')
                     ? Text(changed.contains(file)
-                        ? 'Runs the whole Go package'
-                        : 'Related test · runs the whole Go package')
+                        ? 'Runs named tests from this file'
+                        : 'Related test · runs named tests from this file')
                     : changed.contains(file)
                         ? null
                         : const Text('Related test · unchanged'),
@@ -642,9 +719,22 @@ class _PlanReviewState extends State<PlanReview> {
         if (running) ...[
           Text(widget.checks.progress ?? 'Running checks…'),
           StreamBuilder<int>(
-            stream: Stream.periodic(const Duration(seconds: 1), (i) => i),
-            builder: (_, __) => Text('Elapsed ${_clock(widget.checks.elapsed)}',
-                style: desk.face(12, color: desk.quiet)),
+            stream: Stream.periodic(const Duration(seconds: 1), (i) => i + 1),
+            builder: (_, tick) => Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Elapsed ${_clock(widget.checks.elapsed)}',
+                    style: desk.face(12, color: desk.quiet)),
+                if ((tick.data ?? 0) >= 20 &&
+                    !widget.checks.receivedOutput) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    'No test output yet. The command may be resolving dependencies or compiling before tests start.',
+                    style: desk.face(12, color: desk.quiet),
+                  ),
+                ],
+              ],
+            ),
           ),
           desk.SurfaceAction(
               bare: true,
@@ -842,6 +932,20 @@ class _PlanReviewState extends State<PlanReview> {
                                         child: Text(running
                                             ? 'Continue in background'
                                             : 'Close')),
+                                    if (widget.onOpenPublishReview != null) ...[
+                                      const SizedBox(width: 8),
+                                      desk.SurfaceAction(
+                                        bare: true,
+                                        onPressed: stale || busy
+                                            ? null
+                                            : () {
+                                                Navigator.pop(context);
+                                                widget.onOpenPublishReview!();
+                                              },
+                                        child:
+                                            const Text('Open Review & publish'),
+                                      ),
+                                    ],
                                     const SizedBox(width: 8),
                                     if (stale && widget.refreshLive != null)
                                       desk.SurfaceAction(
