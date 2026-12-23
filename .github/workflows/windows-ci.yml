@@ -58,6 +58,10 @@ jobs:
         run: cd motion && bun install --frozen-lockfile --ignore-scripts && npm run check
 
       - name: Stage web assets and check Go
+        # Git expands the runner profile's 8.3 alias, while Go keeps it in TempDir.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: |
           Copy-Item -Path dist -Destination cmd/daemon/dist -Recurse -Force
           go vet -tags embed_ui ./... && go test -tags embed_ui -count=1 ./...

@@ -49,6 +49,9 @@ jobs:
           }
 
       - name: Run full Windows build, installer, and manifest
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
         run: .\scripts\build-windows.ps1
 
       - name: Publish GitHub Release
