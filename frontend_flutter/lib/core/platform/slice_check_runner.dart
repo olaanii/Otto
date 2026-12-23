@@ -114,7 +114,7 @@ class SliceCheckResult {
         .where((s) => s.isNotEmpty)
         .toList();
     final marker = RegExp(
-        r'^(--- FAIL:|panic:|Expected:|Error:|Actual:|E\s+|FAILED\s+)|\.(go|dart|py):\d+:|No module named pytest|\[E\]$',
+        r'^(--- FAIL:|panic:|Expected:|Error:|AssertionError\b|Actual:|E\s+|FAILED\s+)|\.(go|dart|py):\d+:|No module named pytest|\[E\]$',
         caseSensitive: false);
     final start = lines.indexWhere(marker.hasMatch);
     if (start == -1) return null;

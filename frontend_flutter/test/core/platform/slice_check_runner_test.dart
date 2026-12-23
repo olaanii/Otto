@@ -310,7 +310,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 test('noisy failure', () => {
   process.stdout.write('x'.repeat(700000));
-  assert.equal(1, 2);
+  assert.equal(1, 2, 'noisy test tail mismatch');
 });
 ''');
       await File('${repository.path}/package.json')
@@ -325,7 +325,7 @@ test('noisy failure', () => {
       expect(result.output, contains('[Earlier output omitted]'));
       expect(result.output.length, lessThan(530 * 1024));
       expect(result.failureExcerpt, isNotNull);
-      expect(result.failureExcerpt, contains('strictEqual'));
+      expect(result.failureExcerpt, contains('noisy test tail mismatch'));
     });
 
     test('uses a declared Bun test script for TypeScript node:test files',
