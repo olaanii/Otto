@@ -37,7 +37,7 @@ jobs:
           cache: npm
           cache-dependency-path: |
             package.json
-            ide_extension/package-lock.json
+            ide_extension/package.json
 
       - &bun
         name: Set up Bun
@@ -73,7 +73,7 @@ jobs:
 
       - name: IDE extension compile and test
         working-directory: ide_extension
-        run: npm ci --no-audit --no-fund && npm run compile && node --test out/daemonClient.test.js
+        run: npm install --no-audit --no-fund --package-lock=false && npm run compile && node --test out/daemonClient.test.js
 
   flutter:
     runs-on: windows-latest
