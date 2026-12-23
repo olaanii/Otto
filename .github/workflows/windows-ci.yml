@@ -48,6 +48,9 @@ jobs:
       - name: Root web UI lint, test, and build
         run: npm install && npm run lint && bun test src/utils/atomicEngine.test.ts && npm run build
 
+      - name: Motion typecheck
+        run: cd motion && bun install --frozen-lockfile --ignore-scripts && npm run check
+
       - name: Stage web assets and verify Go daemon DLL
         run: |
           if (Test-Path cmd/daemon/dist) { Remove-Item -Path cmd/daemon/dist -Recurse -Force }
